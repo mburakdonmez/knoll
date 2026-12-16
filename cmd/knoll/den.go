@@ -1,0 +1,877 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image/png"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/model"
+)
+
+// target resolves a den argument with the --node flag.
+func target(ctx context.Context, c *apiclient.Client, ref string) (*model.NodeSummary, *model.Den, error) {
+	return c.FindDen(ctx, cli.node, ref)
+}
+
+func denCommand() *cobra.Command {
+	denCmd := &cobra.Command{
+		Use:     "den",
+		Aliases: []string{"dens", "b"},
+		Short:   "Create, use and remove dens",
+	}
+	addClientFlags(denCmd, true)
+	denCmd.AddCommand(
+		denLsCmd(), denCreateCmd(), denCloneCmd(), denExportCmd(), denImportCmd(), denRmCmd(), denStartCmd(), denStopCmd(), denRestartCmd(), denSetCmd(),
+		denExecCmd(), denShellCmd(), denCpCmd(), denScreenshotCmd(), denInputCmd(), denRecordCmd(), denLogsCmd(), denTagCmd(), denStatsCmd(), denActivityCmd(),
+	)
+	denCmd.AddCommand(denForwardCmd(), denExposeCmd(), denForwardsCmd(), denPortsCmd(), denSecretsCmd(), denSecretCmd())
+	for _, sub := range denCmd.Commands() {
+		withRuntimeHint(sub)
+	}
+	return denCmd
+}
+
+// withRuntimeHint adds the next step to the 503 a node without a ready runtime answers.
+func withRuntimeHint(cmd *cobra.Command) {
+	run := cmd.RunE
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		return runtimeHint(run(cmd, args))
+	}
+}
+
+func runtimeHint(err error) error {
+	if !apiclient.IsUnavailable(err) || !strings.Contains(strings.ToLower(err.Error()), "runtime") {
+		return err
+	}
+	return fmt.Errorf("%w\nSet one up: run `knoll runtime ls%s`, then `knoll node prepare --runtime docker%s` or `knoll node prepare --runtime builtin%s`",
+		err, nodeFlag(), nodeFlag(), nodeFlag())
+}
+
+func denLsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "ls",
+		Aliases: []string{"list"},
+		Short:   "List the dens of every node (--node: of one node)",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			ref := ""
+			if cli.node != "" {
+				n, err := c.ResolveNode(ctx, cli.node)
+				if err != nil {
+					return err
+				}
+				ref = apiclient.NodeRef(n)
+			}
+			list, err := c.AllDens(ctx, ref)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if cli.json {
+				return printJSON(out, list)
+			}
+			for _, e := range list.Errors {
+				fmt.Fprintf(cmd.ErrOrStderr(), "node %s (%s): %s\n", e.NodeName, e.NodeRef, e.Error)
+			}
+			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tNAME\tNODE\tTEAM\tSTATE\tKIND\tRUNTIME\tAGE")
+			for _, e := range list.Dens {
+				b := e.Den
+				state := string(b.State)
+				if b.Error != "" {
+					state += ": " + b.Error
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, b.Name, dash(e.NodeName), entryTeam(e), state, b.Kind, dash(b.Engine), age(b.CreatedAt))
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+// entryTeam is the TEAM column: the team, or "local" for a den made on this machine.
+func entryTeam(e model.DenEntry) string {
+	if e.TeamName != "" {
+		return e.TeamName
+	}
+	if e.Via == "local" {
+		return "local"
+	}
+	return dash(e.TeamID)
+}
+
+var memoryPattern = regexp.MustCompile(`^(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?$`)
+
+// parseMemoryMB reads "512", "512m", "2g" or "2GiB" as MiB. A bare number is MiB.
+func parseMemoryMB(s string) (int, error) {
+	if s == "" {
+		return 0, nil
+	}
+	m := memoryPattern.FindStringSubmatch(strings.ToLower(strings.TrimSpace(s)))
+	if m == nil {
+		return 0, fmt.Errorf("memory %q: use MiB (512) or a unit (512m, 2g)", s)
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, fmt.Errorf("memory %q: %w", s, err)
+	}
+	switch m[2] {
+	case "k":
+		v /= 1024
+	case "g":
+		v *= 1024
+	case "t":
+		v *= 1024 * 1024
+	}
+	if v < 1 {
+		return 0, fmt.Errorf("memory %q is less than 1 MiB", s)
+	}
+	return int(v), nil
+}
+
+func parseDisplay(s string) (*model.Display, error) {
+	if s == "" {
+		return nil, nil
+	}
+	w, h, ok := strings.Cut(strings.ToLower(s), "x")
+	width, err1 := strconv.Atoi(w)
+	height, err2 := strconv.Atoi(h)
+	if !ok || err1 != nil || err2 != nil || width <= 0 || height <= 0 {
+		return nil, fmt.Errorf("display %q: use WIDTHxHEIGHT, for example 1280x800", s)
+	}
+	return &model.Display{Width: width, Height: height}, nil
+}
+
+func parseKeyValues(kind string, pairs []string) (map[string]string, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(pairs))
+	for _, p := range pairs {
+		k, v, ok := strings.Cut(p, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("%s %q: use KEY=VALUE", kind, p)
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+func denCreateCmd() *cobra.Command {
+	var (
+		req         model.CreateDenRequest
+		kind        string
+		memory      string
+		display     string
+		env, labels []string
+		secretEnv   []string
+		secretFile  []string
+		noWait      bool
+		prepare     bool
+		source      string
+		waitTimeout time.Duration
+	)
+	cmd := &cobra.Command{
+		Use:   "create",
+		Short: "Create a den and wait until it runs",
+		Example: `  knoll den create --kind shell --name dev --node laptop
+  knoll den create --kind desktop --cpus 2 --memory 4g --display 1440x900
+  knoll den create --kind desktop --runtime builtin --prepare --source release`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			req.Kind = model.DenKind(kind)
+			if req.Kind != model.KindDesktop && req.Kind != model.KindShell {
+				return fmt.Errorf("--kind %q: use desktop or shell", kind)
+			}
+			if err := checkEngine(req.Engine); err != nil {
+				return err
+			}
+			switch source {
+			case "", model.ImageSourceRelease, model.ImageSourceBuild:
+			default:
+				return fmt.Errorf("--source %q: use release or build", source)
+			}
+			if source != "" && !prepare {
+				return errors.New("--source works with --prepare")
+			}
+			switch req.Isolation {
+			case "", model.RuntimeAuto, model.RuntimeRunc, model.RuntimeRunsc:
+			default:
+				return fmt.Errorf("--isolation %q: use auto, runc or runsc", req.Isolation)
+			}
+			var err error
+			if req.Resources.MemoryMB, err = parseMemoryMB(memory); err != nil {
+				return err
+			}
+			if req.Display, err = parseDisplay(display); err != nil {
+				return err
+			}
+			if req.Env, err = parseKeyValues("--env", env); err != nil {
+				return err
+			}
+			if req.Secrets, err = parseSecretRefs(secretEnv, secretFile); err != nil {
+				return err
+			}
+			if req.Labels, err = parseKeyValues("--label", labels); err != nil {
+				return err
+			}
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			n, err := createNode(ctx, cmd, c)
+			if err != nil {
+				return err
+			}
+			b, err := c.CreateDen(ctx, apiclient.NodeRef(n), req)
+			if kind, engine, ok := apiclient.IsImageMissing(err); ok {
+				if !prepare {
+					return missingImageError(ctx, c, n, kind, engine)
+				}
+				if !cli.json {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Preparing the %s image on runtime %s of node %s first...\n", kind, engine, n.Name)
+				}
+				preq := model.PrepareRequest{Images: []model.DenKind{kind}, Source: source}
+				if engine != n.DefaultEngine {
+					preq.Engine = &model.PrepareEngine{ID: engine}
+				}
+				jobs, perr := queuePrepare(ctx, cmd, c, n, preq, true, nodePrepareLine(n, kind, engine, ""))
+				if perr != nil {
+					return perr
+				}
+				jobs, detached, perr := followJobs(ctx, cmd, c, n, jobs, time.Hour)
+				switch {
+				case detached && perr == nil:
+					perr = errors.New("the jobs go on")
+				case perr == nil:
+					perr = jobsError(jobs)
+				}
+				if perr != nil {
+					return fmt.Errorf("den not created: the %s image is not ready: %w", kind, perr)
+				}
+				b, err = c.CreateDen(ctx, apiclient.NodeRef(n), req)
+			}
+			if err != nil {
+				return err
+			}
+			if !noWait && b.State == model.StateCreating {
+				if !cli.json {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Creating den %s (%s) on node %s...\n", b.Name, b.ID, n.Name)
+				}
+				wctx, wcancel := context.WithTimeout(ctx, waitTimeout)
+				defer wcancel()
+				if b, err = c.WaitDen(wctx, apiclient.NodeRef(n), b.ID, time.Second); err != nil {
+					return err
+				}
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), b)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Den %s (%s) on node %s is %s: %s.\n", b.Name, b.ID, n.Name, b.State, formatResources(b.Resources))
+			if b.DeleteOnStop {
+				fmt.Fprintln(cmd.OutOrStdout(), "It is deleted when it stops (--rm). Keep it: knoll den set "+b.Name+" --rm=false")
+			}
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&kind, "kind", string(model.KindDesktop), "desktop (XFCE desktop over VNC) or shell (no display)")
+	f.StringVar(&req.Name, "name", "", "name, [a-z0-9-]{1,40}, unique on the node (default: generated)")
+	f.StringVar(&req.Engine, "runtime", "", "docker or builtin (default: the default runtime of the node)")
+	f.StringVar(&req.Isolation, "isolation", "", "auto, runsc (gVisor) or runc (default: the node setting)")
+	f.BoolVar(&prepare, "prepare", false, "when the den image is missing on the runtime, prepare it first, with progress")
+	f.StringVar(&source, "source", "", "with --prepare: release (download) or build (build on the node); default: the image_source setting of the node")
+	f.StringVar(&req.Image, "image", "", "container image (default: the Knoll image of the kind)")
+	f.Float64Var(&req.Resources.CPUs, "cpus", 0, "CPU limit, for example 1.5 (default: desktop 2, shell 1, at most the node CPUs)")
+	f.StringVar(&memory, "memory", "", "memory limit in MiB or with a unit: 2048, 512m, 4g (default: desktop 4g, shell 2g)")
+	f.StringVar(&display, "display", "", "desktop size WIDTHxHEIGHT (default 1280x800)")
+	f.StringArrayVarP(&env, "env", "e", nil, "environment variable KEY=VALUE (repeatable)")
+	f.StringArrayVar(&labels, "label", nil, "label KEY=VALUE (repeatable)")
+	addSecretRefFlags(cmd, &secretEnv, &secretFile)
+	f.BoolVar(&req.DeleteOnStop, "rm", false, "delete the den when it stops: a stop, the end of its main process, a stop by the runtime or a failed start (restart keeps it)")
+	f.BoolVar(&noWait, "no-wait", false, "return at once, while the den is still creating")
+	f.DurationVar(&waitTimeout, "wait-timeout", 15*time.Minute, "how long to wait for the den to run")
+	return cmd
+}
+
+// formatResources shows the limits of a den, for example "2 CPUs, 4 GB memory".
+func formatResources(r model.Resources) string {
+	cpus := "no CPU limit"
+	if r.CPUs > 0 {
+		cpus = strconv.FormatFloat(r.CPUs, 'f', -1, 64) + " CPUs"
+		if r.CPUs == 1 {
+			cpus = "1 CPU"
+		}
+	}
+	mem := "no memory limit"
+	switch {
+	case r.MemoryMB >= 1024:
+		mem = strconv.FormatFloat(float64(r.MemoryMB)/1024, 'f', 1, 64)
+		mem = strings.TrimSuffix(mem, ".0") + " GB memory"
+	case r.MemoryMB > 0:
+		mem = strconv.Itoa(r.MemoryMB) + " MB memory"
+	}
+	return cpus + ", " + mem
+}
+
+func denRmCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "rm <den>...",
+		Aliases: []string{"remove", "delete"},
+		Short:   "Remove dens and everything in them",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			var failed []string
+			for _, ref := range args {
+				n, b, err := target(ctx, c, ref)
+				if err == nil {
+					err = c.DeleteDen(ctx, apiclient.NodeRef(n), b.ID)
+				}
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", ref, err)
+					failed = append(failed, ref)
+					continue
+				}
+				if !cli.json {
+					fmt.Fprintf(cmd.OutOrStdout(), "Removed %s (%s)\n", b.Name, b.ID)
+				}
+			}
+			if len(failed) > 0 {
+				return fmt.Errorf("could not remove %s", strings.Join(failed, ", "))
+			}
+			return nil
+		},
+	}
+}
+
+func denStateCmd(use, short, verb string, call func(*apiclient.Client, context.Context, string, string) (*model.Den, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:   use + " <den>",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			n, b, err := target(ctx, c, args[0])
+			if err != nil {
+				return err
+			}
+			if b, err = call(c, ctx, apiclient.NodeRef(n), b.ID); err != nil {
+				return err
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), b)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s %s (%s): %s\n", verb, b.Name, b.ID, b.State)
+			return nil
+		},
+	}
+}
+
+func denStartCmd() *cobra.Command {
+	return denStateCmd("start", "Start a stopped den", "Started", (*apiclient.Client).StartDen)
+}
+
+func denStopCmd() *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "stop <den>",
+		Short: "Stop a running den (files are kept; a den made with --rm is deleted)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			n, b, err := target(ctx, c, args[0])
+			if err != nil {
+				return err
+			}
+			if b.DeleteOnStop {
+				if err := confirm(cmd, yes, fmt.Sprintf("Den %s is deleted when it stops (--rm), with its files. Stop and delete it?", b.Name)); err != nil {
+					return err
+				}
+			}
+			if b, err = c.StopDen(ctx, apiclient.NodeRef(n), b.ID); err != nil {
+				return err
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), b)
+			}
+			if b.Deleted {
+				fmt.Fprintf(cmd.OutOrStdout(), "Stopped and deleted %s (%s)\n", b.Name, b.ID)
+				return nil
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s (%s): %s\n", b.Name, b.ID, b.State)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before a stop deletes the den (--rm)")
+	return cmd
+}
+
+func denRestartCmd() *cobra.Command {
+	return denStateCmd("restart", "Stop a den and start it again (a den made with --rm stays)", "Restarted", (*apiclient.Client).RestartDen)
+}
+
+func denSetCmd() *cobra.Command {
+	var rm bool
+	cmd := &cobra.Command{
+		Use:   "set <den>",
+		Short: "Change a setting of a den",
+		Example: `  knoll den set dev --rm=false   # keep the den when it stops
+  knoll den set dev --rm         # delete it when it stops (it must run)`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("rm") {
+				return errors.New("give a setting: --rm or --rm=false")
+			}
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			n, b, err := target(ctx, c, args[0])
+			if err != nil {
+				return err
+			}
+			if b, err = c.SetDeleteOnStop(ctx, apiclient.NodeRef(n), b.ID, rm); err != nil {
+				return err
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), b)
+			}
+			if b.DeleteOnStop {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s (%s) is deleted when it stops.\n", b.Name, b.ID)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s (%s) stays when it stops.\n", b.Name, b.ID)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&rm, "rm", false, "delete the den when it stops (--rm=false: keep it)")
+	return cmd
+}
+
+type execOptions struct {
+	script  string
+	stdin   bool
+	workdir string
+	user    string
+	env     []string
+	timeout int
+}
+
+// runExec runs one exec and writes its output. It returns the exit code for the process.
+func runExec(ctx context.Context, c *apiclient.Client, ref string, argv []string, o execOptions, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	if (len(argv) == 0) == (o.script == "") {
+		return 0, errors.New("give a command after the den (knoll den exec <den> -- cmd args) or --sh 'script', not both")
+	}
+	env, err := parseKeyValues("--env", o.env)
+	if err != nil {
+		return 0, err
+	}
+	req := model.ExecRequest{Cmd: argv, Shell: o.script, Workdir: o.workdir, User: o.user, Env: env, TimeoutSec: o.timeout}
+	if o.stdin {
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return 0, fmt.Errorf("read stdin: %w", err)
+		}
+		req.Stdin = string(data)
+	}
+	n, b, err := c.FindDen(ctx, cli.node, ref)
+	if err != nil {
+		return 0, err
+	}
+	r, err := c.Exec(ctx, apiclient.NodeRef(n), b.ID, req)
+	if err != nil {
+		return 0, err
+	}
+	if cli.json {
+		if err := printJSON(stdout, r); err != nil {
+			return 0, err
+		}
+	} else {
+		if _, err := io.WriteString(stdout, r.Stdout); err != nil {
+			return 0, err
+		}
+		if _, err := io.WriteString(stderr, r.Stderr); err != nil {
+			return 0, err
+		}
+	}
+	if r.TimedOut {
+		fmt.Fprintf(stderr, "knoll: command timed out after %d ms\n", r.DurationMS)
+		return 124, nil
+	}
+	if r.ExitCode < 0 || r.ExitCode > 255 {
+		return 1, nil
+	}
+	return r.ExitCode, nil
+}
+
+func denExecCmd() *cobra.Command {
+	var o execOptions
+	cmd := &cobra.Command{
+		Use:   "exec <den> [-- command args...]",
+		Short: "Run a command in a den; the exit code is passed through",
+		Example: `  knoll den exec dev -- ls -la /home/knoll
+  knoll den exec dev --sh 'cd /tmp && make test'
+  echo hi | knoll den exec dev -i -- cat`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			code, err := runExec(ctx, c, args[0], args[1:], o, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			if code != 0 {
+				exit(code)
+			}
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&o.script, "sh", "", "run this script with /bin/bash -lc instead of a command")
+	f.BoolVarP(&o.stdin, "stdin", "i", false, "send this process's standard input to the command")
+	f.StringVarP(&o.workdir, "workdir", "w", "", "working directory in the den")
+	f.StringVarP(&o.user, "user", "u", "", "user to run as (default knoll)")
+	f.StringArrayVarP(&o.env, "env", "e", nil, "environment variable KEY=VALUE (repeatable)")
+	f.IntVar(&o.timeout, "timeout", 0, "kill the command after this many seconds (default: the node default)")
+	return cmd
+}
+
+func denShellCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "shell <den>",
+		Short: "Open an interactive shell (bash -l as user knoll) in a den",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			n, b, err := target(ctx, c, args[0])
+			if err != nil {
+				return err
+			}
+			return runShell(ctx, c, apiclient.NodeRef(n), b.ID)
+		},
+	}
+}
+
+func runShell(ctx context.Context, c *apiclient.Client, node, id string) error {
+	inFd := int(os.Stdin.Fd())
+	outFd := int(os.Stdout.Fd())
+	interactive := term.IsTerminal(inFd)
+	cols, rows := 80, 24
+	if w, h, err := term.GetSize(outFd); err == nil && w > 0 && h > 0 {
+		cols, rows = w, h
+	}
+	t, err := c.Terminal(ctx, node, id, cols, rows)
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	if interactive {
+		old, err := term.MakeRaw(inFd)
+		if err != nil {
+			return fmt.Errorf("raw terminal: %w", err)
+		}
+		defer func() { _ = term.Restore(inFd, old) }()
+	}
+
+	// The PTY sends its first size to the shell only on a resize on some runtimes.
+	_ = t.Resize(cols, rows)
+
+	done := make(chan struct{})
+	defer close(done)
+	out := &activityWriter{w: os.Stdout}
+	out.touch()
+	go func() {
+		if _, err := io.Copy(t, os.Stdin); err == nil && !interactive {
+			sendEOFWhenIdle(t, out, done)
+		}
+	}()
+	// Polling works on every OS; SIGWINCH does not exist on Windows.
+	go func() {
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				w, h, err := term.GetSize(outFd)
+				if err != nil || w <= 0 || h <= 0 || (w == cols && h == rows) {
+					continue
+				}
+				cols, rows = w, h
+				if t.Resize(w, h) != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	_, err = io.Copy(out, t)
+	if err != nil && ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// activityWriter records when output last arrived.
+type activityWriter struct {
+	w    io.Writer
+	last atomic.Int64
+}
+
+func (a *activityWriter) touch() { a.last.Store(time.Now().UnixNano()) }
+
+func (a *activityWriter) idle() time.Duration {
+	return time.Since(time.Unix(0, a.last.Load()))
+}
+
+func (a *activityWriter) Write(p []byte) (int, error) {
+	a.touch()
+	return a.w.Write(p)
+}
+
+// sendEOFWhenIdle ends piped input with Ctrl-D once the shell output is quiet.
+// A Ctrl-D sent before bash shows its prompt is lost, so it waits for quiet
+// output and sends again after each later quiet period until the session ends.
+func sendEOFWhenIdle(w io.Writer, out *activityWriter, done <-chan struct{}) {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	quiet := 500 * time.Millisecond
+	var sentAt time.Time
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		if out.idle() < quiet || (!sentAt.IsZero() && time.Since(sentAt) < 2*time.Second) {
+			continue
+		}
+		if _, err := w.Write([]byte{4}); err != nil {
+			return
+		}
+		sentAt = time.Now()
+	}
+}
+
+func denScreenshotCmd() *cobra.Command {
+	var out, remote string
+	cmd := &cobra.Command{
+		Use:   "screenshot <den>",
+		Short: "Save a PNG screenshot of a desktop den (--remote: on the node)",
+		Example: `  knoll den screenshot dev -o dev.png
+  knoll den screenshot dev --remote /data/shots`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("remote") {
+				if remote == "" {
+					return errors.New("--remote needs a folder on the node")
+				}
+				if out != "" {
+					return errors.New("use -o or --remote, not both")
+				}
+			}
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			n, b, err := target(ctx, c, args[0])
+			if err != nil {
+				return err
+			}
+			if remote != "" {
+				saved, err := c.SaveScreenshot(ctx, apiclient.NodeRef(n), b.ID, model.ScreenshotSaveRequest{Dir: remote})
+				if err != nil {
+					return folderError(ctx, c, n, remote, err)
+				}
+				if cli.json {
+					return printJSON(cmd.OutOrStdout(), saved)
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Saved on node %s: %s\n", n.Name, saved.Path)
+				return nil
+			}
+			data, err := c.Screenshot(ctx, apiclient.NodeRef(n), b.ID)
+			if err != nil {
+				return err
+			}
+			if out == "-" {
+				_, err := cmd.OutOrStdout().Write(data)
+				return err
+			}
+			if out == "" {
+				out = b.Name + ".png"
+			}
+			if _, err := writeFileAtomic(out, bytes.NewReader(data), 0o644); err != nil {
+				return err
+			}
+			cfg, err := png.DecodeConfig(bytes.NewReader(data))
+			if err != nil {
+				return fmt.Errorf("screenshot saved to %s but is not a valid PNG: %w", out, err)
+			}
+			// A node before 0.2.15 answers 404; the screenshot is saved anyway.
+			path, _ := filepath.Abs(out)
+			_ = c.ReportActivity(ctx, apiclient.NodeRef(n), b.ID, model.ActivityReport{Action: "screenshot.local", Target: path,
+				Details: map[string]any{"path": path, "bytes": len(data)}})
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), map[string]any{"path": out, "width": cfg.Width, "height": cfg.Height, "bytes": len(data)})
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Saved %s (%dx%d)\n", out, cfg.Width, cfg.Height)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&out, "output", "o", "", "output file, - for standard output (default <den name>.png)")
+	cmd.Flags().StringVar(&remote, "remote", "", "save the PNG on the node, in this folder (it must be inside the node's record folders)")
+	return cmd
+}
+
+func denLogsCmd() *cobra.Command {
+	var tail int
+	cmd := &cobra.Command{
+		Use:   "logs <den>",
+		Short: "Print the container logs of a den",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, err := newClient(ctx)
+			if err != nil {
+				return err
+			}
+			n, b, err := target(ctx, c, args[0])
+			if err != nil {
+				return err
+			}
+			logs, err := c.Logs(ctx, apiclient.NodeRef(n), b.ID, tail)
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(cmd.OutOrStdout(), logs)
+			return err
+		},
+	}
+	cmd.Flags().IntVar(&tail, "tail", 200, "number of lines from the end")
+	return cmd
+}
+
+// tagFlags edit a tag list: positional tags replace it, --add and --remove change it.
+type tagFlags struct {
+	add, remove []string
+	clear       bool
+}
+
+func (f *tagFlags) register(cmd *cobra.Command) {
+	cmd.Flags().StringSliceVar(&f.add, "add", nil, "add these tags (comma separated or repeated)")
+	cmd.Flags().StringSliceVar(&f.remove, "remove", nil, "remove these tags")
+	cmd.Flags().BoolVar(&f.clear, "clear", false, "remove every tag")
+}
+
+// apply returns the new tags and whether anything was asked to change.
+func (f *tagFlags) apply(current, set []string) ([]string, bool) {
+	if len(set) == 0 && len(f.add) == 0 && len(f.remove) == 0 && !f.clear {
+		return current, false
+	}
+	out := []string{}
+	if len(set) == 0 && !f.clear {
+		out = append(out, current...)
+	}
+	for _, t := range append(set, f.add...) {
+		if !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	out = slices.DeleteFunc(out, func(t string) bool { return slices.Contains(f.remove, t) })
+	return out, true
+}
+
+func denTagCmd() *cobra.Command {
+	var tf tagFlags
+	cmd := &cobra.Command{
+		Use:   "tag <den> [tag...]",
+		Short: "Show or set the tags of a den (on a relay); permission rules match den-tag:<tag>",
+		Example: `  knoll den tag dev                 # show the tags
+  knoll den tag dev prod gpu        # set exactly these tags
+  knoll den tag dev --add prod --remove test`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			t, err := newTarget(ctx)
+			if err != nil {
+				return err
+			}
+			n, b, err := t.Client.FindDen(ctx, cli.node, args[0])
+			if err != nil {
+				return err
+			}
+			tags, changed := tf.apply(b.Tags, args[1:])
+			if changed {
+				rc, err := t.RelayFor(n)
+				if err != nil {
+					return err
+				}
+				if b, err = rc.UpdateDenTags(ctx, n.ID, b.ID, tags); err != nil {
+					return err
+				}
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), emptyIfNil(b.Tags))
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", b.Name, dash(strings.Join(b.Tags, ", ")))
+			return nil
+		},
+	}
+	tf.register(cmd)
+	return cmd
+}

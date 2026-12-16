@@ -1,0 +1,94 @@
+# Relay only: users, teams and tunnels, no dens on this machine. See docs/self-hosting.md.
+# Start: docker compose -f deploy/compose/relay.yml up -d
+# With HTTPS through Caddy:
+#   KNOLL_DOMAIN=relay.example.com KNOLL_HTTP_PUBLISH=80 KNOLL_HTTPS_PUBLISH=443 \
+#   docker compose -f deploy/compose/relay.yml --profile caddy up -d
+name: knoll-relay
+
+services:
+  knoll:
+    image: ${KNOLL_IMAGE:-ghcr.io/mburakdonmez/knoll:latest}
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args:
+        VERSION: ${KNOLL_VERSION:-dev}
+    restart: unless-stopped
+    command:
+      - --relay-host
+      - --no-runner
+      - --relay-listen=0.0.0.0:7780
+    environment:
+      # The URL that people and nodes use, for example https://relay.example.com.
+      # Email needs it: links in emails use only this URL.
+      KNOLL_PUBLIC_URL: ${KNOLL_PUBLIC_URL:-}
+      # Reverse proxies whose X-Forwarded-* headers count. Caddy runs on loopback of this service.
+      KNOLL_TRUSTED_PROXY: ${KNOLL_TRUSTED_PROXY:-127.0.0.1}
+      # Routes host of HTTP routes (another DNS name than the public URL), for example
+      # https://apps.example.com. Empty: no routes. See docs/routes.md.
+      KNOLL_ROUTES_URL: ${KNOLL_ROUTES_URL:-}
+      # Port range of relay ports (public TCP and UDP ports to dens), for example
+      # 20000-20099. Empty: no relay ports. Publish the range below. See docs/ports.md.
+      KNOLL_RELAY_PORTS: ${KNOLL_RELAY_PORTS:-}
+      KNOLL_SIGNUP: ${KNOLL_SIGNUP:-open}
+      # The relay operator (admin API). May sign up when signup is not open.
+      KNOLL_OWNER_EMAIL: ${KNOLL_OWNER_EMAIL:-}
+      # Plans: off = every team is unlimited (self-host default). See docs/self-hosting.md.
+      KNOLL_PLANS: ${KNOLL_PLANS:-off}
+      KNOLL_FREE_MEMBERS: ${KNOLL_FREE_MEMBERS:-2}
+      KNOLL_FREE_NODES: ${KNOLL_FREE_NODES:-3}
+      KNOLL_FREE_DENS: ${KNOLL_FREE_DENS:-5}
+      KNOLL_FREE_SEATS: ${KNOLL_FREE_SEATS:-2}
+      KNOLL_SEAT_MEMBERS: ${KNOLL_SEAT_MEMBERS:-1}
+      KNOLL_SEAT_NODES: ${KNOLL_SEAT_NODES:-10}
+      KNOLL_SEAT_DENS: ${KNOLL_SEAT_DENS:-100}
+      KNOLL_SEAT_PRICE_USD: ${KNOLL_SEAT_PRICE_USD:-5}
+      KNOLL_FREE_TEAMS_PER_USER: ${KNOLL_FREE_TEAMS_PER_USER:-1}
+      # Billing: only with plans on and all three set.
+      KNOLL_STRIPE_SECRET_KEY: ${KNOLL_STRIPE_SECRET_KEY:-}
+      KNOLL_STRIPE_WEBHOOK_SECRET: ${KNOLL_STRIPE_WEBHOOK_SECRET:-}
+      KNOLL_STRIPE_PRICE_ID: ${KNOLL_STRIPE_PRICE_ID:-}
+      # Email (invites, sign-in links, verification). Empty: no email is sent.
+      # With SMTP, new users must confirm their email unless this is false.
+      KNOLL_SMTP_URL: ${KNOLL_SMTP_URL:-}
+      KNOLL_SMTP_FROM: ${KNOLL_SMTP_FROM:-}
+      KNOLL_REQUIRE_EMAIL_VERIFICATION: ${KNOLL_REQUIRE_EMAIL_VERIFICATION:-}
+      # Secrets: the master key store. In a container use file with a passphrase file
+      # (for example a Docker secret). See docs/secrets.md.
+      KNOLL_SECRETS_STORE: ${KNOLL_SECRETS_STORE:-auto}
+      KNOLL_SECRETS_PASSPHRASE_FILE: ${KNOLL_SECRETS_PASSPHRASE_FILE:-}
+      KNOLL_HEALTH_URL: http://127.0.0.1:7780/api/v1/relay/info
+    volumes:
+      - data:/data
+    # Loopback by default: use Caddy, `tailscale serve` or KNOLL_BIND=0.0.0.0 to open it.
+    # Caddy shares this network namespace (KNOLL_TRUSTED_PROXY trusts its X-Forwarded-*
+    # headers on loopback), so its ports are published here. Nothing listens on them without Caddy.
+    ports:
+      - "${KNOLL_BIND:-127.0.0.1}:${KNOLL_RELAY_PORT:-7780}:7780"
+      - "${KNOLL_HTTP_PUBLISH:-127.0.0.1:18080}:80"
+      - "${KNOLL_HTTPS_PUBLISH:-127.0.0.1:18443}:443"
+      - "${KNOLL_HTTPS_PUBLISH:-127.0.0.1:18443}:443/udp"
+      # Relay ports: publish the range of KNOLL_RELAY_PORTS, for TCP and UDP.
+      # - "20000-20099:20000-20099"
+      # - "20000-20099:20000-20099/udp"
+
+  caddy:
+    image: caddy:2
+    profiles: ["caddy"]
+    restart: unless-stopped
+    network_mode: service:knoll
+    depends_on:
+      knoll:
+        condition: service_healthy
+    environment:
+      KNOLL_DOMAIN: ${KNOLL_DOMAIN:-}
+      KNOLL_ROUTES_DOMAIN: ${KNOLL_ROUTES_DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  data:
+  caddy-data:
+  caddy-config:

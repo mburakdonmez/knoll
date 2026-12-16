@@ -1,0 +1,42 @@
+# The arm64 build VM of the release (scripts/release-builder.sh): native arm64 Docker, buildx, zstd.
+# No mounts and no display: the VM reads nothing of the Mac.
+minimumLimaVersion: 2.0.0
+
+base:
+- template:_images/ubuntu-lts
+
+vmType: vz
+cpus: 8
+memory: 10GiB
+disk: 80GiB
+mounts: []
+video:
+  display: none
+containerd:
+  system: false
+  user: false
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    command -v zstd >/dev/null 2>&1 || { apt-get update -q && apt-get install -yq zstd; }
+    command -v docker >/dev/null 2>&1 || curl -fsSL https://get.docker.com | sh
+- mode: yq
+  path: /etc/systemd/system/docker.socket.d/override.conf
+  format: ini
+  expression: .Socket.SocketUser="{{.User}}"
+probes:
+- script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    if ! timeout 300s bash -c "until command -v docker >/dev/null 2>&1 && command -v zstd >/dev/null 2>&1; do sleep 3; done"; then
+      echo >&2 "docker or zstd is not installed yet"
+      exit 1
+    fi
+    if ! timeout 60s bash -c "until pgrep dockerd; do sleep 3; done"; then
+      echo >&2 "dockerd is not running"
+      exit 1
+    fi
+  hint: See "/var/log/cloud-init-output.log" in the guest

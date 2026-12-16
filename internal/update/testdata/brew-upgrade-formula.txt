@@ -1,0 +1,19 @@
+==> Upgrading 1 outdated package:
+mburakdonmez/knoll/knoll 0.2.90 -> 0.2.91
+==> Fetching mburakdonmez/knoll/knoll
+==> Downloading https://api.github.com/repos/mburakdonmez/knoll/releases/assets/312345678
+==> Downloading from https://objects.githubusercontent.com/github-production-release-asset/1/2?X-Amz-Algorithm=AWS4-HMAC-SHA256
+                                                                           0.0%
+###                                                                        4.6%
+###############                                                           21.3%
+##########################################                                59.0%
+######################################################################## 100.0%
+==> Upgrading mburakdonmez/knoll/knoll
+  0.2.90 -> 0.2.91 
+==> Caveats
+To run Knoll on this machine, start the server:
+  knoll serve
+==> Summary
+🍺  /opt/homebrew/Cellar/knoll/0.2.91: 9 files, 41.2MB, built in 2 seconds
+==> Running `brew cleanup knoll`...
+Removing: /opt/homebrew/Cellar/knoll/0.2.90... (9 files, 41.0MB)

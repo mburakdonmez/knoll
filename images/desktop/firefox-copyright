@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Firefox ESR
+Upstream-Contact: Mozilla <release@mozilla.com>
+Source: https://archive.mozilla.org/pub/firefox/releases/
+Comment: The firefox-esr package of the Mozilla apt repository
+ (https://packages.mozilla.org/apt) has no copyright file. Knoll adds this
+ file to its desktop den image. Firefox shows the licenses of all its parts
+ at about:license. The source code of a version is at
+ https://archive.mozilla.org/pub/firefox/releases/<version>esr/source/.
+
+Files: *
+Copyright: Mozilla Foundation and others
+License: MPL-2.0
+ The full text of the Mozilla Public License 2.0 is in
+ /usr/share/common-licenses/MPL-2.0.

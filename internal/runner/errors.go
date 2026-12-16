@@ -1,0 +1,79 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
+)
+
+// Error is an error with a model.Err* code. The Node API turns it into a
+// status and a model.ErrorDetail (Detail, Kind and Engine included).
+type Error struct {
+	Code    string
+	Message string
+	Detail  string        // a model.Detail* constant, or ""
+	Kind    model.DenKind // DetailImageMissing
+	Engine  string        // DetailImageMissing, DetailEngineNotReady
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// ErrorDetail is the JSON error body of err.
+func ErrorDetail(err error) model.ErrorDetail {
+	d := model.ErrorDetail{Code: Code(err), Message: err.Error()}
+	var e *Error
+	if errors.As(err, &e) {
+		d.Detail, d.Kind, d.Engine = e.Detail, e.Kind, e.Engine
+	}
+	return d
+}
+
+// imageMissing is 409 conflict with detail image_missing.
+func imageMissing(engine string, kind model.DenKind, format string, args ...any) error {
+	return &Error{Code: model.ErrConflict, Message: fmt.Sprintf(format, args...), Detail: model.DetailImageMissing, Kind: kind, Engine: engine}
+}
+
+// engineNotReady is 409 conflict with detail engine_not_ready.
+func engineNotReady(engine string, format string, args ...any) error {
+	return &Error{Code: model.ErrConflict, Message: fmt.Sprintf(format, args...), Detail: model.DetailEngineNotReady, Engine: engine}
+}
+
+func errorf(code, format string, args ...any) error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+func badRequest(format string, args ...any) error {
+	return errorf(model.ErrBadRequest, format, args...)
+}
+func conflict(format string, args ...any) error { return errorf(model.ErrConflict, format, args...) }
+func notFound(format string, args ...any) error { return errorf(model.ErrNotFound, format, args...) }
+
+// Code returns the model.Err* code of any error the runner returns.
+func Code(err error) string {
+	var e *Error
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &e):
+		return e.Code
+	case errors.Is(err, store.ErrNotFound):
+		return model.ErrNotFound
+	case errors.Is(err, store.ErrNameTaken):
+		return model.ErrConflict
+	case errors.Is(err, backend.ErrUnavailable):
+		return model.ErrUnavailable
+	case errors.Is(err, backend.ErrNotRunning), errors.Is(err, backend.ErrConflict):
+		return model.ErrConflict
+	case errors.Is(err, backend.ErrIsDirectory):
+		return model.ErrBadRequest
+	case errors.Is(err, backend.ErrNotFound):
+		return model.ErrNotFound
+	case errors.Is(err, context.DeadlineExceeded):
+		return model.ErrUnavailable
+	}
+	return model.ErrInternal
+}

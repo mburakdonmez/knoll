@@ -1,0 +1,154 @@
+# shellcheck shell=bash disable=SC2034
+# Shared settings of the release scripts. Source it: . "$(dirname "$0")/lib.sh"
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+# VERSION: $VERSION, else the git description (v1.2.3, v1.2.3-4-gabc, abc-dirty), else dev.
+# Only v<version> tags count: an images-<imgver> tag names no Knoll version.
+VERSION="${VERSION:-$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)}"
+export VERSION
+
+# SHORT_VERSION: x.y.z for bundle metadata; 0.0.0 when VERSION is not a release tag.
+SHORT_VERSION="$(printf '%s' "${VERSION#v}" | sed -nE 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')"
+SHORT_VERSION="${SHORT_VERSION:-0.0.0}"
+export SHORT_VERSION
+
+DIST="${DIST:-$ROOT/dist}"
+mkdir -p "$DIST"
+DIST="$(cd "$DIST" && pwd)"
+export DIST
+
+# The release mark lets the updater read the version of a new binary without a start (internal/buildinfo).
+LDFLAGS="-s -w -X github.com/mburakdonmez/knoll/internal/buildinfo.Version=$VERSION -X github.com/mburakdonmez/knoll/internal/buildinfo.releaseMark=knoll-release-version:$VERSION;"
+
+# UPDATETEST=1: test builds that trust the key in KNOLL_UPDATE_TEST_PUBKEY (docs/updates.md). release.sh refuses it.
+CLI_TAGS=""
+DESKTOP_TAGS="desktop,production"
+if [ "${UPDATETEST:-0}" = 1 ]; then
+	CLI_TAGS="updatetest"
+	DESKTOP_TAGS="$DESKTOP_TAGS,updatetest"
+fi
+export UPDATETEST="${UPDATETEST:-0}"
+
+# Archives without macOS metadata and owned by root, so they unpack cleanly on every OS.
+if tar --version 2>/dev/null | grep -q bsdtar; then
+	TAR_OPTS=(--uid 0 --gid 0 --uname root --gname root --no-mac-metadata --no-xattrs)
+else
+	TAR_OPTS=(--owner=0 --group=0 --numeric-owner)
+fi
+export COPYFILE_DISABLE=1
+
+# The server embeds the built UI; a binary without it, or with only part of it, serves an empty page.
+require_ui() {
+	local dist="$ROOT/internal/web/dist" a missing=""
+	if [ ! -f "$dist/index.html" ]; then
+		echo "internal/web/dist/index.html is missing: run 'make ui' first" >&2
+		exit 1
+	fi
+	while read -r a; do
+		[ -f "$dist$a" ] || missing="$missing $a"
+	done < <(grep -oE '/assets/[^"]+' "$dist/index.html" | sort -u)
+	if [ -n "$missing" ]; then
+		echo "the UI build is incomplete, missing:$missing. Run: rm $dist/index.html && make ui" >&2
+		exit 1
+	fi
+}
+
+# The time of each line shows where a release spends its time, also in the step logs.
+log() { printf '==> %s %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
+
+# remote_tag_commit TAG prints the commit of the tag TAG on origin, nothing when origin has no such tag.
+remote_tag_commit() {
+	local c
+	c="$(git ls-remote origin "refs/tags/$1^{}" | cut -f1)" || return 1
+	[ -n "$c" ] || c="$(git ls-remote origin "refs/tags/$1" | cut -f1)" || return 1
+	printf '%s' "$c"
+}
+
+# push_tag TAG pushes the local tag TAG to KNOLL_TAG_URL (the workflow: SSH with the tag deploy key), else to origin.
+push_tag() { git push -q "${KNOLL_TAG_URL:-origin}" "refs/tags/$1"; }
+
+# Parallel steps: step_start NAME LOG CMD... runs CMD in the background with its output in LOG.
+# steps_wait waits for all of them. When one fails, it stops the others, shows the end of the
+# log of the failed step and returns 1. bash 3.2 has no "wait -n", so it polls.
+step_names=()
+step_pids=()
+step_logs=()
+step_starts=()
+step_start() {
+	local name="$1" logf="$2"
+	shift 2
+	mkdir -p "$(dirname "$logf")"
+	log "$name: started (log: $logf)"
+	("$@") </dev/null >"$logf" 2>&1 &
+	step_names+=("$name")
+	step_pids+=("$!")
+	step_logs+=("$logf")
+	step_starts+=("$(date +%s)")
+}
+
+# kill_tree PID stops PID and every process under it, the deepest first.
+kill_tree() {
+	local child
+	for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done
+	kill "$1" 2>/dev/null || true
+}
+
+steps_wait() {
+	local i left status=0 failed=""
+	while :; do
+		left=0
+		for i in "${!step_pids[@]}"; do
+			[ -n "${step_pids[$i]}" ] || continue
+			if kill -0 "${step_pids[$i]}" 2>/dev/null; then
+				left=$((left + 1))
+				continue
+			fi
+			status=0
+			wait "${step_pids[$i]}" || status=$?
+			step_pids[i]=""
+			if [ "$status" = 0 ]; then
+				log "${step_names[$i]}: done in $(($(date +%s) - step_starts[i])) s"
+			else
+				failed="$i"
+				break 2
+			fi
+		done
+		[ "$left" = 0 ] && break
+		sleep 2
+	done
+	if [ -n "$failed" ]; then
+		for i in "${!step_pids[@]}"; do
+			[ -n "${step_pids[$i]}" ] || continue
+			log "${step_names[$i]}: stopped"
+			kill_tree "${step_pids[$i]}"
+			wait "${step_pids[$i]}" 2>/dev/null || true
+		done
+		log "${step_names[$failed]}: FAILED (exit $status) after $(($(date +%s) - step_starts[failed])) s. End of ${step_logs[$failed]}:"
+		tail -n 40 "${step_logs[$failed]}" | sed 's/^/    /' >&2
+	fi
+	step_names=()
+	step_pids=()
+	step_logs=()
+	step_starts=()
+	[ -z "$failed" ]
+}
+
+# dist_readme FILE writes the README.md of a release archive: the parts of README.md between
+# "<!-- dist-readme:start -->" and "<!-- dist-readme:end -->", with repository links made absolute.
+dist_readme() {
+	local body
+	body="$(awk '/<!-- dist-readme:end -->/ { on = 0 } on { print } /<!-- dist-readme:start -->/ { on = 1 }' "$ROOT/README.md")"
+	if [ -z "$body" ]; then
+		echo "README.md has no <!-- dist-readme:start --> ... <!-- dist-readme:end --> part" >&2
+		exit 1
+	fi
+	{
+		printf '# Knoll %s\n\n' "$VERSION"
+		printf '%s\n' "$body" | sed -E -e 's#\]\((docs/[^)]*|LICENSE|NOTICE)\)#](https://github.com/mburakdonmez/knoll/blob/main/\1)#g' \
+			-e 's/^### [0-9]+\. /## /'
+		printf '\nDocumentation: https://github.com/mburakdonmez/knoll/tree/main/docs\n'
+	} >"$1"
+}

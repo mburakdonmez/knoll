@@ -1,0 +1,420 @@
+package apiclient_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/apiclient/apiclienttest"
+	"github.com/mburakdonmez/knoll/internal/model"
+)
+
+func ctx(t *testing.T) context.Context {
+	c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return c
+}
+
+func TestSelectNode(t *testing.T) {
+	local := model.NodeSummary{ID: "n-local", Name: "laptop", Local: true, Online: true}
+	a := model.NodeSummary{ID: "n-a", Name: "alpha", Online: true}
+	b := model.NodeSummary{ID: "n-b", Name: "beta"}
+	twin := model.NodeSummary{ID: "n-c", Name: "alpha", Online: true}
+
+	tests := []struct {
+		name     string
+		nodes    []model.NodeSummary
+		ref      string
+		want     string
+		wantCode string
+		wantMsg  []string
+	}{
+		{name: "empty ref picks local even when listed last", nodes: []model.NodeSummary{a, b, local}, want: "n-local"},
+		{name: "empty ref picks the only node", nodes: []model.NodeSummary{b}, want: "n-b"},
+		{name: "empty ref with several remote nodes lists them", nodes: []model.NodeSummary{a, b}, wantCode: model.ErrBadRequest, wantMsg: []string{"n-a (alpha)", "n-b (beta) [offline]", "--node"}},
+		{name: "empty ref without nodes", nodes: nil, wantCode: model.ErrNotFound},
+		{name: "by id", nodes: []model.NodeSummary{local, a, b}, ref: "n-b", want: "n-b"},
+		{name: "by name", nodes: []model.NodeSummary{local, a, b}, ref: "beta", want: "n-b"},
+		{name: "id wins over a name equal to another id", nodes: []model.NodeSummary{{ID: "x", Name: "n-a"}, a}, ref: "n-a", want: "n-a"},
+		{name: "duplicate name is ambiguous", nodes: []model.NodeSummary{a, twin}, ref: "alpha", wantCode: model.ErrBadRequest, wantMsg: []string{"n-a", "n-c"}},
+		{name: "unknown ref lists available nodes", nodes: []model.NodeSummary{local, a}, ref: "gamma", wantCode: model.ErrNotFound, wantMsg: []string{`"gamma"`, "n-local (laptop)", "n-a (alpha)"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := apiclient.SelectNode(tt.nodes, tt.ref)
+			if tt.wantCode != "" {
+				if err == nil {
+					t.Fatalf("got node %s, want error %s", got.ID, tt.wantCode)
+				}
+				if code := apiclient.ErrorCode(err); code != tt.wantCode {
+					t.Fatalf("code %q, want %q (err %v)", code, tt.wantCode, err)
+				}
+				for _, m := range tt.wantMsg {
+					if !strings.Contains(err.Error(), m) {
+						t.Errorf("error %q does not mention %q", err, m)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ID != tt.want {
+				t.Fatalf("got %s, want %s", got.ID, tt.want)
+			}
+		})
+	}
+}
+
+func TestErrorTyping(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/nodes":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, "upstream down\n")
+		case "/api/v1/me":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":{"code":"quota_exceeded","message":"plan allows 5 dens"}}`)
+		default:
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	defer srv.Close()
+	c := apiclient.New(srv.URL+"/", "")
+
+	_, err := c.Nodes(ctx(t))
+	var apiErr *apiclient.Error
+	if !errors.As(err, &apiErr) || apiErr.Status != 502 || !apiclient.IsUnavailable(err) || apiErr.Message != "upstream down" {
+		t.Fatalf("plain-text 502: got %#v", err)
+	}
+
+	_, err = c.Me(ctx(t))
+	if !apiclient.IsQuotaExceeded(err) || apiclient.IsForbidden(err) {
+		t.Fatalf("quota body on 403 must be quota_exceeded only, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "plan allows 5 dens") {
+		t.Fatalf("error text %q lacks the API message", err)
+	}
+
+	_, err = c.Settings(ctx(t))
+	if apiclient.ErrorCode(err) != model.ErrInternal {
+		t.Fatalf("unknown status: got %v", err)
+	}
+	if apiclient.ErrorCode(errors.New("x")) != "" {
+		t.Fatal("non-API errors have no code")
+	}
+}
+
+func TestAuthAndNotFound(t *testing.T) {
+	hub := apiclienttest.New(t, "secret")
+	hub.AddNode(model.NodeSummary{ID: "n1", Name: "one", Local: true, Online: true})
+
+	if _, err := apiclient.New(hub.URL(), "wrong").Nodes(ctx(t)); !apiclient.IsUnauthorized(err) {
+		t.Fatalf("wrong token: got %v", err)
+	}
+	c := apiclient.New(hub.URL(), "secret")
+	if _, err := c.Den(ctx(t), "n1", "000000000000"); !apiclient.IsNotFound(err) {
+		t.Fatalf("missing den: got %v", err)
+	}
+	if _, err := c.ResolveDen(ctx(t), "n1", "nope"); !apiclient.IsNotFound(err) {
+		t.Fatalf("missing den name: got %v", err)
+	}
+}
+
+func TestFromHome(t *testing.T) {
+	t.Setenv("KNOLL_LISTEN", "")
+	home, err := os.MkdirTemp("", "knoll-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	if _, err := apiclient.FromHome(home); err == nil || !strings.Contains(err.Error(), "knoll serve") {
+		t.Fatalf("missing token: got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "local-token"), []byte("abc123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := apiclient.FromHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.BaseURL() != "http://127.0.0.1:7777" || c.Token() != "abc123" {
+		t.Fatalf("defaults: got %s %q", c.BaseURL(), c.Token())
+	}
+
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"listen":"0.0.0.0:17001","relay_mode":"off"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = apiclient.FromHome(home); err != nil || c.BaseURL() != "http://127.0.0.1:17001" {
+		t.Fatalf("wildcard listen: got %v %v", c, err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"listen":"[::]:17002"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = apiclient.FromHome(home); err != nil || c.BaseURL() != "http://[::1]:17002" {
+		t.Fatalf("ipv6 wildcard listen: got %v %v", c, err)
+	}
+
+	t.Setenv("KNOLL_LISTEN", "127.0.0.1:17003")
+	if c, err = apiclient.FromHome(home); err != nil || c.BaseURL() != "http://127.0.0.1:17003" {
+		t.Fatalf("env wins over config.json: got %v %v", c, err)
+	}
+
+	t.Setenv("KNOLL_LISTEN", "")
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"listen":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = apiclient.FromHome(home); err == nil {
+		t.Fatal("broken config.json must fail")
+	}
+}
+
+func TestFindDen(t *testing.T) {
+	hub := apiclienttest.New(t, "")
+	hub.AddNode(model.NodeSummary{ID: "local", Name: "laptop", Local: true, Online: true})
+	hub.AddNode(model.NodeSummary{ID: "r1", Name: "server1", Online: true})
+	hub.AddNode(model.NodeSummary{ID: "r2", Name: "server2", Online: true})
+	hub.AddNode(model.NodeSummary{ID: "r3", Name: "server3", Online: false})
+	hub.AddDen("local", model.Den{ID: "aaaaaaaaaaaa", Name: "dev"})
+	hub.AddDen("r1", model.Den{ID: "bbbbbbbbbbbb", Name: "dev"})
+	hub.AddDen("r1", model.Den{ID: "cccccccccccc", Name: "web"})
+	hub.AddDen("r2", model.Den{ID: "dddddddddddd", Name: "web"})
+	hub.AddDen("r2", model.Den{ID: "eeeeeeeeeeee", Name: "db"})
+	c := apiclient.New(hub.URL(), "")
+
+	check := func(nodeRef, ref, wantNode, wantID string) {
+		t.Helper()
+		n, b, err := c.FindDen(ctx(t), nodeRef, ref)
+		if err != nil {
+			t.Fatalf("FindDen(%q, %q): %v", nodeRef, ref, err)
+		}
+		if n.ID != wantNode || b.ID != wantID {
+			t.Fatalf("FindDen(%q, %q) = %s/%s, want %s/%s", nodeRef, ref, n.ID, b.ID, wantNode, wantID)
+		}
+	}
+	check("laptop", "dev", "local", "aaaaaaaaaaaa")
+	check("server1", "dev", "r1", "bbbbbbbbbbbb")
+	check("", "aaaaaaaaaaaa", "local", "aaaaaaaaaaaa")
+	check("", "db", "r2", "eeeeeeeeeeee")
+	check("", "cccccccccccc", "r1", "cccccccccccc")
+
+	if _, _, err := c.FindDen(ctx(t), "", "web"); !apiclient.IsBadRequest(err) || !strings.Contains(err.Error(), "r1 (server1)") || !strings.Contains(err.Error(), "r2 (server2)") {
+		t.Fatalf("name on two remote nodes must be ambiguous, got %v", err)
+	}
+	if _, _, err := c.FindDen(ctx(t), "", "dev"); !apiclient.IsBadRequest(err) || !strings.Contains(err.Error(), "local (laptop), r1 (server1)") {
+		t.Fatalf("a name on the local and a remote node must be ambiguous, got %v", err)
+	}
+	if _, _, err := c.FindDen(ctx(t), "", "ghost"); !apiclient.IsNotFound(err) || !strings.Contains(err.Error(), "node server3: node is offline") {
+		t.Fatalf("missing: got %v", err)
+	}
+	if _, _, err := c.FindDen(ctx(t), "server2", "dev"); !apiclient.IsNotFound(err) {
+		t.Fatalf("den on another node than --node: got %v", err)
+	}
+	if _, _, err := c.FindDen(ctx(t), "", ""); !apiclient.IsBadRequest(err) {
+		t.Fatalf("empty ref: got %v", err)
+	}
+}
+
+func TestSelectCreateNode(t *testing.T) {
+	nodes := []model.NodeSummary{
+		{ID: "local", Ref: "local", Name: "laptop", Local: true, Online: true},
+		{ID: "r1", Ref: "p:t1:r1", Name: "server1", Online: true, Allowed: []string{"view", "create"}},
+		{ID: "r2", Ref: "p:t1:r2", Name: "server2", Online: true, Allowed: []string{"view"}},
+		{ID: "r3", Ref: "p:t1:r3", Name: "server3", Online: false, Allowed: []string{"view", "create"}},
+	}
+	can := apiclient.CreateNodes(nodes)
+	if len(can) != 2 || can[0].ID != "local" || can[1].ID != "r1" {
+		t.Fatalf("create nodes %+v", can)
+	}
+	if _, err := apiclient.SelectCreateNode(nodes, ""); !apiclient.IsBadRequest(err) || !strings.Contains(err.Error(), "local (laptop), p:t1:r1 (server1)") {
+		t.Fatalf("two create nodes need --node: %v", err)
+	}
+	if n, err := apiclient.SelectCreateNode(nodes[1:], ""); err != nil || n.ID != "r1" {
+		t.Fatalf("the only create node: %v %v", n, err)
+	}
+	if n, err := apiclient.SelectCreateNode(nodes, "server2"); err != nil || n.ID != "r2" {
+		t.Fatalf("explicit node: %v %v", n, err)
+	}
+	if _, err := apiclient.SelectCreateNode(nodes[2:3], ""); !apiclient.IsNotFound(err) {
+		t.Fatalf("no create node: %v", err)
+	}
+}
+
+func TestDenLifecycleExecAndFiles(t *testing.T) {
+	hub := apiclienttest.New(t, "tok")
+	hub.AddNode(model.NodeSummary{ID: "n1", Name: "one", Local: true, Online: true})
+	c := apiclient.New(hub.URL(), "tok")
+
+	b, err := c.CreateDen(ctx(t), "n1", model.CreateDenRequest{Kind: model.KindShell, Name: "box"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.State != model.StateCreating {
+		t.Fatalf("fake hub returns creating first, got %s", b.State)
+	}
+	if _, err := c.Exec(ctx(t), "n1", b.ID, model.ExecRequest{Cmd: []string{"true"}}); !apiclient.IsConflict(err) {
+		t.Fatalf("exec while creating: got %v", err)
+	}
+	b, err = c.WaitDen(ctx(t), "n1", b.ID, 10*time.Millisecond)
+	if err != nil || b.State != model.StateRunning {
+		t.Fatalf("wait: %v %v", b, err)
+	}
+
+	hub.SetExec(func(req model.ExecRequest) model.ExecResult {
+		return model.ExecResult{ExitCode: 3, Stdout: "out", Stderr: "err:" + req.Shell}
+	})
+	r, err := c.Exec(ctx(t), "n1", b.ID, model.ExecRequest{Shell: "exit 3", TimeoutSec: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ExitCode != 3 || r.Stderr != "err:exit 3" {
+		t.Fatalf("exec result %+v", r)
+	}
+
+	payload := bytes.Repeat([]byte{0, 1, 2, 255}, 5000)
+	if err := c.WriteFile(ctx(t), "n1", b.ID, "/home/knoll/blob", bytes.NewReader(payload), int64(len(payload)), false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ReadFile(ctx(t), "n1", b.ID, "/home/knoll/blob", false)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("round trip: %d bytes, %v", len(got), err)
+	}
+	if err := c.WriteFile(ctx(t), "n1", b.ID, "/empty", strings.NewReader(""), 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := hub.File("n1", b.ID, "/empty"); !ok || len(got) != 0 {
+		t.Fatalf("empty file: %v %v", got, ok)
+	}
+	if _, err := c.ReadFile(ctx(t), "n1", b.ID, "/missing", false); !apiclient.IsNotFound(err) {
+		t.Fatalf("missing file: got %v", err)
+	}
+	if _, err := c.Screenshot(ctx(t), "n1", b.ID); !apiclient.IsConflict(err) {
+		t.Fatalf("screenshot of shell den: got %v", err)
+	}
+
+	hub.SetMaxDens(1)
+	if _, err := c.CreateDen(ctx(t), "n1", model.CreateDenRequest{Kind: model.KindShell}); !apiclient.IsQuotaExceeded(err) {
+		t.Fatalf("over quota: got %v", err)
+	}
+
+	if b, err = c.StopDen(ctx(t), "n1", b.ID); err != nil || b.State != model.StateStopped {
+		t.Fatalf("stop: %v %v", b, err)
+	}
+	if err := c.DeleteDen(ctx(t), "n1", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Den(ctx(t), "n1", b.ID); !apiclient.IsNotFound(err) {
+		t.Fatalf("after delete: got %v", err)
+	}
+}
+
+func TestTerminal(t *testing.T) {
+	hub := apiclienttest.New(t, "tok")
+	hub.AddNode(model.NodeSummary{ID: "n1", Local: true, Online: true})
+	hub.AddDen("n1", model.Den{ID: "aaaaaaaaaaaa", Name: "box", Kind: model.KindShell, State: model.StateRunning})
+	c := apiclient.New(hub.URL(), "tok")
+
+	if _, err := apiclient.New(hub.URL(), "bad").Terminal(ctx(t), "n1", "aaaaaaaaaaaa", 80, 24); !apiclient.IsUnauthorized(err) {
+		t.Fatalf("bad token: got %v", err)
+	}
+
+	term, err := c.Terminal(ctx(t), "n1", "aaaaaaaaaaaa", 100, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	rd := bufio.NewReader(term)
+	line := func() string {
+		t.Helper()
+		s, err := rd.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		return s
+	}
+	if got := line(); got != "size 100x30\n" {
+		t.Fatalf("initial size line %q", got)
+	}
+	if _, err := term.Write([]byte("hello\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := line(); got != "hello\n" {
+		t.Fatalf("echo %q", got)
+	}
+	if err := term.Resize(120, 40); err != nil {
+		t.Fatal(err)
+	}
+	if got := line(); got != "resized 120x40\n" {
+		t.Fatalf("text frames must be skipped, got %q", got)
+	}
+	if err := term.Resize(0, 10); err == nil {
+		t.Fatal("zero size must fail")
+	}
+	if _, err := term.Write([]byte("exit\r")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rd.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("normal close must read as EOF, got %v", err)
+	}
+	if got := hub.Resizes(); len(got) != 1 || got[0] != [2]int{120, 40} {
+		t.Fatalf("resizes %v", got)
+	}
+}
+
+func TestEnginesAndNoRuntime(t *testing.T) {
+	hub := apiclienttest.New(t, "tok")
+	hub.AddNode(model.NodeSummary{ID: "n1", Local: true, Online: true})
+	hub.SetEngines("n1", []model.Engine{
+		{ID: model.EngineDocker, Status: model.EngineNotFound, Detail: "no docker", Actions: []string{model.EngineActionRefresh}},
+		{ID: model.EngineBuiltin, Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionSetDefault}},
+	})
+	c := apiclient.New(hub.URL(), "tok")
+
+	engines, err := c.ListEngines(ctx(t), "n1")
+	if err != nil || len(engines) != 2 {
+		t.Fatalf("list: %v %v", engines, err)
+	}
+	if _, err := c.EngineAction(ctx(t), "n1", model.EngineDocker, model.EngineActionRequest{Action: model.EngineActionSetDefault}); !apiclient.IsConflict(err) {
+		t.Fatalf("action not allowed now: got %v", err)
+	}
+	if _, err := c.EngineAction(ctx(t), "n1", "qemu", model.EngineActionRequest{Action: model.EngineActionSetDefault}); !apiclient.IsNotFound(err) {
+		t.Fatalf("unknown engine: got %v", err)
+	}
+
+	e, err := c.EngineAction(ctx(t), "n1", model.EngineBuiltin, model.EngineActionRequest{
+		Action: model.EngineActionSetDefault, Resources: &model.EngineResources{CPUs: 2, MemoryMB: 2048, DiskGB: 20},
+	})
+	if err != nil || !apiclient.EngineBusy(e.Status) {
+		t.Fatalf("set_default returns a busy engine: %v %v", e, err)
+	}
+	var seen []model.EngineStatus
+	e, err = c.WaitEngine(ctx(t), "n1", model.EngineBuiltin, 5*time.Millisecond, func(e model.Engine) { seen = append(seen, e.Status) })
+	if err != nil || e.Status != model.EngineRunning || !e.Default {
+		t.Fatalf("wait: %+v %v", e, err)
+	}
+	if len(seen) < 2 || seen[0] != model.EngineStarting {
+		t.Fatalf("progress callback saw %v", seen)
+	}
+	if got := hub.EngineActions(); len(got) != 1 || got[0].Resources.DiskGB != 20 {
+		t.Fatalf("requests %+v", got)
+	}
+	if _, err := c.WaitEngine(ctx(t), "n1", "qemu", time.Millisecond, nil); !apiclient.IsNotFound(err) {
+		t.Fatalf("wait on unknown engine: %v", err)
+	}
+
+	hub.SetNoRuntime(true)
+	_, err = c.Dens(ctx(t), "n1")
+	if !apiclient.IsUnavailable(err) || !strings.Contains(err.Error(), "No runtime on this node") {
+		t.Fatalf("no runtime: got %v", err)
+	}
+}

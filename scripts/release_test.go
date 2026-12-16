@@ -1,0 +1,456 @@
+package scripts
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// TestReleaseNeedsLinuxHost: release.sh has no default build host. Without
+// KNOLL_LINUX_HOST it stops before it builds, and it names the variable.
+func TestReleaseNeedsLinuxHost(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "scripts")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"release.sh", "lib.sh"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, f), b, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", filepath.Join(dir, "release.sh"), "--dry-run", "9.9.9")
+	cmd.Dir = root
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "KNOLL_") && !strings.HasPrefix(kv, "UPDATETEST=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("release.sh without KNOLL_LINUX_HOST: %v, want exit 1\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "set KNOLL_LINUX_HOST") {
+		t.Fatalf("the message does not name KNOLL_LINUX_HOST:\n%s", out)
+	}
+}
+
+// fakeReleaseGh is a gh for release.sh. Each call goes to $FAKE_GH_LOG. A release TAG exists when
+// $FAKE_GH_DIR/TAG.draft exists: "release view --json isDraft" prints its content, "--json assets"
+// prints $FAKE_GH_DIR/TAG.assets. Calls that change GitHub fail.
+const fakeReleaseGh = `#!/bin/bash
+echo "$*" >>"$FAKE_GH_LOG"
+case "$1 $2" in
+"auth token") echo test-token ;;
+"repo view") echo "$FAKE_GH_VISIBILITY" ;;
+"release view")
+	f="$FAKE_GH_DIR/$3"
+	[ -f "$f.draft" ] || { echo "release not found" >&2; exit 1; }
+	case "$*" in
+	*isDraft*) cat "$f.draft" ;;
+	*assets*) cat "$f.assets" 2>/dev/null || true ;;
+	esac ;;
+*) echo "fake gh: $*" >&2; exit 3 ;;
+esac
+`
+
+// releaseRepo is a copy of release.sh in a git repository with an origin, with stubs for the
+// other release scripts, the build tools and gh.
+type releaseRepo struct {
+	root, bin, ghDir, ghLog string
+	env                     []string
+}
+
+func newReleaseRepo(t *testing.T) *releaseRepo {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("the release scripts run on macOS and Linux")
+	}
+	base := t.TempDir()
+	r := &releaseRepo{root: filepath.Join(base, "repo"), bin: filepath.Join(base, "bin"), ghDir: filepath.Join(base, "gh")}
+	r.ghLog = filepath.Join(r.ghDir, "log")
+	for _, f := range []string{"release.sh", "lib.sh"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(r.root, "scripts", f), string(b))
+	}
+	for name, body := range map[string]string{
+		"release-key.sh":    "exit 0",
+		"release-ghcr.sh":   "exit 0",
+		"release-notes.sh":  "echo notes",
+		"build-images.sh":   "printf 'knoll-image-a.tar.zst\\nknoll-images-abc.json\\n'",
+		"images-release.sh": `echo "${FAKE_IMAGES_STATE:-complete}"; echo "fake images state" >&2`,
+		"install.sh":        "echo install.sh",
+		"install.ps1":       "Write-Host install.ps1",
+	} {
+		write(t, filepath.Join(r.root, "scripts", name), "#!/bin/bash\n"+body+"\n")
+	}
+	write(t, filepath.Join(r.root, ".gitignore"), "dist/\n")
+	write(t, filepath.Join(r.bin, "gh"), fakeReleaseGh)
+	for _, tool := range []string{"bun", "makensis", "lipo", "hdiutil", "codesign", "zip", "unzip", "curl", "shasum", "file", "zstd"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			write(t, filepath.Join(r.bin, tool), "#!/bin/sh\nexit 0\n")
+		}
+	}
+	for _, dir := range []string{filepath.Join(r.root, "scripts"), r.bin} {
+		names, _ := filepath.Glob(filepath.Join(dir, "*"))
+		for _, p := range names {
+			if err := os.Chmod(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.MkdirAll(r.ghDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "KNOLL_") && !strings.HasPrefix(kv, "UPDATETEST=") && !strings.HasPrefix(kv, "GIT_") &&
+			!strings.HasPrefix(kv, "GH_") && !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "PATH=") {
+			r.env = append(r.env, kv)
+		}
+	}
+	r.env = append(r.env, "HOME="+base, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"PATH="+r.bin+":"+os.Getenv("PATH"), "FAKE_GH_DIR="+r.ghDir, "FAKE_GH_LOG="+r.ghLog,
+		"FAKE_GH_VISIBILITY=PRIVATE", "KNOLL_LINUX_HOST=local")
+	r.git(t, "", "init", "-q", "-b", "main", ".")
+	r.git(t, "", "init", "-q", "--bare", filepath.Join(base, "origin.git"))
+	r.git(t, "", "remote", "add", "origin", filepath.Join(base, "origin.git"))
+	return r
+}
+
+// git runs git in the repository; who is "name <email>" for the author and the committer.
+func (r *releaseRepo) git(t *testing.T, who string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = r.root
+	cmd.Env = r.env
+	if who != "" {
+		name, email, _ := strings.Cut(strings.TrimSuffix(who, ">"), " <")
+		cmd.Env = append(cmd.Env, "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email,
+			"GIT_COMMITTER_NAME="+name, "GIT_COMMITTER_EMAIL="+email)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// commit commits all files with the author and the committer given as "name <email>".
+func (r *releaseRepo) commit(t *testing.T, author, committer, msg string) {
+	t.Helper()
+	write(t, filepath.Join(r.root, "file"), msg)
+	r.git(t, "", "add", "-A")
+	an, ae, _ := strings.Cut(strings.TrimSuffix(author, ">"), " <")
+	cn, ce, _ := strings.Cut(strings.TrimSuffix(committer, ">"), " <")
+	cmd := exec.Command("git", "commit", "-q", "-m", msg)
+	cmd.Dir = r.root
+	cmd.Env = append(r.env, "GIT_AUTHOR_NAME="+an, "GIT_AUTHOR_EMAIL="+ae, "GIT_COMMITTER_NAME="+cn, "GIT_COMMITTER_EMAIL="+ce)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+}
+
+// release pushes main and runs release.sh with args and env. It returns the output and the exit code.
+func (r *releaseRepo) release(t *testing.T, env []string, args ...string) (string, int) {
+	t.Helper()
+	r.git(t, "", "push", "-q", "origin", "main")
+	cmd := exec.Command("bash", append([]string{"scripts/release.sh"}, args...)...)
+	cmd.Dir = r.root
+	cmd.Env = append(append([]string{}, r.env...), env...)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return string(out), 0
+	case errors.As(err, &exit):
+		return string(out), exit.ExitCode()
+	}
+	t.Fatalf("release.sh: %v", err)
+	return "", 0
+}
+
+// published makes the GitHub release tag published, with no files.
+func (r *releaseRepo) published(t *testing.T, tag string) {
+	write(t, filepath.Join(r.ghDir, tag+".draft"), "false\n")
+}
+
+// ghChanges are the gh calls that change GitHub.
+func (r *releaseRepo) ghChanges() []string {
+	b, _ := os.ReadFile(r.ghLog)
+	var changes []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "release create") || strings.HasPrefix(l, "release edit") ||
+			strings.HasPrefix(l, "release upload") || strings.HasPrefix(l, "repo create") {
+			changes = append(changes, l)
+		}
+	}
+	return changes
+}
+
+const (
+	me   = "Release Owner <owner@example.org>"
+	work = "Release Owner <owner@work.example.com>"
+)
+
+// TestReleaseIdentityGuard: release.sh refuses to publish when a commit since the last release
+// tag has another author or committer email than the release identity, before it builds or
+// changes anything on GitHub.
+func TestReleaseIdentityGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		author, committer string
+		env               []string
+		refused           bool
+	}{
+		{"work author", work, me, nil, true},
+		{"work committer", me, work, nil, true},
+		{"same identity", me, me, nil, false},
+		{"KNOLL_RELEASE_EMAIL allows another address", work, work, []string{"KNOLL_RELEASE_EMAIL=owner@work.example.com"}, false},
+		{"KNOLL_RELEASE_EMAIL refuses the address of the tag", me, me, []string{"KNOLL_RELEASE_EMAIL=owner@work.example.com"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.commit(t, me, me, "first")
+			r.git(t, me, "tag", "-a", "v0.1.0", "-m", "Knoll v0.1.0")
+			r.commit(t, tc.author, tc.committer, "second change")
+			r.published(t, "v0.1.1")
+			out, code := r.release(t, tc.env, "0.1.1")
+			if code != 1 {
+				t.Fatalf("exit %d, want 1:\n%s", code, out)
+			}
+			if got := strings.Contains(out, "have another email than"); got != tc.refused {
+				t.Fatalf("refused %v, want %v:\n%s", got, tc.refused, out)
+			}
+			if tc.refused {
+				if !strings.Contains(out, "second change") {
+					t.Fatalf("the message does not name the commit:\n%s", out)
+				}
+				if b, _ := os.ReadFile(r.ghLog); strings.Contains(string(b), "release") {
+					t.Fatalf("release.sh went on to the GitHub release:\n%s", b)
+				}
+			} else if !strings.Contains(out, "identity: the 1 commits since v0.1.0 have author and committer") {
+				t.Fatalf("no identity line:\n%s", out)
+			}
+			if c := r.ghChanges(); len(c) > 0 {
+				t.Fatalf("release.sh changed GitHub: %v", c)
+			}
+		})
+	}
+}
+
+// TestReleaseIdentityNoTag: without an earlier release tag there is nothing to compare with.
+// release.sh says so and goes on.
+func TestReleaseIdentityNoTag(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.commit(t, work, work, "first")
+	r.published(t, "v0.1.0")
+	out, _ := r.release(t, nil, "0.1.0")
+	if !strings.Contains(out, "identity: HEAD has no earlier release tag v*: the commit identities are not checked") ||
+		strings.Contains(out, "have another email than") {
+		t.Fatalf("no skip message, or a refusal:\n%s", out)
+	}
+}
+
+// TestReleaseTapMode: the tap is public when the Knoll repository is public, else private.
+// KNOLL_TAP_PUBLIC overrides the visibility.
+func TestReleaseTapMode(t *testing.T) {
+	for _, tc := range []struct {
+		visibility string
+		env        []string
+		want       string
+	}{
+		{"PUBLIC", nil, "Homebrew tap: public mode (mburakdonmez/knoll is PUBLIC)"},
+		{"PRIVATE", nil, "Homebrew tap: private mode (mburakdonmez/knoll is PRIVATE)"},
+		{"PUBLIC", []string{"KNOLL_TAP_PUBLIC=0"}, "Homebrew tap: private mode (KNOLL_TAP_PUBLIC=0)"},
+		{"PRIVATE", []string{"KNOLL_TAP_PUBLIC=1"}, "Homebrew tap: public mode (KNOLL_TAP_PUBLIC=1)"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.commit(t, me, me, "first")
+			r.published(t, "v0.1.0")
+			out, _ := r.release(t, append([]string{"FAKE_GH_VISIBILITY=" + tc.visibility}, tc.env...), "0.1.0")
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("no %q:\n%s", tc.want, out)
+			}
+		})
+	}
+}
+
+// TestReleasePublishedStopsEarly: GitHub does not let a published (immutable) release change its
+// files. release.sh stops before it builds when dist/<version> does not have the files of the
+// published release, and when it must build the images for a published images-<imgver>.
+func TestReleasePublishedStopsEarly(t *testing.T) {
+	t.Run("app release", func(t *testing.T) {
+		r := newReleaseRepo(t)
+		r.commit(t, me, me, "first")
+		r.published(t, "v0.1.0")
+		out, code := r.release(t, nil, "0.1.0")
+		if code != 1 || !strings.Contains(out, "release v0.1.0 is published, and GitHub does not let a published release change its files") {
+			t.Fatalf("exit %d, want 1 with the immutable message:\n%s", code, out)
+		}
+		if strings.Contains(out, "UI: bun run build") || len(r.ghChanges()) > 0 {
+			t.Fatalf("release.sh built or changed GitHub before it stopped:\n%s\n%v", out, r.ghChanges())
+		}
+	})
+	t.Run("images release", func(t *testing.T) {
+		r := newReleaseRepo(t)
+		r.commit(t, me, me, "first")
+		r.published(t, "images-abc")
+		out, code := r.release(t, []string{"FAKE_IMAGES_STATE=partial"}, "0.1.0")
+		if code != 1 || !strings.Contains(out, "the release images-abc is published") {
+			t.Fatalf("exit %d, want 1 with the immutable message:\n%s", code, out)
+		}
+		if strings.Contains(out, "UI: bun run build") || len(r.ghChanges()) > 0 {
+			t.Fatalf("release.sh built or changed GitHub before it stopped:\n%s\n%v", out, r.ghChanges())
+		}
+	})
+}
+
+// TestReleasePreflight: --preflight (the job prepare of the release workflow) prints the decisions
+// and builds nothing. It stops for a published release, which a new build cannot change, and a
+// release that publishes refuses the throwaway keys of KNOLL_RELEASE_KEY_PUB.
+func TestReleasePreflight(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.commit(t, me, me, "first")
+	out, code := r.release(t, []string{"FAKE_IMAGES_STATE=missing"}, "--preflight", "0.1.0")
+	if code != 0 || !strings.Contains(out, "version=0.1.0\nimgver=abc\nimages=build\nrelease=none\n") {
+		t.Fatalf("exit %d, want 0 with the decisions:\n%s", code, out)
+	}
+	if strings.Contains(out, "UI: bun run build") || len(r.ghChanges()) > 0 {
+		t.Fatalf("--preflight built or changed GitHub:\n%s\n%v", out, r.ghChanges())
+	}
+	out, code = r.release(t, []string{"KNOLL_RELEASE_KEY_PUB=" + filepath.Join(r.root, "test.pub")}, "0.1.0")
+	if code != 1 || !strings.Contains(out, "KNOLL_RELEASE_KEY_PUB is set") || len(r.ghChanges()) > 0 {
+		t.Fatalf("exit %d, want 1 before any change with the KNOLL_RELEASE_KEY_PUB message:\n%s\n%v", code, out, r.ghChanges())
+	}
+	r.published(t, "v0.1.0")
+	out, code = r.release(t, nil, "--preflight", "0.1.0")
+	if code != 1 || !strings.Contains(out, "release v0.1.0 is published") {
+		t.Fatalf("exit %d, want 1 for a published release:\n%s", code, out)
+	}
+}
+
+// TestReleaseLatest: x.y.z is a full release and the latest release, also for 0.x, so that
+// releases/latest/download/install.sh works. x.y.z-suffix is a pre-release and never the latest.
+func TestReleaseLatest(t *testing.T) {
+	for _, tc := range []struct{ version, want string }{
+		{"0.1.0", "--prerelease=false --latest=true"},
+		{"1.0.0", "--prerelease=false --latest=true"},
+		{"1.0.0-rc.1", "--prerelease=true --latest=false"},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.commit(t, me, me, "first")
+			// The fake gh refuses the create: release.sh stops right after it.
+			out, _ := r.release(t, nil, tc.version)
+			c := r.ghChanges()
+			if len(c) != 1 || !strings.HasPrefix(c[0], "release create v"+tc.version+" ") || !strings.Contains(c[0], tc.want) {
+				t.Fatalf("gh calls %q, want one release create with %s:\n%s", c, tc.want, out)
+			}
+			for _, f := range []string{"install.sh", "install.ps1"} {
+				if _, err := os.Stat(filepath.Join(r.root, "dist", tc.version, f)); err != nil {
+					t.Errorf("dist/%s has no %s, so SHA256SUMS and the release do not have it: %v", tc.version, f, err)
+				}
+			}
+		})
+	}
+}
+
+// TestTapLicense: the tap gets the LICENSE of Knoll (Apache-2.0), so GitHub shows its license.
+func TestTapLicense(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("generate.sh runs on macOS and Linux")
+	}
+	dir := t.TempDir()
+	var sums strings.Builder
+	for _, f := range []string{"knoll_9.9.9_darwin_arm64.tar.gz", "knoll_9.9.9_darwin_amd64.tar.gz",
+		"knoll_9.9.9_linux_arm64.tar.gz", "knoll_9.9.9_linux_amd64.tar.gz", "Knoll-9.9.9-macos-universal.dmg"} {
+		sums.WriteString(strings.Repeat("a", 64) + "  " + f + "\n")
+	}
+	write(t, filepath.Join(dir, "SHA256SUMS"), sums.String())
+	tap := filepath.Join(dir, "tap")
+	cmd := exec.Command("bash", "../packaging/homebrew/generate.sh", "--public", "--sums", filepath.Join(dir, "SHA256SUMS"), "--out", tap, "9.9.9")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate.sh: %v\n%s", err, out)
+	}
+	want, err := os.ReadFile("../LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(tap, "LICENSE"))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("tap LICENSE: %v, same as ../LICENSE: %v", err, bytes.Equal(got, want))
+	}
+}
+
+// TestTapModes: the public formula passes brew audit --strict (literal release URLs, no version line,
+// which audit calls redundant), and the private one keeps its version, because API asset URLs have none.
+func TestTapModes(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("generate.sh runs on macOS and Linux")
+	}
+	dir := t.TempDir()
+	assets := []string{"knoll_9.9.9_darwin_arm64.tar.gz", "knoll_9.9.9_darwin_amd64.tar.gz",
+		"knoll_9.9.9_linux_arm64.tar.gz", "knoll_9.9.9_linux_amd64.tar.gz", "Knoll-9.9.9-macos-universal.dmg"}
+	var sums, ids strings.Builder
+	for i, f := range assets {
+		sums.WriteString(strings.Repeat("a", 64) + "  " + f + "\n")
+		fmt.Fprintf(&ids, "%s %d\n", f, 100+i)
+	}
+	write(t, filepath.Join(dir, "SHA256SUMS"), sums.String())
+	bin := filepath.Join(dir, "bin")
+	write(t, filepath.Join(bin, "gh"), "#!/bin/sh\nprintf '%s' '"+ids.String()+"'\n")
+	if err := os.Chmod(filepath.Join(bin, "gh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gen := func(t *testing.T, flags ...string) (formula, cask string) {
+		t.Helper()
+		tap := filepath.Join(t.TempDir(), "tap")
+		args := append([]string{"../packaging/homebrew/generate.sh"}, flags...)
+		cmd := exec.Command("bash", append(args, "--sums", filepath.Join(dir, "SHA256SUMS"), "--out", tap, "9.9.9")...)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("generate.sh %v: %v\n%s", flags, err, out)
+		}
+		f, _ := os.ReadFile(filepath.Join(tap, "Formula", "knoll.rb"))
+		c, _ := os.ReadFile(filepath.Join(tap, "Casks", "knoll.rb"))
+		return string(f), string(c)
+	}
+	check := func(t *testing.T, what, text string, want bool, part string) {
+		t.Helper()
+		if strings.Contains(text, part) != want {
+			t.Errorf("%s has %q: %v, want %v\n%s", what, part, !want, want, text)
+		}
+	}
+
+	formula, cask := gen(t, "--public")
+	check(t, "public formula", formula, false, "  version ")
+	check(t, "public formula", formula, true, `url "https://github.com/mburakdonmez/knoll/releases/download/v9.9.9/knoll_9.9.9_darwin_arm64.tar.gz"`)
+	check(t, "public formula", formula, false, "download/v#{version}")
+	check(t, "public formula", formula, true, `"knoll version v#{version}"`)
+	check(t, "public cask", cask, true, `version "9.9.9"`)
+	check(t, "public cask", cask, true, `download/v#{version}/Knoll-#{version}-macos-universal.dmg"`)
+	check(t, "public cask", cask, true, "strategy :github_latest")
+
+	formula, cask = gen(t)
+	check(t, "private formula", formula, true, "\n  version \"9.9.9\"\n  license ")
+	check(t, "private formula", formula, true, "releases/assets/100\",\n          using: GitHubPrivateReleaseDownloadStrategy")
+	check(t, "private formula", formula, true, `require_relative "../lib/github_private_release_download_strategy"`)
+	check(t, "private cask", cask, true, "releases/assets/104")
+	check(t, "private cask", cask, false, "livecheck")
+}

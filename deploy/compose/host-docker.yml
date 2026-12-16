@@ -1,0 +1,60 @@
+# Relay host + runner on the host's own Docker Engine (no Docker-in-Docker).
+# WARNING: access to the Docker socket is root on the host. Read docs/self-hosting.md first.
+# Start: DOCKER_GID=$(stat -c %g /var/run/docker.sock) docker compose -f deploy/compose/host-docker.yml up -d
+name: knoll
+
+services:
+  knoll:
+    image: ${KNOLL_IMAGE:-ghcr.io/mburakdonmez/knoll:latest}
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args:
+        VERSION: ${KNOLL_VERSION:-dev}
+    restart: unless-stopped
+    # Dens join the default bridge network. knoll joins it too, to reach den VNC ports by container IP.
+    network_mode: bridge
+    hostname: ${KNOLL_NODE_NAME:-knoll}
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID to the group id of /var/run/docker.sock}"
+    command:
+      - --relay-host
+      - --relay-listen=0.0.0.0:7780
+      - --listen=0.0.0.0:7777
+    environment:
+      DOCKER_HOST: unix:///var/run/docker.sock
+      KNOLL_RUNTIME: ${KNOLL_RUNTIME:-auto}
+      KNOLL_PUBLIC_URL: ${KNOLL_PUBLIC_URL:-}
+      KNOLL_OWNER_EMAIL: ${KNOLL_OWNER_EMAIL:?set KNOLL_OWNER_EMAIL to the email of the relay operator}
+      KNOLL_SIGNUP: ${KNOLL_SIGNUP:-closed}
+      # Plans off: every team is unlimited. Email and billing are off while empty.
+      KNOLL_PLANS: ${KNOLL_PLANS:-off}
+      KNOLL_FREE_MEMBERS: ${KNOLL_FREE_MEMBERS:-2}
+      KNOLL_FREE_NODES: ${KNOLL_FREE_NODES:-3}
+      KNOLL_FREE_DENS: ${KNOLL_FREE_DENS:-5}
+      KNOLL_FREE_SEATS: ${KNOLL_FREE_SEATS:-2}
+      KNOLL_SEAT_MEMBERS: ${KNOLL_SEAT_MEMBERS:-1}
+      KNOLL_SEAT_NODES: ${KNOLL_SEAT_NODES:-10}
+      KNOLL_SEAT_DENS: ${KNOLL_SEAT_DENS:-100}
+      KNOLL_SEAT_PRICE_USD: ${KNOLL_SEAT_PRICE_USD:-5}
+      KNOLL_FREE_TEAMS_PER_USER: ${KNOLL_FREE_TEAMS_PER_USER:-1}
+      KNOLL_STRIPE_SECRET_KEY: ${KNOLL_STRIPE_SECRET_KEY:-}
+      KNOLL_STRIPE_WEBHOOK_SECRET: ${KNOLL_STRIPE_WEBHOOK_SECRET:-}
+      KNOLL_STRIPE_PRICE_ID: ${KNOLL_STRIPE_PRICE_ID:-}
+      KNOLL_SMTP_URL: ${KNOLL_SMTP_URL:-}
+      KNOLL_SMTP_FROM: ${KNOLL_SMTP_FROM:-}
+      KNOLL_REQUIRE_EMAIL_VERIFICATION: ${KNOLL_REQUIRE_EMAIL_VERIFICATION:-}
+      # Secrets: the master key store. In a container use file with a passphrase file
+      # (for example a Docker secret). See docs/secrets.md.
+      KNOLL_SECRETS_STORE: ${KNOLL_SECRETS_STORE:-auto}
+      KNOLL_SECRETS_PASSPHRASE_FILE: ${KNOLL_SECRETS_PASSPHRASE_FILE:-}
+      KNOLL_HEALTH_URL: http://127.0.0.1:7780/api/v1/relay/info
+    volumes:
+      - data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "${KNOLL_BIND:-127.0.0.1}:${KNOLL_RELAY_PORT:-7780}:7780"
+      - "127.0.0.1:${KNOLL_LOCAL_PORT:-7777}:7777"
+
+volumes:
+  data:

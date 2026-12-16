@@ -1,0 +1,119 @@
+name: ci
+
+# Runs on a push to main, on a pull request from a branch of this repository, by hand, and as the
+# checks of the release workflow (workflow_call). A pull request from a fork runs nothing: each job
+# skips it, and the repository asks for approval before a workflow of an outside contributor runs
+# (docs/releasing.md, Repository settings). No job gets a secret or a write permission.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# github.workflow is the name of the caller for workflow_call: the checks of a release never
+# share a group with, or cancel, a run on a push.
+concurrency:
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GO_VERSION: "1.27.x"
+
+jobs:
+  test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      # go vet, gofmt, the UI type check and lint, actionlint.
+      - run: make lint
+      # The shellcheck of the runner image (0.9) is older than the one of the release Mac: use the
+      # release of shellcheck, checked with its SHA-256.
+      - name: shellcheck
+        env:
+          SHELLCHECK_VERSION: v0.11.0
+          SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+        run: |
+          dir="$RUNNER_TEMP/shellcheck"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors -o "$dir/sc.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+          echo "$SHELLCHECK_SHA256  $dir/sc.tar.xz" | sha256sum -c --quiet
+          tar -xJf "$dir/sc.tar.xz" -C "$dir" --strip-components=1
+          echo "$dir" >>"$GITHUB_PATH"
+          "$dir/shellcheck" -x scripts/*.sh packaging/homebrew/generate.sh
+      - name: UI tests and build
+        working-directory: ui
+        run: |
+          bun run test
+          bun run build
+      # THIRD_PARTY_LICENSES and NOTICE match the Go modules and npm packages of the programs.
+      - run: scripts/third-party-licenses.sh --check
+      - run: go test ./...
+
+  # The desktop PATH logic has a Windows-only registry layer (scratch key, never the real user PATH).
+  desktop-windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - run: go test ./desktop/internal/...
+
+  # install.sh and install.ps1 as a user runs them: curl | sh and irm | iex, without admin rights,
+  # from the newest release on GitHub without a token (docs/releasing.md, Installer tests). While
+  # the repository is private, the download from GitHub is skipped with a notice; the tampered
+  # archive and the no-admin checks still run. The release workflow tests the new archives.
+  install-test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      PRIVATE: ${{ github.event.repository.private }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os != 'Windows'
+        run: |
+          flags=()
+          if [ "$PRIVATE" = true ]; then
+            echo "::notice::the repository is private: no anonymous download from GitHub, only the tampered archive and the no-admin checks"
+            flags+=(--no-github)
+          fi
+          scripts/install-test.sh "${flags[@]}"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ($env:PRIVATE -eq "true") {
+            Write-Host "::notice::the repository is private: no anonymous download from GitHub, only the tampered .zip and the no-admin checks"
+            scripts/install-test.ps1 -NoGitHub
+          } else {
+            scripts/install-test.ps1
+          }

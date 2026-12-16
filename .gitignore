@@ -1,0 +1,13 @@
+/bin/
+/dist/
+node_modules/
+/ui/dist/
+/internal/web/dist/*
+!/internal/web/dist/.keep
+*.test
+*.out
+.DS_Store
+/desktop/build/bin/
+/desktop/rsrc_windows_*.syso
+/knoll
+/knoll.exe

@@ -1,0 +1,21 @@
+==> Updating Homebrew...
+==> Tapping homebrew/core
+Cloning into '/Users/test/brew-prefix/Library/Taps/homebrew/homebrew-core'...
+Tapped 5 commands and 8686 formulae (9,269 files, 1.5GB).
+Updated 1 tap (knoll-test/knoll).
+==> Auto-updating Homebrew...
+Warning: Your Homebrew's prefix is not /opt/homebrew.
+
+Some of Homebrew's bottles (binary packages) cannot be used with this prefix.
+
+Consider uninstalling Homebrew and reinstalling into the default prefix.
+==> Fetching downloads for: knoll-test/knoll/knoll
+✔︎ Formula knoll (0.2.91)
+==> Upgrading knoll-test/knoll/knoll
+  0.2.90 -> 0.2.91 
+🍺  /Users/test/brew-prefix/Cellar/knoll/0.2.91: 7 files, 30.9MB, built in 1 second
+
+This is a Tier 3 configuration:
+  https://docs.brew.sh/Support-Tiers#tier-3
+You can report issues with Tier 3 configurations to Homebrew/* repositories!
+  

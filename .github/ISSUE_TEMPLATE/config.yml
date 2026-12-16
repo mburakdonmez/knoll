@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/mburakdonmez/knoll/blob/main/SECURITY.md
+    about: Do not open a public issue for a security problem. Follow the security policy.
+  - name: Documentation
+    url: https://github.com/mburakdonmez/knoll/tree/main/docs
+    about: Read the documentation before you open an issue.

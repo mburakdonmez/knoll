@@ -1,0 +1,485 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/mburakdonmez/knoll/internal/authz"
+	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
+)
+
+// SecretResolver gets the values of the team secrets of a den from the
+// relay that granted them. The server implements it.
+type SecretResolver interface {
+	// ResolveSecrets asks the relay of linkID for the values of a den start.
+	ResolveSecrets(ctx context.Context, linkID string, req model.SecretResolveRequest) (model.SecretResolveResponse, error)
+	// UseSecret asks the relay of linkID for the value of one secret use in a running den.
+	UseSecret(ctx context.Context, linkID string, req model.SecretUseResolveRequest) (model.SecretUseResolveResponse, error)
+}
+
+const (
+	// secretsTmpfs is the memory file system of new dens that holds the secrets.
+	secretsTmpfs     = "/run/knoll"
+	secretsTmpfsOpts = "rw,nosuid,nodev,noexec,size=16m,mode=0755"
+
+	msgSecretsLocal   = "Secrets come from a team on a relay. This den is local."
+	msgSecretsNoGrant = "The relay sent no secrets grant. The relay needs Knoll 0.2.4 or later."
+	msgNotInjected    = "secrets were not injected: "
+
+	secretExecTimeout = 30 * time.Second
+)
+
+// reinjectFor bounds the retries of a re-injection. Tests shorten it.
+var reinjectFor = 5 * time.Minute
+
+var secretEnvRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+type secretsGrantKey struct{}
+
+type secretsGrant struct{ grant, user string }
+
+// WithSecretsGrant carries the relay grant (X-Knoll-Secrets-Grant) and the
+// relay user (X-Knoll-User) of a link-scoped request. The Node API sets it
+// only on link-scoped requests.
+func WithSecretsGrant(ctx context.Context, grant, user string) context.Context {
+	return context.WithValue(ctx, secretsGrantKey{}, secretsGrant{grant: grant, user: user})
+}
+
+// secretsScope checks that ctx may attach refs and returns the grant and
+// the user. Secrets need a link scope and a grant of the relay.
+func secretsScope(ctx context.Context, refs []model.SecretRef) (grant, user string, err error) {
+	if len(refs) == 0 {
+		return "", "", nil
+	}
+	if link, ok := LinkFromContext(ctx); !ok || link == "" {
+		return "", "", badRequest(msgSecretsLocal)
+	}
+	g, _ := ctx.Value(secretsGrantKey{}).(secretsGrant)
+	if g.grant == "" {
+		return "", "", badRequest(msgSecretsNoGrant)
+	}
+	return g.grant, g.user, nil
+}
+
+// validateSecretRefs checks refs like the relay does.
+func validateSecretRefs(refs []model.SecretRef) error {
+	if len(refs) > model.SecretMaxRefs {
+		return badRequest("a den takes at most %d secrets (got %d)", model.SecretMaxRefs, len(refs))
+	}
+	envs, files := map[string]bool{}, map[string]bool{}
+	for _, ref := range refs {
+		if !authz.ValidSecretName(ref.Secret) {
+			return badRequest("invalid secret name %q", ref.Secret)
+		}
+		if ref.Version < 0 {
+			return badRequest("secret %s: the version must be 0 or more", ref.Secret)
+		}
+		if (ref.Env == "") == (ref.File == "") {
+			return badRequest("secret %s: set exactly one of env or file", ref.Secret)
+		}
+		if ref.Env != "" {
+			if !secretEnvRe.MatchString(ref.Env) || strings.HasPrefix(ref.Env, "KNOLL_") {
+				return badRequest("secret %s: %q is not a valid variable name (KNOLL_ names are reserved)", ref.Secret, ref.Env)
+			}
+			if envs[ref.Env] {
+				return badRequest("the variable %s is in the list two times", ref.Env)
+			}
+			envs[ref.Env] = true
+		} else {
+			if !authz.ValidSecretName(ref.File) || ref.File == "." || ref.File == ".." {
+				return badRequest("secret %s: %q is not a valid file name", ref.Secret, ref.File)
+			}
+			if files[ref.File] {
+				return badRequest("the file %s is in the list two times", ref.File)
+			}
+			files[ref.File] = true
+		}
+	}
+	return nil
+}
+
+// SetSecrets is PUT /api/v1/dens/{id}/secrets: it replaces the attached
+// secrets. They apply on the next start. An empty list detaches them all.
+func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecretsRequest) (model.Den, error) {
+	if err := validateSecretRefs(req.Secrets); err != nil {
+		return model.Den{}, err
+	}
+	grant, user, err := secretsScope(ctx, req.Secrets)
+	if err != nil {
+		return model.Den{}, err
+	}
+	unlock := r.lock(id)
+	defer unlock()
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return model.Den{}, err
+	}
+	if len(req.Secrets) == 0 {
+		rec.Secrets, rec.SecretsGrant, rec.SecretsBy = nil, "", ""
+	} else {
+		rec.Secrets = append([]model.SecretRef(nil), req.Secrets...)
+		rec.SecretsGrant, rec.SecretsBy = grant, user
+	}
+	if err := r.store.Update(ctx, rec); err != nil {
+		return model.Den{}, err
+	}
+	r.log.Info("den secrets changed", "den", rec.ID, "secrets", len(rec.Secrets))
+	return rec.Den, nil
+}
+
+// resolveSecrets asks the relay for the values of rec. It returns nil when
+// rec has no secrets. The caller must call wipeSecrets on the result.
+func (r *Runner) resolveSecrets(ctx context.Context, rec store.Record) ([]model.ResolvedSecret, error) {
+	if len(rec.Secrets) == 0 {
+		return nil, nil
+	}
+	if rec.LinkID == "" || rec.SecretsGrant == "" {
+		return nil, errors.New("secrets: the den has no relay grant; attach the secrets again")
+	}
+	if r.cfg.Secrets == nil {
+		return nil, errors.New("secrets: this node cannot get secrets from a relay")
+	}
+	resp, err := r.cfg.Secrets.ResolveSecrets(ctx, rec.LinkID, model.SecretResolveRequest{DenID: rec.ID, Grant: rec.SecretsGrant})
+	if err != nil {
+		wipeSecrets(resp.Secrets)
+		return nil, fmt.Errorf("secrets: %w", err)
+	}
+	if err := validateResolved(resp.Secrets); err != nil {
+		wipeSecrets(resp.Secrets)
+		return nil, err
+	}
+	return resp.Secrets, nil
+}
+
+// validateResolved checks the targets the relay sent: they become paths
+// and shell variable names.
+func validateResolved(vals []model.ResolvedSecret) error {
+	refs := make([]model.SecretRef, len(vals))
+	for i, v := range vals {
+		refs[i] = v.Ref
+		if v.Ref.Env != "" && bytes.IndexByte(v.Value, 0) >= 0 {
+			return fmt.Errorf("secrets: secret %s has a NUL byte and cannot be a variable", v.Ref.Secret)
+		}
+	}
+	if err := validateSecretRefs(refs); err != nil {
+		return fmt.Errorf("secrets: the relay sent an invalid target: %w", err)
+	}
+	return nil
+}
+
+// wipeSecrets zeros the values.
+func wipeSecrets(vals []model.ResolvedSecret) {
+	for i := range vals {
+		clear(vals[i].Value)
+	}
+}
+
+// The injection scripts. Values never appear on argv: only paths and the
+// user. Each runs as root with sh -c.
+const (
+	// secretsSetup clears old files and prints the secrets dir and env file.
+	// Old dens without the tmpfs use /dev/shm and symlinks.
+	secretsSetup = `set -e
+tmpfs=
+while read -r _ m t _; do
+  if [ "$m" = /run/knoll ] && [ "$t" = tmpfs ]; then tmpfs=1; fi
+done < /proc/mounts
+mkdir -p /run/knoll
+if [ -n "$tmpfs" ]; then
+  d=/run/knoll/secrets e=/run/knoll/secrets.env m=/run/knoll/.secrets-injected
+  if [ -L "$d" ]; then rm -f "$d"; fi
+  if [ -L "$e" ]; then rm -f "$e"; fi
+else
+  d=/dev/shm/knoll-secrets e=/dev/shm/knoll-secrets.env m=/dev/shm/knoll-secrets.injected
+  rm -rf /run/knoll/secrets /run/knoll/secrets.env
+  ln -s "$d" /run/knoll/secrets
+  ln -s "$e" /run/knoll/secrets.env
+fi
+rm -rf "$d" "$e" "$m"
+mkdir -m 0700 "$d"
+printf '%s\n%s\n%s\n' "$d" "$e" "$m"`
+	// secretsWrite writes stdin to $1 as user $2, mode 0400 (temp + mv).
+	secretsWrite = `set -e
+umask 077
+t="${1%/*}/.knoll-tmp-$$"
+cat > "$t"
+chown "$2" "$t"
+chmod 0400 "$t"
+mv -f "$t" "$1"`
+	// secretsFinish closes the dir ($1) for user $2, writes the shell hooks
+	// and the marker ($3).
+	secretsFinish = `set -e
+chown "$2" "$1"
+chmod 0500 "$1"
+mkdir -p /etc/profile.d
+printf '%s\n' '[ -r /run/knoll/secrets.env ] && . /run/knoll/secrets.env' > /etc/profile.d/knoll-secrets.sh
+chmod 0644 /etc/profile.d/knoll-secrets.sh
+if [ -f /etc/bash.bashrc ] && ! grep -q '# knoll-secrets' /etc/bash.bashrc; then
+  printf '%s\n' '[ -r /run/knoll/secrets.env ] && . /run/knoll/secrets.env # knoll-secrets' >> /etc/bash.bashrc
+fi
+: > "$3"`
+	// secretsInjected succeeds when the secrets of this container start are in place.
+	secretsInjected = `[ -e /run/knoll/.secrets-injected ] || [ -e /dev/shm/knoll-secrets.injected ]`
+)
+
+// injectSecrets writes vals into the running container of rec.
+func (r *Runner) injectSecrets(ctx context.Context, be backend.Backend, rec store.Record, vals []model.ResolvedSecret) error {
+	if len(vals) == 0 && len(rec.Secrets) == 0 {
+		return nil
+	}
+	user, err := secretsUser(ctx, be, rec)
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err := rootExec(ctx, be, rec.ContainerID, nil, &out, secretsSetup); err != nil {
+		return fmt.Errorf("prepare the secrets folder: %w", err)
+	}
+	paths := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(paths) != 3 {
+		return errors.New("prepare the secrets folder: unexpected answer")
+	}
+	dir, envFile, marker := paths[0], paths[1], paths[2]
+	var env []byte
+	defer func() { clear(env) }()
+	for _, v := range vals {
+		if v.Ref.File != "" {
+			if err := rootExec(ctx, be, rec.ContainerID, bytes.NewReader(v.Value), nil, secretsWrite, dir+"/"+v.Ref.File, user); err != nil {
+				return fmt.Errorf("write the file of secret %s: %w", v.Ref.Secret, err)
+			}
+			continue
+		}
+		env = appendEnvLine(env, v.Ref.Env, v.Value)
+	}
+	if env != nil {
+		if err := rootExec(ctx, be, rec.ContainerID, bytes.NewReader(env), nil, secretsWrite, envFile, user); err != nil {
+			return fmt.Errorf("write the secrets env file: %w", err)
+		}
+	}
+	if err := rootExec(ctx, be, rec.ContainerID, nil, nil, secretsFinish, dir, user, marker); err != nil {
+		return fmt.Errorf("finish the secrets folder: %w", err)
+	}
+	return nil
+}
+
+// appendEnvLine appends "export NAME='value'" and escapes single quotes. It grows
+// buf by hand so that no copy of the value stays behind.
+func appendEnvLine(buf []byte, name string, value []byte) []byte {
+	need := len(buf) + len("export ='\n") + len(name) + len(value) + 3*bytes.Count(value, []byte("'"))
+	if cap(buf) < need {
+		grown := make([]byte, len(buf), need*2)
+		copy(grown, buf)
+		clear(buf)
+		buf = grown
+	}
+	buf = append(buf, "export "...)
+	buf = append(buf, name...)
+	buf = append(buf, '=', '\'')
+	for _, c := range value {
+		if c == '\'' {
+			buf = append(buf, `'\''`...)
+			continue
+		}
+		buf = append(buf, c)
+	}
+	return append(buf, '\'', '\n')
+}
+
+// secretsUser is the owner of the secret files: knoll on knoll images,
+// else the default user of the image.
+func secretsUser(ctx context.Context, be backend.Backend, rec store.Record) (string, error) {
+	if rec.Managed || hasKnollUser(ctx, be, rec.ContainerID) {
+		return knollUser, nil
+	}
+	var out bytes.Buffer
+	res, err := be.Exec(ctx, rec.ContainerID, backend.ExecOptions{Cmd: []string{"id", "-u"}, Stdout: &out, Timeout: secretExecTimeout})
+	if err != nil {
+		return "", fmt.Errorf("find the user of the image: %w", err)
+	}
+	uid := strings.TrimSpace(out.String())
+	if res.ExitCode != 0 || uid == "" || strings.Trim(uid, "0123456789") != "" {
+		return "", errors.New("find the user of the image: id -u failed")
+	}
+	return uid, nil
+}
+
+// rootExec runs script as root with args ($1...). stdin carries the value
+// when there is one. Errors carry stderr, which never holds a value.
+func rootExec(ctx context.Context, be backend.Backend, id string, stdin *bytes.Reader, stdout *bytes.Buffer, script string, args ...string) error {
+	stderr := &capped{max: 512}
+	opts := backend.ExecOptions{
+		Cmd:     append([]string{"/bin/sh", "-c", script, "knoll-secrets"}, args...),
+		User:    "0",
+		Stderr:  stderr,
+		Timeout: secretExecTimeout,
+	}
+	if stdin != nil {
+		opts.Stdin = stdin
+	}
+	if stdout != nil {
+		opts.Stdout = stdout
+	}
+	res, err := be.Exec(ctx, id, opts)
+	if err != nil {
+		return err
+	}
+	if res.TimedOut {
+		return fmt.Errorf("timed out after %s", secretExecTimeout)
+	}
+	if res.ExitCode != 0 {
+		return &exitError{code: res.ExitCode, stderr: strings.TrimSpace(stderr.String())}
+	}
+	return nil
+}
+
+// exitError is a script that exited with a code other than 0.
+type exitError struct {
+	code   int
+	stderr string
+}
+
+func (e *exitError) Error() string {
+	if e.stderr != "" {
+		return fmt.Sprintf("exit %d: %s", e.code, e.stderr)
+	}
+	return fmt.Sprintf("exit %d", e.code)
+}
+
+// secretsInPlace reports whether the running container of rec has its secrets.
+func secretsInPlace(ctx context.Context, be backend.Backend, rec store.Record) bool {
+	return rootExec(ctx, be, rec.ContainerID, nil, nil, secretsInjected) == nil
+}
+
+// startWithSecrets resolves the secrets of rec, starts its container with
+// start and injects them. A resolve failure never starts the container.
+func (r *Runner) startWithSecrets(ctx context.Context, be backend.Backend, rec store.Record, start func() error) error {
+	vals, err := r.resolveSecrets(ctx, rec)
+	defer wipeSecrets(vals)
+	if err != nil {
+		return err
+	}
+	if err := start(); err != nil {
+		return err
+	}
+	r.sweepSecretFiles(ctx, be, rec, false)
+	if len(rec.Secrets) == 0 {
+		return nil
+	}
+	if err := r.injectSecrets(ctx, be, rec, vals); err != nil {
+		r.logSecretsInject(rec, err)
+		return &injectError{err}
+	}
+	r.logSecretsInject(rec, nil)
+	r.log.Info("secrets injected", "den", rec.ID, "secrets", len(vals))
+	return nil
+}
+
+// injectError is an injection failure after the container started.
+type injectError struct{ err error }
+
+func (e *injectError) Error() string { return msgNotInjected + e.err.Error() }
+func (e *injectError) Unwrap() error { return e.err }
+
+// scheduleReinject puts the secrets of running dens back after a node or
+// engine restart emptied their tmpfs. A den that has them is left alone.
+func (r *Runner) scheduleReinject(be backend.Backend, recs []store.Record) {
+	for _, rec := range recs {
+		if len(rec.Secrets) == 0 || rec.State != model.StateRunning || rec.ContainerID == "" {
+			continue
+		}
+		done, ok := r.track()
+		if !ok {
+			return
+		}
+		go func() {
+			defer done()
+			r.reinject(be, rec.ID)
+		}()
+	}
+}
+
+// reinject retries for up to reinjectFor, for example while the link to
+// the relay comes back. A final failure goes in the den error; the
+// den stays running.
+func (r *Runner) reinject(be backend.Backend, id string) {
+	ctx, cancel := context.WithTimeout(r.ctx, reinjectFor)
+	defer cancel()
+	wait := 2 * time.Second
+	var lastErr error
+	for {
+		again, err := r.reinjectOnce(ctx, be, id)
+		if !again {
+			return
+		}
+		lastErr = err
+		select {
+		case <-ctx.Done():
+			if r.ctx.Err() != nil {
+				return
+			}
+			r.log.Warn("secrets were not injected", "den", id, "err", lastErr)
+			unlock := r.lock(id)
+			defer unlock()
+			if rec, gerr := r.store.Get(r.ctx, id); gerr == nil && rec.State == model.StateRunning {
+				_ = r.store.SetState(r.ctx, id, model.StateRunning, msgNotInjected+lastErr.Error())
+			}
+			return
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, 30*time.Second)
+	}
+}
+
+// reinjectOnce makes one attempt. again is true when a later attempt may help.
+func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string) (again bool, err error) {
+	unlock := r.lock(id)
+	defer unlock()
+	rec, err := r.store.Get(ctx, id)
+	if err != nil || rec.State != model.StateRunning || len(rec.Secrets) == 0 || rec.ContainerID == "" {
+		return false, nil
+	}
+	c, err := be.Inspect(ctx, rec.ContainerID)
+	if err != nil || !c.Running {
+		return false, nil
+	}
+	if secretsInPlace(ctx, be, rec) {
+		return false, nil
+	}
+	vals, err := r.resolveSecrets(ctx, rec)
+	defer wipeSecrets(vals)
+	if err == nil {
+		err = r.injectSecrets(ctx, be, rec, vals)
+	}
+	if err != nil {
+		return true, err
+	}
+	if strings.HasPrefix(rec.Error, msgNotInjected) {
+		_ = r.store.SetState(ctx, id, model.StateRunning, "")
+	}
+	r.log.Info("secrets injected again", "den", id, "secrets", len(vals))
+	return false, nil
+}
+
+// reinjectEngine checks the dens of an engine that answers again after
+// it was down (the engine may have restarted). Callers hold engineMu.
+func (r *Runner) reinjectEngine(ctx context.Context, engine string, be backend.Backend) {
+	recs, err := r.store.List(ctx)
+	if err != nil {
+		r.log.Warn("list dens for secrets", "engine", engine, "err", err)
+		return
+	}
+	mine := recs[:0]
+	for _, rec := range recs {
+		if rec.Engine == engine {
+			mine = append(mine, rec)
+		}
+	}
+	r.scheduleReinject(be, mine)
+}

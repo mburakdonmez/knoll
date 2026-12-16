@@ -1,0 +1,15 @@
+# Build context: the repository root. Used by BuildKit for deploy/docker/Dockerfile.
+.git
+.github
+**/node_modules
+**/.DS_Store
+**/*.test
+**/*.out
+/bin
+/dist
+/ui/dist
+/internal/web/dist
+/desktop
+/deploy/compose
+/deploy/dind
+/docs

@@ -1,0 +1,447 @@
+/* Notch panel. Heights must match layout.ts (the native app sizes the view with them).
+   Hover: [data-hover] from pointer.ts, never :hover (it sticks in the native panel).
+   Pressed: :active; [data-force-active] gives the same look for screenshots. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  font: 13px/1.25 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+  color: #fff;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  -webkit-font-smoothing: antialiased;
+}
+
+::-webkit-scrollbar {
+  display: none;
+}
+
+button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease-out,
+    color 100ms ease-out;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+button:focus {
+  outline: none;
+}
+
+button:focus-visible {
+  outline: 2px solid #0a84ff;
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  .notch-row,
+  .notch-thumb img,
+  .notch-thumb.placeholder {
+    transition: none;
+  }
+}
+
+/* Fills the web view, which the native app sizes with layout.ts. Rows that do
+   not fit scroll inside the list: the footer always stays at the bottom. */
+.notch {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  padding-top: 6px;
+  background: #000;
+}
+
+.notch-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.notch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 64px;
+  margin: 0 6px;
+  padding: 0 6px 0 5px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 100ms ease-out;
+}
+
+.notch-row[data-hover] {
+  background: rgb(255 255 255 / 6%);
+}
+
+.notch-row:active:not(:has(.notch-actions:active)),
+.notch-row[data-force-active] {
+  background: rgb(255 255 255 / 3%);
+}
+
+.notch-thumb {
+  flex: none;
+  width: 96px;
+  height: 54px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #1c1c1e;
+}
+
+.notch-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: filter 100ms ease-out;
+}
+
+.notch-row[data-hover] .notch-thumb img {
+  filter: brightness(1.12);
+}
+
+/* Static placeholder in the thumbnail slot: same size and corners as a preview. */
+.notch-thumb.placeholder {
+  display: grid;
+  place-items: center;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%);
+  color: #48484a;
+  transition: color 100ms ease-out;
+}
+
+.notch-thumb.shell {
+  background: #0c0c0e;
+  color: #8e8e93;
+}
+
+.notch-row[data-hover] .notch-thumb.placeholder {
+  color: #8e8e93;
+}
+
+.notch-row[data-hover] .notch-thumb.shell {
+  color: #d1d1d6;
+}
+
+.notch-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #8e8e93;
+}
+
+.notch-dot.running {
+  background: #30d158;
+}
+
+.notch-dot.creating {
+  background: #ff9f0a;
+}
+
+.notch-dot.error {
+  background: #ff453a;
+}
+
+.notch-dot.spin {
+  background: none;
+  border: 1.5px solid #5e5e5e;
+  border-top-color: #fff;
+  animation: notch-spin 0.8s linear infinite;
+}
+
+@keyframes notch-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.notch-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.notch-name,
+.notch-node,
+.notch-error,
+.notch-confirm-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.notch-name {
+  font-weight: 600;
+}
+
+.notch-node,
+.notch-error {
+  margin-top: 1px;
+  font-size: 11px;
+  color: #8e8e93;
+}
+
+.notch-error {
+  color: #ff6961;
+}
+
+.notch-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.notch-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: #8e8e93;
+}
+
+.notch-row[data-hover] .notch-icon {
+  color: #d1d1d6;
+}
+
+.notch-row .notch-icon[data-hover]:not(:disabled) {
+  background: rgb(255 255 255 / 14%);
+  color: #fff;
+}
+
+.notch-row .notch-icon.danger[data-hover]:not(:disabled) {
+  background: rgb(255 69 58 / 22%);
+  color: #ff453a;
+}
+
+.notch-row .notch-icon:active:not(:disabled),
+.notch-row .notch-icon[data-force-active]:not(:disabled) {
+  background: rgb(255 255 255 / 8%);
+}
+
+.notch-row .notch-icon.danger:active:not(:disabled),
+.notch-row .notch-icon.danger[data-force-active]:not(:disabled) {
+  background: rgb(255 69 58 / 12%);
+}
+
+.notch-icon:disabled {
+  opacity: 0.35;
+}
+
+.notch-row.busy .notch-text {
+  opacity: 0.6;
+}
+
+.notch-row.confirm {
+  gap: 6px;
+  padding-left: 10px;
+  background: #1a1a1a;
+}
+
+.notch-confirm-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.notch-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: #2c2c2e;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.notch-btn[data-hover] {
+  background: #3a3a3c;
+}
+
+.notch-btn:active,
+.notch-btn[data-force-active] {
+  background: #1c1c1e;
+}
+
+.notch-btn.danger {
+  background: #d70015;
+}
+
+.notch-btn.danger[data-hover] {
+  background: #ff3b30;
+}
+
+.notch-btn.danger:active,
+.notch-btn.danger[data-force-active] {
+  background: #a50011;
+}
+
+.notch-more,
+.notch-empty {
+  display: flex;
+  align-items: center;
+  margin: 0 6px;
+  padding: 0 10px;
+  color: #8e8e93;
+}
+
+.notch-more {
+  width: calc(100% - 12px);
+  height: 28px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.notch-more[data-hover] {
+  background: rgb(255 255 255 / 6%);
+  color: #fff;
+}
+
+.notch-more:active,
+.notch-more[data-force-active] {
+  background: rgb(255 255 255 / 3%);
+}
+
+.notch-empty {
+  height: 40px;
+}
+
+.notch-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 8px;
+  border-top: 1px solid #1c1c1e;
+}
+
+.notch-link {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  white-space: nowrap;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #d1d1d6;
+}
+
+.notch-footer .notch-link[data-hover] {
+  background: rgb(255 255 255 / 14%);
+  color: #fff;
+}
+
+.notch-footer .notch-link:active,
+.notch-footer .notch-link[data-force-active] {
+  background: rgb(255 255 255 / 8%);
+}
+
+/* Jobs: muted while no job runs. */
+.notch-jobs {
+  margin-left: auto;
+  color: #8e8e93;
+}
+
+.notch-jobs-count {
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: #1c1c1e;
+  color: #8e8e93;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.notch-jobs.active {
+  color: #d1d1d6;
+}
+
+.notch-jobs.active .notch-jobs-count {
+  background: #0a84ff;
+  color: #fff;
+}
+
+.notch-temp {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #ff9f0a;
+  color: #1c1c1e;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
+}
+.notch-rec {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #ff453a;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
+}
+
+/* Tooltip of pointer.ts: fades in, hides at once. Fixed, so it shifts no layout. */
+.notch-tip {
+  position: fixed;
+  z-index: 10;
+  max-width: calc(100vw - 8px);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #3a3a3c;
+  color: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 50%);
+  pointer-events: none;
+  opacity: 0;
+}
+
+.notch-tip[data-show] {
+  opacity: 1;
+  transition: opacity 100ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notch-tip[data-show] {
+    transition: none;
+  }
+}

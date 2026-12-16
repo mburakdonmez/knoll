@@ -1,0 +1,309 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/mburakdonmez/knoll/internal/hub"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/profiles"
+	"github.com/mburakdonmez/knoll/internal/tunnel"
+)
+
+// StoredLink is one entry of the config.json key "links": a model.NodeLink
+// plus the node token of its tunnel.
+type StoredLink struct {
+	ID        string    `json:"id"`
+	RelayURL  string    `json:"relay_url"`
+	TeamID    string    `json:"team_id"`
+	TeamName  string    `json:"team_name"`
+	NodeID    string    `json:"node_id"`
+	NodeToken string    `json:"node_token"`
+	Profile   string    `json:"profile,omitempty"`
+	OwnerID   string    `json:"owner_id,omitempty"` // the relay user who owns this registration
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// HostLinkID is the link scope of the host's own node in its in-process relay.
+const HostLinkID = "host"
+
+func (l StoredLink) public() model.NodeLink {
+	return model.NodeLink{ID: l.ID, RelayURL: l.RelayURL, TeamID: l.TeamID, TeamName: l.TeamName,
+		NodeID: l.NodeID, Profile: l.Profile, CreatedAt: l.CreatedAt}
+}
+
+func newLinkID() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// ReadLinks returns the node links saved in config.json, without status.
+func ReadLinks(home string) ([]model.NodeLink, error) {
+	fc, err := ReadFileConfig(home)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.NodeLink, 0, len(fc.Links))
+	for _, l := range fc.Links {
+		out = append(out, l.public())
+	}
+	return out, nil
+}
+
+// AddLink registers this node in a team while no server runs and saves the
+// link; the next `knoll serve` connects its tunnel.
+func AddLink(ctx context.Context, home string, insecure bool, req model.LinkRequest) (model.NodeLink, error) {
+	if err := Migrate(ctx, home); err != nil {
+		return model.NodeLink{}, err
+	}
+	reg, err := offlineNode(home)
+	if err != nil {
+		return model.NodeLink{}, err
+	}
+	l, err := registerLink(ctx, home, insecure, reg, req)
+	if err != nil {
+		return model.NodeLink{}, err
+	}
+	l, err = saveLink(home, l)
+	return l.public(), err
+}
+
+// RemoveLink unregisters a link while no server runs and forgets it. Its
+// dens are deleted on the next start of `knoll serve`.
+func RemoveLink(ctx context.Context, home string, insecure bool, id string) error {
+	fc, err := ReadFileConfig(home)
+	if err != nil {
+		return err
+	}
+	for _, l := range fc.Links {
+		if l.ID == id {
+			if err := unregisterLink(ctx, home, insecure, l); err != nil {
+				slog.Warn("unregister link on the relay", "link", id, "err", err)
+			}
+			return dropLink(home, id)
+		}
+	}
+	return hub.NotFound("no link %q", id)
+}
+
+// offlineNode describes this node for a registration without a server.
+func offlineNode(home string) (model.RegisterNodeRequest, error) {
+	id, err := ensureSecretFile(filepath.Join(home, "node-id"), 8)
+	if err != nil {
+		return model.RegisterNodeRequest{}, err
+	}
+	fc, err := ReadFileConfig(home)
+	if err != nil {
+		return model.RegisterNodeRequest{}, err
+	}
+	name := fc.NodeName
+	if name == "" {
+		name = defaultNodeName()
+	}
+	return model.RegisterNodeRequest{NodeID: id, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH}, nil
+}
+
+func relayAPI(relayURL, token string, insecure bool) (*tunnel.API, error) {
+	api, err := tunnel.NewAPI(relayURL, token, insecure)
+	if err != nil {
+		return nil, hub.BadRequest("%v", err)
+	}
+	return api, nil
+}
+
+// registerLink registers reg with a pairing code, or with a profile's
+// session in one of its teams. The code's creator or the profile's user owns
+// the link. A relay older than 0.2.3 returns no owner for a code.
+func registerLink(ctx context.Context, home string, insecure bool, reg model.RegisterNodeRequest, req model.LinkRequest) (StoredLink, error) {
+	var api *tunnel.API
+	var profile, owner string
+	if code := strings.TrimSpace(req.Code); code != "" {
+		if strings.TrimSpace(req.RelayURL) == "" {
+			return StoredLink{}, hub.BadRequest("a pairing code needs the relay URL")
+		}
+		var err error
+		if api, err = relayAPI(req.RelayURL, "", insecure); err != nil {
+			return StoredLink{}, err
+		}
+		reg.Code, reg.PairingOwner = code, true
+	} else {
+		ps, err := profiles.Open(home)
+		if err != nil {
+			return StoredLink{}, err
+		}
+		var e profiles.Entry
+		if req.Profile != "" {
+			e, err = ps.Get(req.Profile)
+		} else {
+			e, err = ps.Current()
+		}
+		if errors.Is(err, profiles.ErrNotFound) || errors.Is(err, profiles.ErrNoProfile) {
+			return StoredLink{}, hub.BadRequest("%v", err)
+		}
+		if err != nil {
+			return StoredLink{}, err
+		}
+		if api, err = relayAPI(e.RelayURL, e.Session, insecure); err != nil {
+			return StoredLink{}, err
+		}
+		team := req.Team
+		if team == "" {
+			team = e.Team
+		}
+		if reg.TeamID, err = resolveTeam(ctx, api, team); err != nil {
+			return StoredLink{}, err
+		}
+		api = api.WithTeam(reg.TeamID)
+		profile, owner = e.Name, e.User.ID
+	}
+	reg.NodeTokens = heldTokens(home, api.BaseURL, reg.NodeID)
+	resp, err := api.Register(ctx, reg)
+	if err != nil {
+		return StoredLink{}, err
+	}
+	nodeID := resp.NodeID
+	if nodeID == "" {
+		nodeID = reg.NodeID
+	}
+	if resp.OwnerID != "" {
+		owner = resp.OwnerID
+	}
+	return StoredLink{
+		ID: newLinkID(), RelayURL: api.BaseURL, TeamID: resp.TeamID, TeamName: resp.TeamName,
+		NodeID: nodeID, NodeToken: resp.NodeToken, Profile: profile, OwnerID: owner, CreatedAt: time.Now().UTC(),
+	}, nil
+}
+
+// heldTokens are the node tokens of the saved links of nodeID on relayURL: the relay
+// lets a re-registration take a node id only from its owner or a holder of its token.
+func heldTokens(home, relayURL, nodeID string) []string {
+	fc, err := ReadFileConfig(home)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, l := range fc.Links {
+		if l.RelayURL == relayURL && l.NodeID == nodeID && l.NodeToken != "" && len(out) < 32 {
+			out = append(out, l.NodeToken)
+		}
+	}
+	return out
+}
+
+// resolveTeam turns a team id, slug or name (or "" for the default team)
+// into the id of one of the caller's teams.
+func resolveTeam(ctx context.Context, api *tunnel.API, team string) (string, error) {
+	me, err := api.Me(ctx)
+	if err != nil {
+		return "", err
+	}
+	if team == "" {
+		if me.Team != nil {
+			return me.Team.ID, nil
+		}
+		if len(me.Teams) > 0 {
+			return me.Teams[0].ID, nil
+		}
+		return "", hub.Conflict("this account has no team")
+	}
+	for _, t := range me.Teams {
+		if t.ID == team || t.Slug == team || strings.EqualFold(t.Name, team) {
+			return t.ID, nil
+		}
+	}
+	return "", hub.NotFound("no team %q for this account", team)
+}
+
+// unregisterLink forgets the node in the link's team: with the node token,
+// else with the profile session that created the link.
+func unregisterLink(ctx context.Context, home string, insecure bool, l StoredLink) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	api, err := relayAPI(l.RelayURL, l.NodeToken, insecure)
+	if err != nil {
+		return err
+	}
+	err = api.DeleteNode(ctx, l.NodeID)
+	var ae *tunnel.APIError
+	if err == nil || (errors.As(err, &ae) && ae.Status == http.StatusNotFound) {
+		return nil
+	}
+	if !errors.As(err, &ae) || (ae.Status != http.StatusUnauthorized && ae.Status != http.StatusForbidden) || l.Profile == "" {
+		return err
+	}
+	ps, perr := profiles.Open(home)
+	if perr != nil {
+		return perr
+	}
+	e, perr := ps.Get(l.Profile)
+	if perr != nil {
+		return fmt.Errorf("%w (and profile %s: %v)", err, l.Profile, perr)
+	}
+	sapi, perr := relayAPI(e.RelayURL, e.Session, insecure)
+	if perr != nil {
+		return perr
+	}
+	err = sapi.WithTeam(l.TeamID).DeleteNode(ctx, l.NodeID)
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+// saveLink stores l. A link to the same team on the same relay is
+// replaced and keeps its id, so its dens stay with it.
+func saveLink(home string, l StoredLink) (StoredLink, error) {
+	err := UpdateFileConfig(home, func(fc *FileConfig) error {
+		for i, old := range fc.Links {
+			if old.RelayURL == l.RelayURL && old.TeamID == l.TeamID {
+				l.ID, l.CreatedAt = old.ID, old.CreatedAt
+				if l.Profile == "" {
+					l.Profile = old.Profile
+				}
+				if l.OwnerID == "" {
+					l.OwnerID = old.OwnerID
+				}
+				fc.Links[i] = l
+				return nil
+			}
+		}
+		fc.Links = append(fc.Links, l)
+		return nil
+	})
+	return l, err
+}
+
+func dropLink(home, id string) error {
+	return UpdateFileConfig(home, func(fc *FileConfig) error {
+		for i, l := range fc.Links {
+			if l.ID == id {
+				fc.Links = append(fc.Links[:i], fc.Links[i+1:]...)
+				return nil
+			}
+		}
+		return nil
+	})
+}
+
+// RenameProfileLinks moves the links of profile oldName to newName, after
+// `knoll profile rename`.
+func RenameProfileLinks(home, oldName, newName string) error {
+	return UpdateFileConfig(home, func(fc *FileConfig) error {
+		for i := range fc.Links {
+			if fc.Links[i].Profile == oldName {
+				fc.Links[i].Profile = newName
+			}
+		}
+		return nil
+	})
+}

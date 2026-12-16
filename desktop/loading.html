@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Knoll</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Ubuntu, sans-serif;
+    background: #f7f4ee; color: #3b2a1e;
+  }
+  @media (prefers-color-scheme: dark) { body { background: #1d1a17; color: #eadfd2; } }
+  img { width: 112px; height: 112px; }
+  #msg { max-width: 560px; text-align: center; white-space: pre-wrap; }
+  #msg.error { color: #b3261e; }
+</style>
+</head>
+<body>
+<img src="/icon.svg" alt="">
+<div id="msg">Starting Knoll…</div>
+<script>
+  // The desktop shell reports startup progress and errors on /status.
+  function poll() {
+    fetch("/status", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        var el = document.getElementById("msg");
+        el.textContent = s.text;
+        el.className = s.error ? "error" : "";
+      })
+      .catch(function () {})
+      .finally(function () { setTimeout(poll, 500); });
+  }
+  poll();
+</script>
+</body>
+</html>

@@ -1,0 +1,378 @@
+// Package store keeps the dens of a node in SQLite ($KNOLL_HOME/knoll.db).
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/mburakdonmez/knoll/internal/model"
+)
+
+var (
+	ErrNotFound  = errors.New("den not found")
+	ErrNameTaken = errors.New("den name is taken")
+)
+
+// Record is a den plus what only the node needs to know.
+type Record struct {
+	model.Den
+	ContainerID string
+	Env         map[string]string
+	// Managed is true for knoll images and for custom images with a user knoll.
+	Managed bool
+	// LinkID is the node link the den was created through; "" when it
+	// was created locally. Only that link (and the local hub) sees it.
+	LinkID string
+	// SecretsGrant is the relay grant id that resolves Secrets at a start.
+	// The node never stores secret values.
+	SecretsGrant string
+	// ContainerImage is the image the container runs when it is not Image:
+	// the commit image of a clone (knoll-clone/<id>:<tag>). Delete removes it.
+	ContainerImage string
+}
+
+// Store is safe for concurrent use.
+type Store struct {
+	db    *sql.DB
+	tails metricTails
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS dens (
+	id           TEXT PRIMARY KEY,
+	name         TEXT NOT NULL UNIQUE,
+	kind         TEXT NOT NULL,
+	runtime      TEXT NOT NULL,
+	image        TEXT NOT NULL,
+	managed      INTEGER NOT NULL DEFAULT 0,
+	state        TEXT NOT NULL,
+	error        TEXT NOT NULL DEFAULT '',
+	cpus         REAL NOT NULL DEFAULT 0,
+	memory_mb    INTEGER NOT NULL DEFAULT 0,
+	display_w    INTEGER NOT NULL DEFAULT 0,
+	display_h    INTEGER NOT NULL DEFAULT 0,
+	vnc_password TEXT NOT NULL DEFAULT '',
+	created_at   TEXT NOT NULL,
+	labels       TEXT NOT NULL DEFAULT '{}',
+	env          TEXT NOT NULL DEFAULT '{}',
+	container_id TEXT NOT NULL DEFAULT '',
+	engine       TEXT NOT NULL DEFAULT 'docker',
+	link_id      TEXT NOT NULL DEFAULT '',
+	last_active_at TEXT NOT NULL DEFAULT '',
+	secrets      TEXT NOT NULL DEFAULT '[]',
+	secrets_grant TEXT NOT NULL DEFAULT '',
+	secrets_by   TEXT NOT NULL DEFAULT '',
+	container_image TEXT NOT NULL DEFAULT '',
+	delete_on_stop INTEGER NOT NULL DEFAULT 0
+);`
+
+// migrations add columns to databases created by older builds.
+var migrations = []struct{ column, ddl string }{
+	{"engine", `ALTER TABLE dens ADD COLUMN engine TEXT NOT NULL DEFAULT 'docker'`},
+	{"link_id", `ALTER TABLE dens ADD COLUMN link_id TEXT NOT NULL DEFAULT ''`},
+	{"last_active_at", `ALTER TABLE dens ADD COLUMN last_active_at TEXT NOT NULL DEFAULT ''`},
+	{"secrets", `ALTER TABLE dens ADD COLUMN secrets TEXT NOT NULL DEFAULT '[]'`},
+	{"secrets_grant", `ALTER TABLE dens ADD COLUMN secrets_grant TEXT NOT NULL DEFAULT ''`},
+	{"secrets_by", `ALTER TABLE dens ADD COLUMN secrets_by TEXT NOT NULL DEFAULT ''`},
+	{"container_image", `ALTER TABLE dens ADD COLUMN container_image TEXT NOT NULL DEFAULT ''`},
+	{"delete_on_stop", `ALTER TABLE dens ADD COLUMN delete_on_stop INTEGER NOT NULL DEFAULT 0`},
+}
+
+// Open opens or creates the database at path.
+func Open(path string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init %s: %w", path, err)
+	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func migrate(db *sql.DB) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('dens')`)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, m := range migrations {
+		if !have[m.column] {
+			if _, err := db.Exec(m.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// columns ends with last_active_at: Update leaves it out.
+const columns = `id, name, kind, runtime, image, managed, state, error, cpus, memory_mb, display_w, display_h,
+	vnc_password, created_at, labels, env, container_id, engine, link_id, secrets, secrets_grant, secrets_by, container_image, delete_on_stop,
+	last_active_at`
+
+// execer is *sql.DB or *sql.Tx.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// Insert adds a den. It returns ErrNameTaken when the name is in use.
+func (s *Store) Insert(ctx context.Context, r Record) error {
+	return insert(ctx, s.db, r)
+}
+
+func insert(ctx context.Context, ex execer, r Record) error {
+	args, err := values(r)
+	if err != nil {
+		return err
+	}
+	_, err = ex.ExecContext(ctx, `INSERT INTO dens (`+columns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+	if err != nil && isUnique(err, "dens.name") {
+		return fmt.Errorf("%w: %s", ErrNameTaken, r.Name)
+	}
+	return err
+}
+
+// Update replaces every field of an existing den except last_active_at:
+// only Insert and Touch write that, so an Update with an older copy of the
+// record never moves it back.
+func (s *Store) Update(ctx context.Context, r Record) error {
+	args, err := values(r)
+	if err != nil {
+		return err
+	}
+	args = args[:len(args)-1] // last_active_at
+	res, err := s.db.ExecContext(ctx, `UPDATE dens SET id=?, name=?, kind=?, runtime=?, image=?, managed=?, state=?, error=?,
+		cpus=?, memory_mb=?, display_w=?, display_h=?, vnc_password=?, created_at=?, labels=?, env=?, container_id=?, engine=?, link_id=?,
+		secrets=?, secrets_grant=?, secrets_by=?, container_image=?, delete_on_stop=?
+		WHERE id=?`, append(args, r.ID)...)
+	if err != nil {
+		if isUnique(err, "dens.name") {
+			return fmt.Errorf("%w: %s", ErrNameTaken, r.Name)
+		}
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", ErrNotFound, r.ID)
+	}
+	return nil
+}
+
+// SetState changes only the state and error of a den.
+func (s *Store) SetState(ctx context.Context, id string, state model.DenState, msg string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE dens SET state=?, error=? WHERE id=?`, string(state), msg, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return nil
+}
+
+// Touch sets the last use of a den.
+func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE dens SET last_active_at=? WHERE id=?`, at.UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return nil
+}
+
+// AssignLink moves every den without a link to linkID (upgrade of a
+// node that served one relay before links existed). It returns the count.
+func (s *Store) AssignLink(ctx context.Context, linkID string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE dens SET link_id=?, labels=json_set(labels, '$."knoll.link"', ?) WHERE link_id=''`, linkID, linkID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// Delete forgets a den. Its history stays MetricsKeepDeleted, with the
+// name, kind, isolation, limits and link of the den.
+func (s *Store) Delete(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO metric_dens
+		(id, name, kind, engine, isolation, link_id, cpus, memory_mb, deleted_at)
+		SELECT id, name, kind, engine, runtime, link_id, cpus, memory_mb, ? FROM dens WHERE id=?`, time.Now().Unix(), id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM dens WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return tx.Commit()
+}
+
+func (s *Store) Get(ctx context.Context, id string) (Record, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM dens WHERE id=?`, id)
+	if err != nil {
+		return Record{}, err
+	}
+	recs, err := scan(rows)
+	if err != nil {
+		return Record{}, err
+	}
+	if len(recs) == 0 {
+		return Record{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return recs[0], nil
+}
+
+// NameExists reports whether a den uses name.
+func (s *Store) NameExists(ctx context.Context, name string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM dens WHERE name=?`, name).Scan(&n)
+	return n > 0, err
+}
+
+// List returns every den, oldest first.
+func (s *Store) List(ctx context.Context) ([]Record, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM dens ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	return scan(rows)
+}
+
+func values(r Record) ([]any, error) {
+	labels, err := json.Marshal(nonNil(r.Labels))
+	if err != nil {
+		return nil, err
+	}
+	env, err := json.Marshal(nonNil(r.Env))
+	if err != nil {
+		return nil, err
+	}
+	refs := r.Secrets
+	if refs == nil {
+		refs = []model.SecretRef{}
+	}
+	secrets, err := json.Marshal(refs)
+	if err != nil {
+		return nil, err
+	}
+	var w, h int
+	if r.Display != nil {
+		w, h = r.Display.Width, r.Display.Height
+	}
+	return []any{r.ID, r.Name, string(r.Kind), r.Isolation, r.Image, r.Managed, string(r.State), r.Error,
+		r.Resources.CPUs, r.Resources.MemoryMB, w, h, r.VNCPassword, r.CreatedAt.UTC().Format(time.RFC3339Nano),
+		string(labels), string(env), r.ContainerID, nonEmpty(r.Engine, model.EngineDocker), r.LinkID,
+		string(secrets), r.SecretsGrant, r.SecretsBy, r.ContainerImage, r.DeleteOnStop, formatTime(r.LastActiveAt)}, nil
+}
+
+func scan(rows *sql.Rows) ([]Record, error) {
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		var r Record
+		var kind, state, created, labels, env, secrets, active string
+		var w, h int
+		if err := rows.Scan(&r.ID, &r.Name, &kind, &r.Isolation, &r.Image, &r.Managed, &state, &r.Error,
+			&r.Resources.CPUs, &r.Resources.MemoryMB, &w, &h, &r.VNCPassword, &created, &labels, &env, &r.ContainerID, &r.Engine, &r.LinkID,
+			&secrets, &r.SecretsGrant, &r.SecretsBy, &r.ContainerImage, &r.DeleteOnStop, &active); err != nil {
+			return nil, err
+		}
+		r.Kind, r.State = model.DenKind(kind), model.DenState(state)
+		if w > 0 && h > 0 {
+			r.Display = &model.Display{Width: w, Height: h}
+		}
+		t, err := time.Parse(time.RFC3339Nano, created)
+		if err != nil {
+			return nil, fmt.Errorf("den %s: created_at: %w", r.ID, err)
+		}
+		r.CreatedAt = t
+		if active != "" {
+			at, err := time.Parse(time.RFC3339Nano, active)
+			if err != nil {
+				return nil, fmt.Errorf("den %s: last_active_at: %w", r.ID, err)
+			}
+			r.LastActiveAt = &at
+		}
+		if err := json.Unmarshal([]byte(labels), &r.Labels); err != nil {
+			return nil, fmt.Errorf("den %s: labels: %w", r.ID, err)
+		}
+		if len(r.Labels) == 0 {
+			r.Labels = nil
+		}
+		if err := json.Unmarshal([]byte(env), &r.Env); err != nil {
+			return nil, fmt.Errorf("den %s: env: %w", r.ID, err)
+		}
+		if err := json.Unmarshal([]byte(secrets), &r.Secrets); err != nil {
+			return nil, fmt.Errorf("den %s: secrets: %w", r.ID, err)
+		}
+		if len(r.Secrets) == 0 {
+			r.Secrets = nil
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// formatTime stores a nil time as "".
+func formatTime(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func nonNil(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func isUnique(err error, column string) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") && strings.Contains(msg, column)
+}
+
+func nonEmpty(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}

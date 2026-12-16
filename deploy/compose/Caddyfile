@@ -1,0 +1,21 @@
+# Automatic HTTPS for the relay. Point the DNS record of KNOLL_DOMAIN to this host and open ports 80 and 443.
+# Caddy runs in the network namespace of the knoll service, so the relay is on loopback.
+{
+	# Certificates of route hosts come on demand, only for hosts of real routes.
+	on_demand_tls {
+		ask http://127.0.0.1:7780/api/v1/relay/route-host
+	}
+}
+
+{$KNOLL_DOMAIN} {
+	reverse_proxy 127.0.0.1:7780
+}
+
+# Routes (optional): each route of a den app gets its own host, https://<name>--<team>.KNOLL_ROUTES_DOMAIN/.
+# Point a wildcard DNS record *.KNOLL_ROUTES_DOMAIN to this host. Set KNOLL_ROUTES_URL=https://*.KNOLL_ROUTES_DOMAIN too.
+{$KNOLL_ROUTES_DOMAIN:routes.invalid}, *.{$KNOLL_ROUTES_DOMAIN:routes.invalid} {
+	tls {
+		on_demand
+	}
+	reverse_proxy 127.0.0.1:7780
+}

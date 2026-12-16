@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Knoll
+GenericName=Dens for people and AI agents
+Comment=Run isolated Linux desktops and shells
+Exec=knoll-desktop
+Icon=com.mburakdonmez.knoll
+Terminal=false
+Categories=Development;
+StartupWMClass=knoll-desktop
+StartupNotify=true

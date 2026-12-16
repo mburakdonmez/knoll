@@ -1,0 +1,25 @@
+name: setup-bun
+description: >-
+  Installs Bun on a Linux x64 runner from its GitHub release, and checks the file with the
+  SHA-256 that this file pins. No third-party action. To change the version, change both values
+  (the digest is on the release page, or: gh api repos/oven-sh/bun/releases/tags/bun-v<version>).
+runs:
+  using: composite
+  steps:
+    - name: install Bun
+      shell: bash
+      env:
+        BUN_VERSION: "1.4.4"
+        BUN_SHA256: bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+      run: |
+        set -euo pipefail
+        [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] || { echo "::error::setup-bun is for Linux x64 runners"; exit 1; }
+        dir="$RUNNER_TEMP/bun-$BUN_VERSION"
+        mkdir -p "$dir"
+        curl -fsSL --retry 5 --retry-all-errors -o "$dir/bun.zip" \
+          "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"
+        echo "$BUN_SHA256  $dir/bun.zip" | sha256sum -c --quiet
+        unzip -q -o "$dir/bun.zip" -d "$dir"
+        got="$("$dir/bun-linux-x64/bun" --version)"
+        [ "$got" = "$BUN_VERSION" ] || { echo "::error::bun reports $got, want $BUN_VERSION"; exit 1; }
+        echo "$dir/bun-linux-x64" >>"$GITHUB_PATH"

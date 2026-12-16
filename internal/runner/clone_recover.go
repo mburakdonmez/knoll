@@ -1,0 +1,217 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
+)
+
+// recoverClonesSoon runs the recovery of the clone journal in the
+// background; a call during a pass runs one more pass after it.
+func (r *Runner) recoverClonesSoon() {
+	r.mu.Lock()
+	if r.cloneRecovering {
+		r.cloneRecoverAgain = true
+		r.mu.Unlock()
+		return
+	}
+	r.cloneRecovering = true
+	r.mu.Unlock()
+	done, ok := r.track()
+	if !ok {
+		r.mu.Lock()
+		r.cloneRecovering = false
+		r.mu.Unlock()
+		return
+	}
+	go func() {
+		defer done()
+		for {
+			r.recoverClones(r.ctx)
+			r.mu.Lock()
+			if !r.cloneRecoverAgain || r.closed {
+				r.cloneRecovering, r.cloneRecoverAgain = false, false
+				r.mu.Unlock()
+				return
+			}
+			r.cloneRecoverAgain = false
+			r.mu.Unlock()
+		}
+	}()
+}
+
+// recoverClones ends the journal rows that no job of this process owns: a
+// job that a stop of Knoll interrupted. A row whose engine does not
+// answer stays for the next pass (after that engine reconciles).
+func (r *Runner) recoverClones(ctx context.Context) {
+	rows, err := r.store.Clones(ctx)
+	if err != nil {
+		r.log.Warn("read the clone journal", "err", err)
+		return
+	}
+	for _, row := range rows {
+		cloneScanned(row.ID)
+		if err := r.recoverUnowned(ctx, row.ID); err != nil {
+			r.log.Warn("recover a clone", "clone", row.ID, "direction", row.Direction, "phase", row.Phase, "err", err)
+		}
+	}
+}
+
+// recoverUnowned ends the row of clone id when no one owns it at the decision: a clone can finish or start after the scan.
+func (r *Runner) recoverUnowned(ctx context.Context, id string) error {
+	r.cloneMu.Lock()
+	defer r.cloneMu.Unlock()
+	if r.cloneActive(id) {
+		return nil
+	}
+	row, err := r.store.Clone(ctx, id)
+	if errors.Is(err, store.ErrCloneNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return r.recoverCloneLocked(ctx, row)
+}
+
+// cloneActive reports whether a job or an incoming transfer of this process owns clone id.
+func (r *Runner) cloneActive(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.cloneRuns[id]
+	_, in := r.clonesIn[id]
+	return ok || in
+}
+
+// recoverCloneID ends the journal row of clone id (none: nothing to do).
+func (r *Runner) recoverCloneID(ctx context.Context, id string) error {
+	row, err := r.store.Clone(ctx, id)
+	if errors.Is(err, store.ErrCloneNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return r.recoverClone(ctx, row)
+}
+
+// recoverClone ends one journal row: the source runs again when the job
+// stopped it, a partial clone and the leftovers are removed, the row goes.
+func (r *Runner) recoverClone(ctx context.Context, row store.Clone) error {
+	r.cloneMu.Lock()
+	defer r.cloneMu.Unlock()
+	return r.recoverCloneLocked(ctx, row)
+}
+
+func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error {
+	var d cloneData
+	if err := json.Unmarshal(row.Data, &d); err != nil {
+		r.log.Warn("unreadable clone journal row; it is dropped", "clone", row.ID, "err", err)
+		return r.store.DeleteClone(ctx, row.ID)
+	}
+	if row.Direction == store.CloneIn {
+		return r.recoverIn(ctx, row, &d)
+	}
+	_, srcBE, _, err := r.engineBackend(ctx, d.SourceEngine)
+	if err != nil {
+		return err
+	}
+	if d.SourceStopped && (row.Phase == phaseSourceStopped || row.Phase == phaseSnapshotted) {
+		if err := r.restartSource(ctx, srcBE, row.SourceID); err != nil {
+			r.log.Warn("start the source of an interrupted clone", "den", row.SourceID, "err", err)
+		}
+	}
+	done := row.Phase == phaseVerified || row.Phase == phaseFinished
+	sameEngine := d.TargetEngine == d.SourceEngine
+	if !done {
+		switch row.Direction {
+		case store.CloneLocal:
+			_, dstBE, _, err := r.engineBackend(ctx, d.TargetEngine)
+			if err != nil {
+				return err
+			}
+			if err := r.removePartialClone(ctx, dstBE, row.ID); err != nil {
+				return err
+			}
+			if d.CommitRef != "" && !sameEngine {
+				removeImage(ctx, r, dstBE, d.CommitRef)
+			}
+		case store.CloneOut:
+			if slices.Contains([]string{phasePrepared, phaseSent}, row.Phase) && r.cfg.Clones != nil {
+				if err := r.cfg.Clones.Abort(ctx, d.LinkID, row.ID); err != nil {
+					r.log.Warn("abort a clone on the target node", "clone", row.ID, "node", d.TargetNode, "err", err)
+				}
+			}
+		}
+	}
+	r.removeStage(ctx, srcBE, row.ID, &d)
+	if d.CommitRef != "" && !(row.Direction == store.CloneLocal && sameEngine && done) {
+		removeImage(ctx, r, srcBE, d.CommitRef)
+	}
+	r.log.Info("clone journal ended", "clone", row.ID, "direction", row.Direction, "phase", row.Phase)
+	return r.store.DeleteClone(ctx, row.ID)
+}
+
+// restartSource starts a source that an interrupted clone stopped.
+func (r *Runner) restartSource(ctx context.Context, be backend.Backend, id string) error {
+	unlock := r.lock(id)
+	defer unlock()
+	rec, err := r.store.Get(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if rec.ContainerID == "" {
+		return nil
+	}
+	c, err := be.Inspect(ctx, rec.ContainerID)
+	if err != nil {
+		return err
+	}
+	if c.Running {
+		return r.store.SetState(ctx, id, model.StateRunning, "")
+	}
+	r.log.Info("starting the source of an interrupted clone", "den", id, "name", rec.Name)
+	return r.startAfterClone(ctx, be, rec)
+}
+
+// removePartialClone removes a clone that did not finish: its containers,
+// volumes, image and record.
+func (r *Runner) removePartialClone(ctx context.Context, be backend.Backend, id string) error {
+	conts, err := be.List(ctx, map[string]string{backend.LabelManaged: "true", backend.LabelNode: r.nodeID, backend.LabelDen: id})
+	if err != nil {
+		return err
+	}
+	for _, c := range conts {
+		if err := be.Remove(ctx, c.ID); err != nil && !errors.Is(err, backend.ErrNotFound) {
+			return fmt.Errorf("remove the clone container: %w", err)
+		}
+	}
+	if err := be.RemoveVolumes(ctx, map[string]string{backend.LabelNode: r.nodeID, backend.LabelDen: id}); err != nil {
+		return err
+	}
+	rec, err := r.store.Get(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if rec.ContainerImage != "" {
+		removeImage(ctx, r, be, rec.ContainerImage)
+	}
+	if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	r.mu.Lock()
+	delete(r.locks, id)
+	r.mu.Unlock()
+	r.forget(id)
+	r.act.MarkDeleted(id)
+	r.log.Info("removed a partial clone", "clone", id, "name", rec.Name)
+	return nil
+}

@@ -1,0 +1,403 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/profiles"
+)
+
+// versionCell is "0.2.90", or "0.2.90 -> 0.2.91" when a newer version exists.
+func versionCell(version string, update *model.UpdateStatus) string {
+	if version == "" {
+		return "-"
+	}
+	v := strings.TrimPrefix(version, "v")
+	if latest := updateTo(version, update); latest != "" {
+		return v + " -> " + latest
+	}
+	return v
+}
+
+// updateTo is the newer version that update reports (without "v"), or "".
+func updateTo(version string, update *model.UpdateStatus) string {
+	latest := ""
+	if update != nil {
+		latest = strings.TrimPrefix(update.Latest, "v")
+	}
+	if latest == strings.TrimPrefix(version, "v") {
+		return ""
+	}
+	return latest
+}
+
+// vVersion is version with one "v" in front: nodes and relays report "v0.2.25" or "0.2.25".
+func vVersion(version string) string { return "v" + strings.TrimPrefix(version, "v") }
+
+func nodeUpgradeCmd() *cobra.Command {
+	var yes, noWait bool
+	cmd := &cobra.Command{
+		Use:   "upgrade <node>",
+		Short: "Update the Knoll of a node to the newest version of its channel (needs the upgrade action)",
+		Long: `Update the Knoll of a node from here. The node downloads and checks the
+new version as a job, installs it and starts again. A node that Knoll cannot
+update itself (Homebrew, the .deb package, a container) prints the command to
+run on that machine. A node that cannot read the releases gets the release
+files of this machine; the GitHub token of this machine stays here. A node
+that also runs the relay (knoll serve --relay-host) upgrades as the relay:
+the same upgrade as ` + "`knoll relay upgrade`" + `, for the relay operator only.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			t, err := newTarget(ctx)
+			if err != nil {
+				return err
+			}
+			c := t.Client
+			n, err := c.ResolveNode(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			ref := apiclient.NodeRef(n)
+			out := cmd.OutOrStdout()
+			if n.Update != nil && n.Update.RelayHost {
+				// The node of a relay process upgrades as its relay: the same upgrade, for the relay operator.
+				if n.Profile != "" {
+					cli.profile = n.Profile
+				}
+				return runRelayUpgrade(cmd, yes, n.Name)
+			}
+			if n.Online && !model.HasFeature(n.Version, n.APIFeatures, model.FeatureUpgrade) {
+				return fmt.Errorf("node %s runs Knoll %s, which cannot upgrade from here (needs v%s). Run `knoll update` on that machine",
+					n.Name, vVersion(n.Version), model.NodeFeatureSince[model.FeatureUpgrade])
+			}
+			target := updateTo(n.Version, n.Update)
+			question := fmt.Sprintf("Upgrade node %s from %s to the newest version?", n.Name, vVersion(n.Version))
+			if target != "" {
+				question = fmt.Sprintf("Upgrade node %s from %s to v%s?", n.Name, vVersion(n.Version), target)
+			}
+			if err := confirm(cmd, yes, question); err != nil {
+				return err
+			}
+			res, err := c.UpgradeNode(ctx, ref)
+			if printRefusal(out, err, n.Name) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if res.Status.Latest != "" {
+				target = strings.TrimPrefix(res.Status.Latest, "v")
+			}
+			if cli.json && noWait {
+				return printJSON(out, res)
+			}
+			if res.Job != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Job %s: %s\n", res.Job.ID, res.Job.Title)
+			}
+			if noWait {
+				fmt.Fprintf(out, "Upgrade of %s to v%s started. Follow it with `knoll job ls --node %s`.\n", n.Name, target, ref)
+				return nil
+			}
+			info, err := waitUpgrade(ctx, c, ref, res.Job, target, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			if cli.json {
+				return printJSON(out, info)
+			}
+			fmt.Fprintf(out, "Node %s runs Knoll v%s.\n", info.Name, strings.TrimPrefix(info.Version, "v"))
+			return nil
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
+	cmd.Flags().BoolVar(&noWait, "no-wait", false, "return when the upgrade job is queued")
+	return cmd
+}
+
+// waitUpgrade follows the upgrade job, then waits until the node answers
+// with version target. The node is offline while it restarts.
+func waitUpgrade(ctx context.Context, c *apiclient.Client, ref string, job *model.Job, target string, log io.Writer) (*model.NodeInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	last := ""
+	say := func(s string) {
+		if s != last {
+			fmt.Fprintln(log, s)
+			last = s
+		}
+	}
+	jobDone := job == nil
+	for {
+		if !jobDone {
+			jobs, err := c.Jobs(ctx, ref)
+			got, missing := apiclient.PickJobs(jobs, []string{job.ID})
+			switch {
+			case err != nil || missing != "":
+				jobDone = true // the node restarts
+			case got[0].State == model.JobFailed || got[0].State == model.JobCanceled:
+				return nil, fmt.Errorf("upgrade %s: %s", got[0].State, dash(got[0].Error))
+			case got[0].State == model.JobDone:
+				jobDone = true
+				say("Installed. The node restarts")
+			case got[0].Progress != nil:
+				say(fmt.Sprintf("%s %.0f%%", got[0].Progress.Step, got[0].Progress.Percent))
+			}
+		}
+		if jobDone {
+			info, err := c.NodeInfo(ctx, ref)
+			switch {
+			case err == nil && (target == "" || strings.TrimPrefix(info.Version, "v") == target):
+				return info, nil
+			case err == nil && info.Update != nil && info.Update.State == model.UpdateError:
+				return nil, fmt.Errorf("upgrade failed: %s", info.Update.Error)
+			case err == nil && info.Update != nil && info.Update.State == model.UpdateReady && info.Update.Command != "":
+				return nil, fmt.Errorf("the new version is installed: run on that machine: %s", info.Update.Command)
+			case err != nil:
+				say("Waiting for the node to come back")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the node did not come back with v%s: %w", target, ctx.Err())
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func relayCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "relay",
+		Aliases: []string{"relays"},
+		Short:   "List the relays of your profiles with their versions; upgrade a relay (operator)",
+	}
+	pf := cmd.PersistentFlags()
+	pf.StringVar(&cli.home, "home", "", "Knoll home directory (env KNOLL_HOME, default ~/.knoll)")
+	pf.BoolVar(&cli.json, "json", false, "print JSON")
+	cmd.AddCommand(relayLsCmd(), relayUpgradeCmd())
+	return cmd
+}
+
+// relayRow is one relay of `knoll relay ls`.
+type relayRow struct {
+	URL      string           `json:"url"`
+	Profiles []string         `json:"profiles"`
+	Info     *model.RelayInfo `json:"info,omitempty"`
+	Operator bool             `json:"operator"`
+	Error    string           `json:"error,omitempty"`
+}
+
+// relayRows groups the profiles by relay URL and asks each relay for its info.
+func relayRows(ctx context.Context, entries []profiles.Entry) []relayRow {
+	var rows []relayRow
+	idx := map[string]int{}
+	for _, e := range entries {
+		i, ok := idx[e.RelayURL]
+		if !ok {
+			i = len(rows)
+			idx[e.RelayURL] = i
+			rows = append(rows, relayRow{URL: e.RelayURL})
+		}
+		rows[i].Profiles = append(rows[i].Profiles, e.Name)
+		c := apiclient.New(e.RelayURL, e.Session)
+		ictx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if rows[i].Info == nil && rows[i].Error == "" {
+			info, err := c.RelayInfo(ictx)
+			if err != nil {
+				rows[i].Error = err.Error()
+			}
+			rows[i].Info = info
+		}
+		if me, err := c.Me(ictx); err == nil && me.Operator {
+			rows[i].Operator = true
+		}
+		cancel()
+	}
+	return rows
+}
+
+func relayLsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "ls",
+		Aliases: []string{"list"},
+		Short:   "List the relays of your profiles: version, update, signup, operator",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			store, err := openStore()
+			if err != nil {
+				return err
+			}
+			entries, err := store.List()
+			if err != nil {
+				return err
+			}
+			rows := relayRows(ctx, entries)
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), emptyIfNil(rows))
+			}
+			if len(rows) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No relays. Sign in with `knoll login --relay <url>`.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "RELAY\tVERSION\tSTATUS\tSIGNUP\tOPERATOR\tPROFILES")
+			for _, r := range rows {
+				version, status, signup := "-", "unreachable", "-"
+				if r.Info != nil {
+					status, signup = "online", r.Info.Signup
+					version = versionCell(r.Info.Version, &model.UpdateStatus{Latest: r.Info.Latest})
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%v\t%s\n", r.URL, version, status, signup, r.Operator, strings.Join(r.Profiles, ", "))
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+func relayUpgradeCmd() *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "upgrade [profile]",
+		Short: "Update the relay of a profile to the newest version (relay operator only)",
+		Long: `Update the Knoll of a relay host. Only the relay operator may do this. The
+relay host runs the same upgrade as a node: with a running ` + "`knoll serve`" + ` on this
+machine, the upgrade goes through it, and the relay host gets the release files
+of this machine when it cannot read the releases itself. Every node and user
+loses the relay while it restarts.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				cli.profile = args[0]
+			}
+			return runRelayUpgrade(cmd, yes, "")
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
+	return cmd
+}
+
+// runRelayUpgrade upgrades the relay host of the profile (cli.profile). node: the name of the node of the relay
+// process when the user asked to upgrade that node; its upgrade is the relay upgrade.
+func runRelayUpgrade(cmd *cobra.Command, yes bool, node string) error {
+	ctx, cancel := commandContext(cmd)
+	defer cancel()
+	c, rt, err := relayClient(ctx)
+	if err != nil {
+		return err
+	}
+	info, err := c.RelayInfo(ctx)
+	if err != nil {
+		return err
+	}
+	features := model.InferFeatures(info.Version, info.APIFeatures, model.RelayFeatureSince)
+	if !slices.Contains(features, model.RelayFeatureUpgrade) {
+		return fmt.Errorf("relay %s runs Knoll %s, which cannot upgrade from here (needs v%s). Update it on the relay host",
+			c.BaseURL(), vVersion(info.Version), model.RelayFeatureSince[model.RelayFeatureUpgrade])
+	}
+	// The local hub offers its release files, as for a node.
+	var hub *apiclient.Client
+	if t, err := newTarget(ctx); err == nil && t.LocalHub(ctx) && rt.Profile != nil {
+		hub = t.Client
+	}
+	to := "the newest version"
+	if info.Latest != "" && strings.TrimPrefix(info.Latest, "v") != strings.TrimPrefix(info.Version, "v") {
+		to = vVersion(info.Latest)
+	}
+	question := fmt.Sprintf("Upgrade relay %s from %s to %s? Every node and user loses the relay while it restarts.", c.BaseURL(), vVersion(info.Version), to)
+	if node != "" {
+		question = fmt.Sprintf("Node %s also runs the relay %s: it upgrades as the relay. Upgrade it from %s to %s? The relay restarts too, and every node and user loses it for a few seconds.",
+			node, c.BaseURL(), vVersion(info.Version), to)
+	}
+	if err := confirm(cmd, yes, question); err != nil {
+		return err
+	}
+	var res *model.UpgradeResponse
+	if hub != nil {
+		res, err = hub.UpgradeProfileRelay(ctx, rt.Profile.Name)
+	} else {
+		res, err = c.UpgradeRelay(ctx)
+	}
+	if e, ok := errors.AsType[*apiclient.Error](err); ok && e.Status == http.StatusForbidden && node != "" {
+		return fmt.Errorf("node %s also runs the relay: upgrading it restarts the relay, so it needs the relay operator role", node)
+	}
+	if printRefusal(cmd.OutOrStdout(), err, "the relay host") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	target := strings.TrimPrefix(res.Status.Latest, "v")
+	fmt.Fprintf(cmd.ErrOrStderr(), "Upgrade to v%s started\n", target)
+	got, err := waitRelay(ctx, c, target, cmd.ErrOrStderr())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Relay %s runs Knoll %s.\n", c.BaseURL(), vVersion(got))
+	return nil
+}
+
+// printRefusal prints a 409 manual_update of an upgrade of name (a node or the relay host): the reason,
+// where to set a missing GitHub token, and the command to run on that machine. It reports whether err
+// was such a refusal.
+func printRefusal(out io.Writer, err error, name string) bool {
+	command, ok := apiclient.IsManualUpdate(err)
+	if !ok {
+		return false
+	}
+	var e *apiclient.Error
+	errors.As(err, &e)
+	fmt.Fprintf(out, "%s.\n", e.Message)
+	if e.NeedsToken {
+		fmt.Fprintf(out, "Set a GitHub token on %s (Settings, Updates, or KNOLL_RELEASE_TOKEN), then try again.\n", name)
+	}
+	if command != "" {
+		fmt.Fprintf(out, "Run on %s: %s\n", name, command)
+	}
+	return true
+}
+
+// waitRelay polls the relay until it reports version target.
+func waitRelay(ctx context.Context, c *apiclient.Client, target string, log io.Writer) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	last := ""
+	for {
+		st, err := c.RelayUpdate(ctx)
+		line := "Waiting for the relay to come back"
+		if err == nil {
+			if st.State == model.UpdateError {
+				return "", fmt.Errorf("upgrade failed: %s", st.Error)
+			}
+			line = st.State
+			if st.Progress != nil {
+				line = fmt.Sprintf("%s %.0f%%", st.Progress.Step, st.Progress.Percent)
+			}
+			if strings.TrimPrefix(st.Current, "v") == target {
+				return st.Current, nil
+			}
+		}
+		if line != last {
+			fmt.Fprintln(log, line)
+			last = line
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("the relay did not come back with v%s: %w", target, ctx.Err())
+		case <-time.After(time.Second):
+		}
+	}
+}

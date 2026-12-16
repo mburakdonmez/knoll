@@ -1,0 +1,212 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { ApiClient } from '../api/client'
+import type { Den, Recording } from '../api/types'
+import { AppContext } from '../app-context'
+import { json, mockFetch } from '../test/helpers'
+import DenPage from './DenPage'
+
+vi.mock('./den/VncViewer', () => ({ VncViewer: () => <div>display</div> }))
+
+const B = '/api/v1/nodes/n1/api/v1/dens/b1'
+
+const den = (over: Partial<Den> = {}): Den => ({
+  id: 'b1',
+  name: 'dev',
+  node_id: 'n1',
+  kind: 'desktop',
+  engine: 'docker',
+  isolation: 'runc',
+  image: 'knoll/desktop:7',
+  state: 'running',
+  resources: {},
+  created_at: '2026-10-30T10:00:00Z',
+  ...over,
+})
+
+const running: Recording = {
+  id: 'rec_run',
+  where: 'node',
+  den_id: 'b1',
+  den_name: 'dev',
+  state: 'running',
+  path: '/rec/dev/live.mp4',
+  parts: [],
+  audio: false,
+  bytes: 0,
+  duration_sec: 0,
+  started_at: new Date().toISOString(),
+}
+
+function renderPage(recording: boolean, over: Partial<Den> = {}) {
+  const calls = mockFetch({
+    [`GET ${B}`]: () => json(200, den({ recording, ...over })),
+    'GET /api/v1/nodes': () => json(200, [{ id: 'n1', ref: 'n1', name: 'studio', local: true, online: true, via: 'local', api_features: ['record'] }]),
+    [`GET ${B}/recordings`]: () => json(200, recording ? [running] : []),
+    'GET /api/v1/local/recordings': () => json(200, []),
+    [`POST ${B}/stop`]: () => json(200, den({ state: 'stopped' })),
+    [`POST ${B}/start`]: () => json(200, den()),
+    [`POST ${B}/recordings/rec_run/stop`]: () => json(200, { ...running, state: 'done' }),
+  })
+  const client = new ApiClient({ getToken: () => 't' })
+  const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
+  render(
+    <AppContext.Provider value={state}>
+      <DenPage nodeRef="n1" denId="b1" />
+    </AppContext.Provider>,
+  )
+  return calls
+}
+
+const posts = (calls: { method: string; path: string }[]) => calls.filter((c) => c.method === 'POST').map((c) => c.path)
+const actions = () => document.querySelector('.page-head .actions') as HTMLElement
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('DenPage while a recording runs', () => {
+  it('shows "Stop recording" in the recording bar, not in the den actions', async () => {
+    const calls = renderPage(true)
+    const stopRec = await screen.findByRole('button', { name: 'Stop recording' })
+    expect(stopRec.closest('.rec-bar')).toBeTruthy()
+    expect(within(actions()).queryByRole('button', { name: /recording/i })).toBeNull()
+    fireEvent.click(stopRec)
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/recordings/rec_run/stop`]))
+  })
+
+  it('asks before the den Stop ends the recording', async () => {
+    const calls = renderPage(true)
+    await screen.findByRole('button', { name: 'Stop recording' })
+    fireEvent.click(within(actions()).getByRole('button', { name: 'Stop' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('A recording runs. Stop the den and end the recording?')).toBeTruthy()
+    expect(posts(calls)).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop den' }))
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/stop`]))
+  })
+
+  it('stops at once when no recording runs', async () => {
+    const calls = renderPage(false)
+    await screen.findByText('display')
+    expect(screen.queryByRole('button', { name: 'Stop recording' })).toBeNull()
+    fireEvent.click(within(actions()).getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/stop`]))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('DenPage restart notice', () => {
+  const why = 'Restart this den so that sudo works in it.'
+
+  it('restarts the den from the notice', async () => {
+    const calls = renderPage(false, { engine: 'builtin', isolation: 'runsc', restart_needed: why })
+    const notice = (await screen.findByText(why)).closest('.callout') as HTMLElement
+    fireEvent.click(within(notice).getByRole('button', { name: 'Restart' }))
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/stop`, `${B}/start`]))
+  })
+
+  it('shows no notice without restart_needed', async () => {
+    renderPage(false)
+    await screen.findByText('display')
+    expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull()
+  })
+})
+
+describe('DenPage logs and activity tabs', () => {
+  it('shows the hint of the Logs tab', async () => {
+    mockFetch({
+      [`GET ${B}`]: () => json(200, den()),
+      'GET /api/v1/nodes': () => json(200, [{ id: 'n1', ref: 'n1', name: 'studio', local: true, online: true, via: 'local', api_features: ['record'] }]),
+      [`GET ${B}/logs`]: () => new Response('hello', { status: 200 }),
+    })
+    const client = new ApiClient({ getToken: () => 't' })
+    const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
+    render(
+      <AppContext.Provider value={state}>
+        <DenPage nodeRef="n1" denId="b1" />
+      </AppContext.Provider>,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Logs' }))
+    expect(screen.getByText("Output of the den's main process")).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Activity' }))
+    expect(await screen.findByText('Needs Knoll v0.2.15')).toBeTruthy()
+  })
+})
+
+describe('DenPage delete when stopped', () => {
+  function renderTemp(over: Partial<Den> = {}) {
+    let current = den({ delete_on_stop: true, ...over })
+    const calls = mockFetch({
+      [`GET ${B}`]: () => json(200, current),
+      'GET /api/v1/nodes': () =>
+        json(200, [{ id: 'n1', ref: 'n1', name: 'studio', local: true, online: true, via: 'local', api_features: ['record', 'delete_on_stop'] }]),
+      'GET /api/v1/local/recordings': () => json(200, []),
+      [`POST ${B}/stop`]: () => json(200, { ...current, state: 'stopped', deleted: current.delete_on_stop }),
+      [`POST ${B}/restart`]: () => json(200, current),
+      [`PATCH ${B}`]: (init) => {
+        current = { ...current, delete_on_stop: JSON.parse(String(init?.body)).delete_on_stop }
+        return json(200, current)
+      },
+    })
+    const client = new ApiClient({ getToken: () => 't' })
+    const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
+    render(
+      <AppContext.Provider value={state}>
+        <DenPage nodeRef="n1" denId="b1" />
+      </AppContext.Provider>,
+    )
+    return calls
+  }
+  const toggle = () => screen.getByRole('switch', { name: 'Delete when stopped' }) as HTMLInputElement
+
+  it('shows the badge, asks before Stop, and leaves the page when the stop deleted the den', async () => {
+    window.history.replaceState(null, '', '/nodes/n1/dens/b1')
+    const calls = renderTemp()
+    expect(await screen.findByText('Temporary')).toBeTruthy()
+    fireEvent.click(within(actions()).getByRole('button', { name: 'Stop' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Stop and delete den' })
+    expect(posts(calls)).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop and delete' }))
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/stop`]))
+    await waitFor(() => expect(window.location.pathname).toBe('/dens'))
+  })
+
+  it('restarts with one call, never stop and start', async () => {
+    const calls = renderTemp()
+    await screen.findByText('Temporary')
+    fireEvent.click(await within(actions()).findByRole('button', { name: 'Restart' }))
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/restart`]))
+  })
+
+  it('keeps the den, and turns the setting on again', async () => {
+    const calls = renderTemp()
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep this den' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ delete_on_stop: false }]))
+    await waitFor(() => expect(screen.queryByTestId('temporary-note')).toBeNull())
+    expect(toggle().checked).toBe(false)
+    fireEvent.click(toggle())
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ delete_on_stop: false }, { delete_on_stop: true }]))
+  })
+
+  it('cannot turn the setting on while the den is stopped', async () => {
+    renderTemp({ delete_on_stop: false, state: 'stopped' })
+    await waitFor(() => expect(toggle().disabled).toBe(true))
+    expect(toggle().title).toContain('Start the den first')
+  })
+
+  it('locks Stop, Restart and turning the setting on while a clone copies the den', async () => {
+    const copying = { role: 'source' as const, job_id: 'j1', peer: 'c1' }
+    renderTemp({ clone: copying })
+    await screen.findByText('Temporary')
+    for (const name of ['Stop', 'Restart']) {
+      const btn = (await within(actions()).findByRole('button', { name })) as HTMLButtonElement
+      expect(btn.disabled).toBe(true)
+      expect(btn.title).toBe('Wait until the copy for the clone ends')
+    }
+    cleanup()
+    renderTemp({ delete_on_stop: false, clone: copying })
+    await waitFor(() => expect(toggle().disabled).toBe(true))
+    expect(toggle().title).toBe('Wait until the copy for the clone ends')
+  })
+})

@@ -1,0 +1,37 @@
+# Changelog
+
+All important changes to Knoll are in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Knoll uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.3.1] - 2026-12-17
+
+### Added
+
+- Releases: the release job pushes the `v*` and `images-*` tags with a tag deploy key. `images-*` tags are signed annotated tags, like `v*` tags.
+- Docs: "Den archives are trusted input". The export and import dialogs say that an archive is not signed and holds `/home/knoll` and the environment of the den.
+- README: screenshots.
+
+### Changed
+
+- Releases and images build with the newest Go 1.27 patch release.
+- The base images of the server, dind and den images are pinned by digest. The den images get a new version.
+- Dependency updates for Go and the UI, and fixes for the dev-only advisories of `cross-spawn` and `semver`.
+- The Homebrew formula passes `brew audit --strict`.
+
+### Fixed
+
+- Releases: the release job with the tap deploy key no longer tries to read or create a private tap repository with the job token. Before, the job stopped at the tap step after the release was published.
+- A handler panic in the in-process hub gives an error, not a crash.
+- UI: the "Group" label stays with its buttons.
+
+### Security
+
+- An imported den gets its ports disabled.
+- Den archives are readable only by their owner.
+- Clone and import keep only `user.*` extended attributes of the home.
+- A den container no longer inherits the `knoll.*` labels of its image.
+
+## [0.3.0] - 2026-12-16
+
+First release of Knoll.

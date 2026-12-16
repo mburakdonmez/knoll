@@ -1,0 +1,71 @@
+#!/bin/sh
+# knoll-sources [OUT [PACKAGE...]]: writes the source of each installed package (or of each dpkg PACKAGE) and the
+# written offer to OUT. Keep the copies in images/*/ and deploy/*/ the same (scripts/licenses_test.go).
+set -eu
+out="${1:-/usr/share/doc/knoll-sources.txt}"
+[ $# -eq 0 ] || shift
+mkdir -p "$(dirname "$out")"
+{
+	cat <<'EOF'
+Sources of the third-party software
+===================================
+
+This file comes with Knoll (https://github.com/mburakdonmez/knoll). The image or package that
+contains it also contains software of other projects, under their own licenses: the GNU GPL, the
+GNU LGPL, the MPL-2.0 and other free licenses. Knoll does not change this software. The license
+file of a package is in /usr/share/doc/<package>/copyright (dpkg) or at the source address below
+(apk). The list below gives each source package, its exact version, the binary packages built
+from it, and the address of its source code.
+
+Written offer for the source code
+---------------------------------
+
+For at least three years after Knoll last distributes this image or package, Mehmet Burak Dönmez,
+the maintainer of Knoll, gives any third party who asks a complete machine-readable copy of the
+corresponding source code of the software in it that is under the GNU GPL or the GNU LGPL, on a
+medium customarily used for software interchange, for a charge no more than the cost of the copy.
+To ask, open an issue at https://github.com/mburakdonmez/knoll/issues or send an email to
+donmezmehmetburak@gmail.com. Give the name and the version (or the digest) of the image or package.
+
+EOF
+	if command -v dpkg-query >/dev/null 2>&1; then
+		# shellcheck source=/dev/null
+		. /etc/os-release
+		printf 'Packages of %s (dpkg)\n\n' "$PRETTY_NAME"
+		dpkg-query -W -f '${db:Status-Abbrev}\t${source:Package}\t${source:Version}\t${Package}\n' "$@" |
+			awk -F '\t' -v os="$ID" '$1 ~ /^ii/ { k = $2 "\t" $3; bins[k] = bins[k] " " $4 }
+			END {
+				for (k in bins) {
+					split(k, f, "\t")
+					if (f[1] == "firefox-esr") {
+						v = f[2]; sub(/~.*/, "", v)
+						url = "https://archive.mozilla.org/pub/firefox/releases/" v "/source/"
+					} else if (os == "ubuntu") {
+						url = "https://launchpad.net/ubuntu/+source/" f[1] "/" f[2]
+					} else {
+						url = "https://snapshot.debian.org/package/" f[1] "/" f[2] "/"
+					}
+					printf "%s %s:%s\n  %s\n", f[1], f[2], bins[k], url
+				}
+			}' | paste - - | LC_ALL=C sort | tr '\t' '\n'
+	elif [ -f /lib/apk/db/installed ]; then
+		release="$(cut -d. -f1,2 /etc/alpine-release)"
+		printf 'Packages of Alpine Linux %s (apk). The APKBUILD of a package is in main/<origin> or\n' "$(cat /etc/alpine-release)"
+		printf 'community/<origin> of the aports commit, and its source archives are at\nhttps://distfiles.alpinelinux.org/distfiles/v%s/.\n\n' "$release"
+		awk -F: '/^P:/ { p = substr($0, 3) } /^V:/ { v = substr($0, 3) } /^L:/ { l = substr($0, 3) }
+			/^o:/ { o = substr($0, 3) } /^c:/ { c = substr($0, 3) }
+			/^$/ { if (p != "") { k = o "\t" v "\t" l "\t" c; bins[k] = bins[k] " " p }; p = "" }
+			END {
+				if (p != "") { k = o "\t" v "\t" l "\t" c; bins[k] = bins[k] " " p }
+				for (k in bins) {
+					split(k, f, "\t")
+					printf "%s %s (%s):%s\n  https://gitlab.alpinelinux.org/alpine/aports/-/tree/%s\n", f[1], f[2], f[3], bins[k], f[4]
+				}
+			}' /lib/apk/db/installed | paste - - | LC_ALL=C sort | tr '\t' '\n'
+	else
+		echo "knoll-sources: no dpkg and no apk" >&2
+		exit 1
+	fi
+} >"$out.tmp"
+mv "$out.tmp" "$out"
+chmod 0644 "$out"

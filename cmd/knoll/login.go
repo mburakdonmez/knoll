@@ -1,0 +1,601 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/profiles"
+	"github.com/mburakdonmez/knoll/internal/server"
+)
+
+type loginOptions struct {
+	relay     string
+	password  bool
+	device    bool
+	token     string
+	apiToken  string
+	email     string
+	signup    bool
+	name      string
+	open      bool
+	insecure  bool
+	inviteTok string
+	setupCode string
+}
+
+func loginCommand() *cobra.Command {
+	var o loginOptions
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Sign in to a relay and save the session as a profile",
+		Long: `Sign in to a relay and save the session as a profile in $KNOLL_HOME/profiles.json.
+
+Login forms:
+  --device            confirm the sign-in in a browser (default on a terminal)
+  --password          email and password (env KNOLL_PASSWORD, else a prompt or one line of stdin)
+  --token wl_...      a one-time login token from "knoll login-token create" or the web UI
+  --api-token wt_...  a long-lived API token (CI, agents)
+
+The new profile becomes the current one.`,
+		Example: `  knoll login --relay https://relay.example.com
+  knoll login --relay https://relay.example.com --password --email me@example.com
+  knoll login --relay https://relay.example.com --token wl_0123...
+  KNOLL_PASSWORD=... knoll login --relay https://relay.example.com --email me@example.com --signup`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			return runLogin(ctx, cmd, o)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&o.relay, "relay", "", "relay base URL (default: the relay of the selected profile)")
+	f.BoolVar(&o.password, "password", false, "sign in with email and password")
+	f.BoolVar(&o.device, "device", false, "confirm the sign-in in a browser")
+	f.StringVar(&o.token, "token", "", "one-time login token (wl_...)")
+	f.StringVar(&o.apiToken, "api-token", "", "API token (wt_...)")
+	f.StringVar(&o.email, "email", "", "account email (password login)")
+	f.BoolVar(&o.signup, "signup", false, "create the account first (password login)")
+	f.StringVar(&o.inviteTok, "invite", "", "invite token to accept at sign-up")
+	f.StringVar(&o.setupCode, "setup-code", "", "owner setup code: the first sign-up on a relay without owner needs it")
+	f.StringVar(&o.name, "name", "", "profile name (default <email>@<relay host>)")
+	f.BoolVar(&o.open, "open", false, "open the confirmation link in the default browser (device login)")
+	f.BoolVar(&o.insecure, "insecure-relay", false, "allow an http:// relay URL that is not loopback (env KNOLL_INSECURE_RELAY)")
+	f.StringVar(&cli.home, "home", "", "Knoll home directory (env KNOLL_HOME, default ~/.knoll)")
+	f.BoolVar(&cli.json, "json", false, "print the profile as JSON")
+	return cmd
+}
+
+func insecureEnv() bool {
+	v := strings.ToLower(os.Getenv("KNOLL_INSECURE_RELAY"))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func loginMethod(o loginOptions, tty bool) (string, error) {
+	var set []string
+	if o.password {
+		set = append(set, "--password")
+	}
+	if o.device {
+		set = append(set, "--device")
+	}
+	if o.token != "" {
+		set = append(set, "--token")
+	}
+	if o.apiToken != "" {
+		set = append(set, "--api-token")
+	}
+	switch {
+	case len(set) > 1:
+		return "", fmt.Errorf("choose one login form, not %s", strings.Join(set, " and "))
+	case o.password, o.signup, o.email != "" && !o.device:
+		if o.device || o.token != "" || o.apiToken != "" {
+			return "", errors.New("--email and --signup are for the password login")
+		}
+		return "password", nil
+	case o.device:
+		return "device", nil
+	case o.token != "":
+		return "token", nil
+	case o.apiToken != "":
+		return "api-token", nil
+	case os.Getenv("KNOLL_PASSWORD") != "":
+		return "password", nil
+	case tty:
+		return "device", nil
+	}
+	return "", errors.New("choose a login form: --device, --password --email <email>, --token wl_... or --api-token wt_...")
+}
+
+func runLogin(ctx context.Context, cmd *cobra.Command, o loginOptions) error {
+	method, err := loginMethod(o, inputIsTerminal(cmd))
+	if err != nil {
+		return err
+	}
+	home, err := homePath()
+	if err != nil {
+		return err
+	}
+	store, err := profiles.Open(home)
+	if err != nil {
+		return err
+	}
+	relay := o.relay
+	if relay == "" {
+		p, err := selectedProfile(store)
+		if err != nil {
+			return errors.New("--relay is required: Knoll has no default relay")
+		}
+		relay = p.RelayURL
+	}
+	if relay, err = apiclient.NormalizeRelayURL(relay, o.insecure || insecureEnv()); err != nil {
+		return err
+	}
+	c := apiclient.New(relay, "")
+	errOut := cmd.ErrOrStderr()
+
+	var sess *model.Session
+	switch method {
+	case "password":
+		email := o.email
+		if email == "" {
+			if email, err = prompt(cmd, "Email: ", "--email"); err != nil {
+				return err
+			}
+		}
+		pw, err := readSecret(cmd, "KNOLL_PASSWORD", "Password for "+email+": ")
+		if err != nil {
+			return err
+		}
+		cr := model.Credentials{Email: email, Password: pw, Client: clientName(), Invite: o.inviteTok, SetupCode: o.setupCode}
+		if o.signup {
+			sess, err = c.Signup(ctx, cr)
+		} else {
+			sess, err = c.Login(ctx, cr)
+		}
+		if err != nil {
+			return err
+		}
+	case "device":
+		d, err := c.DeviceStart(ctx, model.DeviceAuthRequest{Client: clientName()})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(errOut, "To sign in, open this link in a browser where you are signed in to %s:\n\n  %s\n\n", relay, d.VerificationURIComplete)
+		fmt.Fprintf(errOut, "Make sure that the page shows the code %s. The link expires in %d minutes.\n", d.UserCode, max(d.ExpiresIn/60, 1))
+		if o.open {
+			if err := openBrowser(d.VerificationURIComplete); err != nil {
+				fmt.Fprintln(errOut, "warning:", err)
+			}
+		}
+		fmt.Fprintln(errOut, "Waiting for the confirmation...")
+		if sess, err = c.DeviceWait(ctx, d); err != nil {
+			return err
+		}
+	case "token":
+		if !strings.HasPrefix(o.token, "wl_") {
+			return errors.New("--token takes a one-time login token that starts with wl_ (for an API token use --api-token)")
+		}
+		if sess, err = c.TokenLogin(ctx, model.TokenLoginRequest{Token: o.token, Client: clientName()}); err != nil {
+			return err
+		}
+	case "api-token":
+		if !strings.HasPrefix(o.apiToken, "wt_") {
+			return errors.New("--api-token takes an API token that starts with wt_")
+		}
+		sess = &model.Session{Token: o.apiToken}
+	}
+
+	ac := apiclient.New(relay, sess.Token)
+	me, err := ac.Me(ctx)
+	if err != nil {
+		return fmt.Errorf("check the new session: %w", err)
+	}
+	if me.User == nil {
+		return fmt.Errorf("%s did not answer as a relay: is the URL right?", relay)
+	}
+	name := o.name
+	if name == "" {
+		name = profileName() // signing in again to the selected profile keeps its name
+	}
+	if name == "" {
+		name = profiles.DefaultName(me.User.Email, relay)
+	}
+	e := profiles.Entry{Profile: model.Profile{Name: name, RelayURL: relay, User: *me.User, ExpiresAt: sess.ExpiresAt, Valid: true}, Session: sess.Token}
+	if me.Team != nil {
+		e.Team = me.Team.ID
+	}
+	old, oldErr := store.Get(name)
+	if err := store.Put(e); err != nil {
+		return err
+	}
+	if err := store.Use(name); err != nil {
+		return err
+	}
+	if oldErr == nil && old.Session != e.Session && !strings.HasPrefix(old.Session, "wt_") {
+		// The replaced session is no longer stored anywhere: end it on its relay.
+		_ = apiclient.New(old.RelayURL, old.Session).Logout(context.WithoutCancel(ctx))
+	}
+	e.Current = true
+	if cli.json {
+		return printJSON(cmd.OutOrStdout(), e.Profile)
+	}
+	team := "no team yet: create one with `knoll team create <name>`"
+	if me.Team != nil {
+		team = me.Team.Name
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Signed in to %s as %s.\nProfile: %s (current)\nTeam:    %s\n", relay, me.User.Email, name, team)
+	return nil
+}
+
+// selectedProfile is --profile (or KNOLL_PROFILE), else the current profile.
+func selectedProfile(store *profiles.Store) (profiles.Entry, error) {
+	if n := profileName(); n != "" {
+		return store.Get(n)
+	}
+	return store.Current()
+}
+
+func openStore() (*profiles.Store, error) {
+	home, err := homePath()
+	if err != nil {
+		return nil, err
+	}
+	return profiles.Open(home)
+}
+
+// localHub returns the client of a running local hub, or nil.
+func localHub(ctx context.Context) *apiclient.Client {
+	if cli.url != "" {
+		return nil
+	}
+	home, err := homePath()
+	if err != nil {
+		return nil
+	}
+	c, err := apiclient.FromHome(home)
+	if err != nil {
+		return nil
+	}
+	hctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if !c.Healthy(hctx) {
+		return nil
+	}
+	return c
+}
+
+// signOut ends a profile's session and removes the profile. A running local
+// hub does it, so it also removes the node links that the profile created.
+func signOut(ctx context.Context, store *profiles.Store, p profiles.Entry) error {
+	if hub := localHub(ctx); hub != nil {
+		err := hub.DeleteProfile(ctx, p.Name)
+		if err == nil {
+			return nil
+		}
+		if !apiclient.IsNotFound(err) {
+			return err
+		}
+	}
+	var warn error
+	if !strings.HasPrefix(p.Session, "wt_") {
+		if err := apiclient.New(p.RelayURL, p.Session).Logout(ctx); err != nil && !apiclient.IsUnauthorized(err) {
+			warn = fmt.Errorf("the relay did not end the session (%w); the profile is removed anyway", err)
+		}
+	}
+	if err := store.Remove(p.Name); err != nil {
+		return err
+	}
+	return warn
+}
+
+func logoutCommand() *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{
+		Use:   "logout",
+		Short: "Sign out of the selected profile (--profile, else the current one) and remove it",
+		Long: `Sign out of a profile: the session ends on its relay and the profile is removed.
+A running local "knoll serve" also removes the node links that this profile created.
+An API token profile is only removed: revoke the token with "knoll token rm".`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			store, err := openStore()
+			if err != nil {
+				return err
+			}
+			var targets []profiles.Entry
+			if all {
+				if targets, err = store.List(); err != nil {
+					return err
+				}
+			} else {
+				p, err := selectedProfile(store)
+				if err != nil {
+					return err
+				}
+				targets = []profiles.Entry{p}
+			}
+			var errs []error
+			var done []string
+			for _, p := range targets {
+				if err := signOut(ctx, store, p); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", p.Name, err))
+				}
+				done = append(done, p.Name)
+			}
+			if cli.json {
+				if err := printJSON(cmd.OutOrStdout(), map[string]any{"signed_out": emptyIfNil(done)}); err != nil {
+					return err
+				}
+			} else {
+				for _, n := range done {
+					fmt.Fprintf(cmd.OutOrStdout(), "Signed out of %s.\n", n)
+				}
+				if len(done) == 0 {
+					fmt.Fprintln(cmd.OutOrStdout(), "No profiles.")
+				}
+			}
+			return errors.Join(errs...)
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "sign out of every profile")
+	cmd.Flags().StringVar(&cli.home, "home", "", "Knoll home directory (env KNOLL_HOME, default ~/.knoll)")
+	cmd.Flags().BoolVar(&cli.json, "json", false, "print JSON")
+	return cmd
+}
+
+func profileCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "profile",
+		Aliases: []string{"profiles"},
+		Short:   "List, select, show, rename and remove the signed-in relay profiles",
+	}
+	pf := cmd.PersistentFlags()
+	pf.StringVar(&cli.home, "home", "", "Knoll home directory (env KNOLL_HOME, default ~/.knoll)")
+	pf.BoolVar(&cli.json, "json", false, "print JSON")
+
+	var check bool
+	ls := &cobra.Command{
+		Use:     "ls",
+		Aliases: []string{"list"},
+		Short:   "List the profiles",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			store, err := openStore()
+			if err != nil {
+				return err
+			}
+			entries, err := store.List()
+			if err != nil {
+				return err
+			}
+			list := make([]model.Profile, 0, len(entries))
+			for _, e := range entries {
+				p := e.Profile
+				if check {
+					_, err := apiclient.New(e.RelayURL, e.Session).Me(ctx)
+					p.Valid = err == nil
+				}
+				list = append(list, p)
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), list)
+			}
+			if len(list) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No profiles. Sign in with `knoll login --relay <url>`.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			head := "CURRENT\tNAME\tRELAY\tUSER\tTEAM\tEXPIRES"
+			if check {
+				head += "\tVALID"
+			}
+			fmt.Fprintln(tw, head)
+			for _, p := range list {
+				cur := ""
+				if p.Current {
+					cur = "*"
+				}
+				exp := "-"
+				if !p.ExpiresAt.IsZero() {
+					exp = p.ExpiresAt.Local().Format("2006-01-02")
+				}
+				line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", cur, p.Name, p.RelayURL, p.User.Email, dash(p.Team), exp)
+				if check {
+					line += fmt.Sprintf("\t%v", p.Valid)
+				}
+				fmt.Fprintln(tw, line)
+			}
+			return tw.Flush()
+		},
+	}
+	ls.Flags().BoolVar(&check, "check", false, "ask each relay whether the session still works")
+
+	use := &cobra.Command{
+		Use:   "use <profile>",
+		Short: "Make a profile the current one",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := openStore()
+			if err != nil {
+				return err
+			}
+			if err := store.Use(args[0]); err != nil {
+				return err
+			}
+			if cli.json {
+				p, err := store.Get(args[0])
+				if err != nil {
+					return err
+				}
+				return printJSON(cmd.OutOrStdout(), p.Profile)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Current profile: %s\n", args[0])
+			return nil
+		},
+	}
+
+	show := &cobra.Command{
+		Use:   "show [profile]",
+		Short: "Show a profile and the teams of its user (default: the selected profile)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			store, err := openStore()
+			if err != nil {
+				return err
+			}
+			var p profiles.Entry
+			if len(args) == 1 {
+				p, err = store.Get(args[0])
+			} else {
+				p, err = selectedProfile(store)
+			}
+			if err != nil {
+				return err
+			}
+			me, meErr := apiclient.New(p.RelayURL, p.Session).Me(ctx)
+			prof := p.Profile
+			prof.Valid = meErr == nil
+			if cli.json {
+				out := map[string]any{"profile": prof}
+				if meErr == nil {
+					out["teams"] = emptyIfNil(me.Teams)
+				} else {
+					out["error"] = meErr.Error()
+				}
+				return printJSON(cmd.OutOrStdout(), out)
+			}
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "Profile: %s", prof.Name)
+			if prof.Current {
+				fmt.Fprint(w, " (current)")
+			}
+			fmt.Fprintf(w, "\nRelay:   %s\nUser:    %s\n", prof.RelayURL, prof.User.Email)
+			if strings.HasPrefix(p.Session, "wt_") {
+				fmt.Fprintln(w, "Auth:    API token")
+			} else if !prof.ExpiresAt.IsZero() {
+				fmt.Fprintf(w, "Expires: %s\n", prof.ExpiresAt.Local().Format(time.RFC1123))
+			}
+			if meErr != nil {
+				fmt.Fprintf(w, "Session: not valid (%v). Sign in again with `knoll login --profile %s`.\n", meErr, prof.Name)
+				return nil
+			}
+			fmt.Fprintln(w, "Teams:")
+			for _, tm := range me.Teams {
+				mark := " "
+				if tm.ID == prof.Team || (prof.Team == "" && me.Team != nil && me.Team.ID == tm.ID) {
+					mark = "*"
+				}
+				fmt.Fprintf(w, "  %s %s (%s), role %s\n", mark, tm.Name, tm.Slug, tm.Role)
+			}
+			return nil
+		},
+	}
+
+	rename := &cobra.Command{
+		Use:   "rename <profile> <new name>",
+		Short: "Rename a profile",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := openStore()
+			if err != nil {
+				return err
+			}
+			if err := store.Rename(args[0], args[1]); err != nil {
+				return err
+			}
+			home, err := homePath()
+			if err != nil {
+				return err
+			}
+			if err := server.RenameProfileLinks(home, args[0], args[1]); err != nil {
+				return fmt.Errorf("the profile is renamed, but its node links still name %s: %w", args[0], err)
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), map[string]string{"from": args[0], "to": args[1]})
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Renamed profile %s to %s.\n", args[0], args[1])
+			return nil
+		},
+	}
+
+	rm := &cobra.Command{
+		Use:     "rm <profile>...",
+		Aliases: []string{"remove"},
+		Short:   "Sign out of profiles and remove them",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			store, err := openStore()
+			if err != nil {
+				return err
+			}
+			var errs []error
+			for _, name := range args {
+				p, err := store.Get(name)
+				if err == nil {
+					err = signOut(ctx, store, p)
+				}
+				if err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", name, err))
+					continue
+				}
+				if !cli.json {
+					fmt.Fprintf(cmd.OutOrStdout(), "Removed profile %s.\n", name)
+				}
+			}
+			return errors.Join(errs...)
+		},
+	}
+	cmd.AddCommand(ls, use, show, rename, rm)
+	return cmd
+}
+
+func loginTokenCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "login-token",
+		Short: "One-time tokens that sign in another client",
+	}
+	addAccountFlags(cmd)
+	cmd.AddCommand(&cobra.Command{
+		Use:   "create",
+		Short: "Print a one-time login token (valid 10 minutes, one use) and the command that uses it",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			c, _, err := relayClient(ctx)
+			if err != nil {
+				return err
+			}
+			lt, err := c.CreateLoginToken(ctx)
+			if err != nil {
+				return err
+			}
+			command := fmt.Sprintf("knoll login --relay %s --token %s", c.BaseURL(), lt.Token)
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), map[string]any{"token": lt.Token, "expires_at": lt.ExpiresAt, "command": command})
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\n\nOn the other machine, run this before %s:\n  %s\n",
+				lt.Token, lt.ExpiresAt.Local().Format(time.Kitchen), command)
+			return nil
+		},
+	})
+	return cmd
+}

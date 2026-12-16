@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Knoll app mark: two rabbit ears in a den entrance. Source of every app icon size. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#A8DCC9"/>
+      <stop offset="1" stop-color="#5FA98B"/>
+    </linearGradient>
+    <linearGradient id="soil" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#B07443"/>
+      <stop offset="1" stop-color="#6A3D1F"/>
+    </linearGradient>
+  </defs>
+  <path d="M264 64 L760 64 A200 200 0 0 1 960 264 L960 760 A200 200 0 0 1 760 960 L264 960 A200 200 0 0 1 64 760 L64 264 A200 200 0 0 1 264 64 Z" fill="url(#sky)"/>
+  <path d="M64 610 C300 480 724 480 960 610 L960 760 A200 200 0 0 1 760 960 L264 960 A200 200 0 0 1 64 760 Z" fill="url(#soil)"/>
+  <ellipse cx="512" cy="652" rx="262" ry="98" fill="#55301A"/>
+  <ellipse cx="512" cy="660" rx="232" ry="80" fill="#160C06"/>
+  <ellipse cx="412" cy="470" rx="64" ry="250" transform="rotate(-13 412 470)" fill="#F6F0E7"/>
+  <ellipse cx="416" cy="440" rx="30" ry="175" transform="rotate(-13 416 440)" fill="#EFA59C"/>
+  <ellipse cx="612" cy="470" rx="64" ry="250" transform="rotate(13 612 470)" fill="#F6F0E7"/>
+  <ellipse cx="608" cy="440" rx="30" ry="175" transform="rotate(13 608 440)" fill="#EFA59C"/>
+  <path d="M280 660 A232 80 0 0 0 744 660 Z" fill="#160C06"/>
+</svg>

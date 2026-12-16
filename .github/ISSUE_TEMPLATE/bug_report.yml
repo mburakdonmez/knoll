@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in Knoll does not work as the documentation says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report a security problem here. See SECURITY.md.
+        Search the open issues before you open a new one.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Tell what you did, what you expected, and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. knoll serve
+        2. knoll den create --kind desktop --name demo
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Knoll version
+      description: The output of `knoll --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS of the node
+      options:
+        - macOS
+        - Linux
+        - Windows
+        - Windows (WSL2)
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Runtime
+      options:
+        - Built-in (gVisor)
+        - Docker with runc
+        - Docker with runsc (gVisor)
+        - No runtime
+        - Not applicable
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part of Knoll
+      multiple: true
+      options:
+        - Web UI
+        - Desktop app
+        - CLI
+        - MCP server
+        - Relay
+        - Runtime or den images
+        - Self-host deploy (compose)
+        - Installer scripts
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of the command, `knoll den logs <den>`, or `~/.knoll/logs/desktop.log`. Remove tokens and passwords first.
+      render: text

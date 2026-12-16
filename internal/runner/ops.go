@@ -1,0 +1,710 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
+)
+
+const (
+	defaultExecTimeout = 5 * time.Minute
+	maxExecTimeout     = time.Hour
+	maxExecOutput      = 8 << 20
+	stopGrace          = 10 * time.Second
+	defaultLogTail     = 200
+	maxLogTail         = 10000
+)
+
+// List returns the dens of this node the caller's link scope sees, oldest first.
+func (r *Runner) List(ctx context.Context) ([]model.Den, error) {
+	recs, err := r.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.Den, 0, len(recs))
+	for _, rec := range recs {
+		if visible(ctx, rec) {
+			out = append(out, rec.Den)
+		}
+	}
+	return out, nil
+}
+
+// Get returns one den with its state synced with the engine.
+func (r *Runner) Get(ctx context.Context, id string) (model.Den, error) {
+	rec, err := r.get(ctx, id)
+	return rec.Den, err
+}
+
+func (r *Runner) get(ctx context.Context, id string) (store.Record, error) {
+	if !ValidID(id) {
+		return store.Record{}, notFound("no den %q on this node", id)
+	}
+	if rec, err := r.store.Get(ctx, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Record{}, r.notFoundGone(ctx, id)
+		}
+		return store.Record{}, err
+	} else if !visible(ctx, rec) {
+		return store.Record{}, notFound("no den %q on this node", id)
+	}
+	recs, err := r.list(ctx)
+	if err != nil {
+		return store.Record{}, err
+	}
+	for _, rec := range recs {
+		if rec.ID == id {
+			return rec, nil
+		}
+	}
+	return store.Record{}, r.notFoundGone(ctx, id) // the list deleted it (DeleteOnStop)
+}
+
+// running returns a den that must be running, and the backend of its
+// engine, for exec and friends.
+func (r *Runner) running(ctx context.Context, id string) (store.Record, backend.Backend, error) {
+	if err := r.notSnapshotting(id, false); err != nil {
+		return store.Record{}, nil, err
+	}
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return rec, nil, err
+	}
+	be, err := r.denBackend(ctx, rec.Den)
+	if err != nil {
+		return rec, nil, err
+	}
+	if rec.State != model.StateRunning {
+		return rec, nil, conflict("den %s is %s, not running", rec.Name, rec.State)
+	}
+	return rec, be, nil
+}
+
+func (r *Runner) desktop(ctx context.Context, id string) (store.Record, backend.Backend, error) {
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return rec, nil, err
+	}
+	if rec.Kind != model.KindDesktop {
+		return rec, nil, conflict("den %s is a %s den without a display", rec.Name, rec.Kind)
+	}
+	return r.running(ctx, id)
+}
+
+// Start starts a stopped den and waits until it is ready. A den with
+// DeleteOnStop does not start again: it is deleted, and Start answers 404.
+func (r *Runner) Start(ctx context.Context, id string) (model.Den, error) {
+	if err := r.notSnapshotting(id, true); err != nil {
+		return model.Den{}, err
+	}
+	unlock := r.lock(id)
+	defer unlock()
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return rec.Den, err
+	}
+	be, err := r.denBackend(ctx, rec.Den)
+	if err != nil {
+		return rec.Den, err
+	}
+	switch rec.State {
+	case model.StateCreating:
+		return rec.Den, conflict("den %s is still being created", rec.Name)
+	case model.StateRunning:
+		return rec.Den, nil
+	}
+	if rec.DeleteOnStop {
+		if err := r.deleteStopped(ctx, be, rec, stoppedReason(rec, nil, nil), true); err != nil {
+			return rec.Den, err
+		}
+		return rec.Den, r.notFoundGone(ctx, id)
+	}
+	err = r.start(ctx, be, &rec)
+	return rec.Den, err
+}
+
+// start starts the container of a stopped den and waits until it is
+// ready. It sets rec.State. Callers hold the lock of the den.
+func (r *Runner) start(ctx context.Context, be backend.Backend, rec *store.Record) error {
+	if rec.ContainerID == "" {
+		return conflict("den %s has no container; delete it and create it again", rec.Name)
+	}
+	err := r.startWithSecrets(ctx, be, *rec, func() error { return be.Start(ctx, rec.ContainerID) })
+	var ie *injectError
+	switch {
+	case errors.As(err, &ie):
+		// The container runs without its secrets: stop it again.
+		_ = be.Stop(r.ctx, rec.ContainerID, stopGrace)
+		return errorf(model.ErrUnavailable, "den %s: %v", rec.Name, err)
+	case errors.Is(err, backend.ErrNotFound):
+		rec.State, rec.Error = model.StateError, msgContainerGone
+		_ = r.store.SetState(ctx, rec.ID, rec.State, rec.Error)
+		return conflict("den %s: %s; delete it and create it again", rec.Name, msgContainerGone)
+	case err != nil:
+		return err
+	}
+	if err := r.waitReady(ctx, be, *rec); err != nil {
+		if ctx.Err() == nil {
+			rec.State, rec.Error = model.StateError, err.Error()
+			_ = r.store.SetState(r.ctx, rec.ID, rec.State, rec.Error)
+		}
+		return errorf(model.ErrUnavailable, "den %s did not become ready: %v", rec.Name, err)
+	}
+	rec.State, rec.Error = model.StateRunning, ""
+	if err := r.store.SetState(ctx, rec.ID, rec.State, ""); err != nil {
+		return err
+	}
+	r.touch(rec.ID)
+	r.kickEntrances(rec.ID)
+	return nil
+}
+
+// Stop stops a den. Its files stay until Delete. A den with
+// DeleteOnStop is deleted: the answer has Deleted set.
+func (r *Runner) Stop(ctx context.Context, id string) (model.Den, error) {
+	if err := r.notSnapshotting(id, true); err != nil {
+		return model.Den{}, err
+	}
+	unlock := r.lock(id)
+	defer unlock()
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return rec.Den, err
+	}
+	be, err := r.denBackend(ctx, rec.Den)
+	if err != nil {
+		return rec.Den, err
+	}
+	switch rec.State {
+	case model.StateCreating:
+		return rec.Den, conflict("den %s is still being created", rec.Name)
+	case model.StateStopped:
+		if !rec.DeleteOnStop {
+			return rec.Den, nil
+		}
+	default:
+		if err := r.stop(ctx, be, &rec); err != nil && (!rec.DeleteOnStop || rec.State != model.StateError) {
+			return rec.Den, err
+		}
+	}
+	if rec.DeleteOnStop {
+		// The stop event of the call tells that it deleted the den (Deleted).
+		if err := r.deleteStopped(ctx, be, rec, "", false); err != nil {
+			return rec.Den, err
+		}
+		rec.State, rec.Deleted = model.StateStopped, true
+	}
+	return rec.Den, nil
+}
+
+// stop stops the container of a den and sets rec.State. A container
+// that is gone sets the error state. Callers hold the lock of the den.
+func (r *Runner) stop(ctx context.Context, be backend.Backend, rec *store.Record) error {
+	if rec.ContainerID == "" {
+		return conflict("den %s has no container", rec.Name)
+	}
+	id := rec.ID
+	r.closePortConns(id, 0, "", "", ReasonStopped)
+	r.entrancesDenStopped(id)
+	r.stopRecordings(id, model.StopDenStopped)
+	if rec.State == model.StateRunning {
+		r.sweepSecretFiles(ctx, be, *rec, true)
+	}
+	if err := be.Stop(ctx, rec.ContainerID, stopGrace); err != nil {
+		if errors.Is(err, backend.ErrNotFound) {
+			rec.State, rec.Error = model.StateError, msgContainerGone
+			_ = r.store.SetState(ctx, id, rec.State, rec.Error)
+			return conflict("den %s: %s", rec.Name, msgContainerGone)
+		}
+		return err
+	}
+	rec.State, rec.Error, rec.RestartNeeded = model.StateStopped, "", ""
+	return r.store.SetState(ctx, id, rec.State, "")
+}
+
+// Restart stops a running den and starts it again, as one action: a
+// den with DeleteOnStop stays. A stopped den starts. When the start
+// fails, a den with DeleteOnStop is deleted.
+func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
+	if err := r.notSnapshotting(id, true); err != nil {
+		return model.Den{}, err
+	}
+	unlock := r.lock(id)
+	defer unlock()
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return rec.Den, err
+	}
+	be, err := r.denBackend(ctx, rec.Den)
+	if err != nil {
+		return rec.Den, err
+	}
+	switch rec.State {
+	case model.StateCreating:
+		return rec.Den, conflict("den %s is still being created", rec.Name)
+	case model.StateRunning:
+		if err := r.stop(ctx, be, &rec); err != nil {
+			return rec.Den, err
+		}
+	}
+	if err := r.start(ctx, be, &rec); err != nil {
+		if !rec.DeleteOnStop || ctx.Err() != nil {
+			return rec.Den, err // a canceled call: the next sweep looks at the container
+		}
+		if derr := r.deleteStopped(ctx, be, rec, "it did not start again: "+err.Error(), true); derr != nil {
+			return rec.Den, errors.Join(err, derr)
+		}
+		return rec.Den, r.notFoundGone(ctx, id)
+	}
+	return rec.Den, nil
+}
+
+// Update changes the settings of a den (PATCH /api/v1/dens/{id}).
+// DeleteOnStop can be turned on only while the den runs: a stopped
+// den would be deleted at once. changed tells whether a setting changed.
+func (r *Runner) Update(ctx context.Context, id string, req model.UpdateDenRequest) (b model.Den, changed bool, err error) {
+	// A clone job that copies the den holds its lock; it must not see it become temporary.
+	if req.DeleteOnStop != nil && *req.DeleteOnStop {
+		if err := r.notSnapshotting(id, true); err != nil {
+			return model.Den{}, false, err
+		}
+	}
+	unlock := r.lock(id)
+	defer unlock()
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return rec.Den, false, err
+	}
+	if req.DeleteOnStop == nil || *req.DeleteOnStop == rec.DeleteOnStop {
+		return rec.Den, false, nil
+	}
+	on := *req.DeleteOnStop
+	if rec.State != model.StateRunning {
+		if on {
+			return rec.Den, false, conflict("den %s is %s: turn on Delete when stopped only while it runs, else it is deleted at once. Start it first, or delete it", rec.Name, rec.State)
+		}
+		return rec.Den, false, conflict("den %s is %s; wait until it runs", rec.Name, rec.State)
+	}
+	be, err := r.denBackend(ctx, rec.Den)
+	if err != nil {
+		return rec.Den, false, err
+	}
+	// The engine must not start a den again that is deleted when it stops.
+	if err := be.SetRestart(ctx, rec.ContainerID, !on); err != nil {
+		if errors.Is(err, backend.ErrNotFound) {
+			return rec.Den, false, conflict("den %s: %s", rec.Name, msgContainerGone)
+		}
+		return rec.Den, false, fmt.Errorf("set the restart policy of the container: %w", err)
+	}
+	rec.DeleteOnStop = on
+	if err := r.store.Update(ctx, rec); err != nil {
+		return rec.Den, false, err
+	}
+	r.log.Info("den setting", "den", id, "name", rec.Name, "delete_on_stop", on)
+	return rec.Den, true, nil
+}
+
+// Delete removes the container of a den (cancelling a creation in
+// progress) and forgets the den.
+func (r *Runner) Delete(ctx context.Context, id string) error {
+	if !ValidID(id) {
+		return notFound("no den %q on this node", id)
+	}
+	rec, err := r.store.Get(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return r.notFoundGone(ctx, id)
+		}
+		return err
+	}
+	if !visible(ctx, rec) {
+		return notFound("no den %q on this node", id)
+	}
+	if err := r.notSnapshotting(id, true); err != nil {
+		return err
+	}
+	_, be, _, err := r.engineBackend(ctx, rec.Engine)
+	if err != nil {
+		// The other engine is gone or down. Forget the den; if its container
+		// still exists there, reconcile adopts it again when that engine is back.
+		r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", id, "engine", rec.Engine, "err", err)
+		if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		r.entrancesDenDeleted(id)
+		r.act.MarkDeleted(id)
+		return nil
+	}
+	r.mu.Lock()
+	op := r.creating[id]
+	r.mu.Unlock()
+	if op != nil {
+		op.cancel()
+		select {
+		case <-op.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	unlock := r.lock(id)
+	defer unlock()
+	return r.remove(ctx, be, rec)
+}
+
+// remove deletes the containers, volumes, ports and entrances of a den
+// and forgets it. Callers hold the lock of the den.
+func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Record) error {
+	id := rec.ID
+	r.stopRecordings(id, model.StopDenStopped)
+	conts, err := be.List(ctx, map[string]string{backend.LabelManaged: "true", backend.LabelNode: r.nodeID, backend.LabelDen: id})
+	if err != nil {
+		return err
+	}
+	for _, c := range conts {
+		if err := be.Remove(ctx, c.ID); err != nil && !errors.Is(err, backend.ErrNotFound) {
+			return fmt.Errorf("remove container: %w", err)
+		}
+	}
+	if err := be.RemoveVolumes(ctx, map[string]string{backend.LabelNode: r.nodeID, backend.LabelDen: id}); err != nil {
+		return err
+	}
+	if rec.ContainerImage != "" {
+		removeImage(ctx, r, be, rec.ContainerImage)
+	}
+	r.closePortConns(id, 0, "", "", ReasonStopped)
+	if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	r.entrancesDenDeleted(id)
+	r.mu.Lock()
+	delete(r.locks, id)
+	r.mu.Unlock()
+	r.forget(id)
+	r.act.MarkDeleted(id)
+	r.log.Info("deleted den", "den", id, "name", rec.Name)
+	return nil
+}
+
+// execDefaults fills the user and working directory of knoll images.
+func execDefaults(rec store.Record, user, workdir string) (string, string) {
+	if rec.Managed {
+		if user == "" {
+			user = knollUser
+		}
+		if workdir == "" && (user == knollUser || user == "1000") {
+			workdir = knollHome
+		}
+	}
+	return user, workdir
+}
+
+// Exec runs a command in a running den and collects its output.
+func (r *Runner) Exec(ctx context.Context, id string, req model.ExecRequest) (model.ExecResult, error) {
+	var res model.ExecResult
+	if (len(req.Cmd) == 0) == (req.Shell == "") {
+		return res, badRequest("set exactly one of cmd or shell")
+	}
+	if req.TimeoutSec < 0 || time.Duration(req.TimeoutSec)*time.Second > maxExecTimeout {
+		return res, badRequest("timeout_sec must be between 0 and %d", int(maxExecTimeout/time.Second))
+	}
+	if err := validateEnv(req.Env); err != nil {
+		return res, err
+	}
+	if req.Workdir != "" && !path.IsAbs(req.Workdir) {
+		return res, badRequest("workdir must be an absolute path")
+	}
+	rec, be, err := r.running(ctx, id)
+	if err != nil {
+		return res, err
+	}
+	cmd := req.Cmd
+	if req.Shell != "" {
+		cmd = []string{"/bin/bash", "-lc", req.Shell}
+	}
+	timeout := defaultExecTimeout
+	if req.TimeoutSec > 0 {
+		timeout = time.Duration(req.TimeoutSec) * time.Second
+	}
+	user, workdir := execDefaults(rec, req.User, req.Workdir)
+	stdout, stderr := &capped{max: maxExecOutput}, &capped{max: maxExecOutput}
+	opts := backend.ExecOptions{
+		Cmd: cmd, User: user, Workdir: workdir, Env: req.Env, Stdout: stdout, Stderr: stderr, Timeout: timeout,
+	}
+	if req.Stdin != "" {
+		opts.Stdin = strings.NewReader(req.Stdin)
+	}
+	r.touch(rec.ID)
+	start := time.Now()
+	br, err := be.Exec(ctx, rec.ContainerID, opts)
+	if err != nil {
+		return res, err
+	}
+	res.ExitCode, res.TimedOut = br.ExitCode, br.TimedOut
+	res.Stdout, res.Stderr = stdout.String(), stderr.String()
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res, nil
+}
+
+// capped keeps the first max bytes written to it.
+type capped struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.max - c.buf.Len(); room < len(p) {
+		c.truncated = true
+		c.buf.Write(p[:max(room, 0)])
+		return len(p), nil
+	}
+	return c.buf.Write(p)
+}
+
+func (c *capped) String() string {
+	s := strings.ToValidUTF8(c.buf.String(), "\uFFFD")
+	if c.truncated {
+		s += fmt.Sprintf("\n[knoll: output truncated at %d MiB]", c.max>>20)
+	}
+	return s
+}
+
+const screenshotScript = `f=$(mktemp --suffix=.png) || exit 1
+scrot -o -z "$f" >/dev/null 2>&1 || scrot -o "$f" || { rm -f "$f"; exit 1; }
+cat "$f"; rc=$?; rm -f "$f"; exit $rc`
+
+var pngMagic = []byte("\x89PNG\r\n\x1a\n")
+
+// Screenshot returns a PNG of the den display.
+func (r *Runner) Screenshot(ctx context.Context, id string) ([]byte, error) {
+	rec, be, err := r.desktop(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var out, errb bytes.Buffer
+	res, err := be.Exec(ctx, rec.ContainerID, backend.ExecOptions{
+		Cmd: []string{"/bin/sh", "-c", screenshotScript}, User: r.displayUser(rec),
+		Env: map[string]string{"DISPLAY": ":1"}, Stdout: &out, Stderr: &errb, Timeout: 30 * time.Second,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 || !bytes.HasPrefix(out.Bytes(), pngMagic) {
+		return nil, errorf(model.ErrInternal, "screenshot failed (exit %d): %s", res.ExitCode, strings.TrimSpace(errb.String()))
+	}
+	return out.Bytes(), nil
+}
+
+func (r *Runner) displayUser(rec store.Record) string {
+	if rec.Managed {
+		return knollUser
+	}
+	return ""
+}
+
+// Input drives the den display with xdotool. Cancel ctx to stop typing at once.
+func (r *Runner) Input(ctx context.Context, id string, req model.InputRequest) (model.InputResult, error) {
+	var out model.InputResult
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	if rec.Kind != model.KindDesktop {
+		return out, conflict("den %s is a %s den without a display", rec.Name, rec.Kind)
+	}
+	typing, err := req.ResolveTyping()
+	if err != nil {
+		return out, badRequest("%s", err)
+	}
+	cmd, err := inputCmd(req, rec.Display)
+	if err != nil {
+		return out, err
+	}
+	motion, err := req.ResolveMotion()
+	if err != nil {
+		return out, badRequest("%s", err)
+	}
+	if motion.Mode != model.MotionInstant {
+		return r.motionInput(ctx, id, req, motion)
+	}
+	waits := time.Duration(0)
+	var script string
+	switch req.Action {
+	case model.InputType:
+		out.Keys, out.Mode = utf8.RuneCountInString(req.Text), typing.Mode
+	case model.InputKey:
+		out.Keys, out.Mode = len(strings.Fields(req.Keys)), typing.Mode
+	}
+	if typing.Mode != model.TypingImmediate {
+		keyCost := keyCostRunc
+		if rec.Isolation == model.RuntimeRunsc {
+			keyCost = keyCostRunsc
+		}
+		if script, out.Keys, waits, err = typingScript(req, typing, keyCost, typingRand()); err != nil {
+			return out, err
+		}
+		cmd = []string{"xdotool", "-"}
+	} else {
+		waits = typing.TypingEstimate(out.Keys, 0)
+	}
+	rec, be, err := r.running(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	r.touch(rec.ID)
+	timeout := 30*time.Second + waits*3/2
+	marker := randomHex(8)
+	opts := backend.ExecOptions{
+		Cmd: cmd, User: r.displayUser(rec), Timeout: timeout,
+		Env: map[string]string{"DISPLAY": ":1", "KNOLL_INPUT": marker},
+	}
+	var errb bytes.Buffer
+	var sent lineCounter
+	opts.Stderr = &errb
+	if script != "" {
+		opts.Stdin, opts.Stdout = strings.NewReader(script), &sent
+	}
+	start := time.Now()
+	// The exec outlives a cancel until the stop exec kills it, so sent counts every key.
+	execCtx, cancelExec := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelExec()
+	type execEnd struct {
+		res backend.ExecResult
+		err error
+	}
+	done := make(chan execEnd, 1)
+	go func() {
+		res, err := be.Exec(execCtx, rec.ContainerID, opts)
+		done <- execEnd{res, err}
+	}()
+	var end execEnd
+	finished := false
+	select {
+	case end = <-done:
+		finished = true
+	case <-ctx.Done():
+	}
+	out.DurationMS = time.Since(start).Milliseconds()
+	if !finished || end.res.TimedOut {
+		stopCtx, cancel := context.WithTimeout(execCtx, 10*time.Second)
+		_, kerr := be.Exec(stopCtx, rec.ContainerID, backend.ExecOptions{Cmd: []string{"/bin/sh", "-c", stopInputScript, marker}, User: opts.User})
+		cancel()
+		if !finished {
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				cancelExec()
+				<-done
+			}
+		}
+		typed := "unknown"
+		if script != "" {
+			typed = strconv.FormatInt(sent.n.Load(), 10)
+		}
+		r.log.Info("input stopped", "den", rec.Name, "action", req.Action, "mode", out.Mode, "keys", out.Keys,
+			"keys_sent", typed, "after", time.Since(start).Round(time.Millisecond), "stop_err", kerr)
+		if !finished {
+			return out, fmt.Errorf("input stopped after %s of %d keys: %w", typed, out.Keys, ctx.Err())
+		}
+		return out, errorf(model.ErrUnavailable, "xdotool timed out after %s; keys sent: %s of %d", timeout, typed, out.Keys)
+	}
+	res, err := end.res, end.err
+	if err != nil {
+		return out, err
+	}
+	if res.ExitCode != 0 {
+		msg := strings.TrimSpace(errb.String())
+		if strings.Contains(msg, "Invalid") || strings.Contains(msg, "(symbol) No such key") {
+			return out, badRequest("xdotool: %s", msg)
+		}
+		return out, errorf(model.ErrInternal, "xdotool exit %d: %s", res.ExitCode, msg)
+	}
+	return out, nil
+}
+
+// Terminal opens a login shell on a pseudo terminal in a running den.
+func (r *Runner) Terminal(ctx context.Context, id string, cols, rows int) (backend.PTY, error) {
+	rec, be, err := r.running(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	opts := backend.PTYOptions{Cols: cols, Rows: rows, Env: map[string]string{"TERM": "xterm-256color"}}
+	opts.Cmd = terminalCmd(rec.Managed, rec.Isolation == model.RuntimeRunsc)
+	if rec.Managed {
+		opts.User, opts.Workdir = knollUser, knollHome
+		opts.Env["USER"], opts.Env["LOGNAME"] = knollUser, knollUser
+	}
+	pty, err := be.PTY(ctx, rec.ContainerID, opts)
+	if err != nil {
+		return nil, err
+	}
+	r.touch(rec.ID)
+	return activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }}, nil
+}
+
+// terminalCmd is the login shell of a terminal. Under gVisor the engine's
+// terminal is a host tty without a /dev/pts name (tty, sudo and ssh need one),
+// so util-linux script opens a pty inside the sandbox and forwards resizes.
+func terminalCmd(managed, gvisor bool) []string {
+	shell := "if [ -x /bin/bash ]; then exec /bin/bash -l; fi; exec /bin/sh -l"
+	if managed {
+		shell = "exec /bin/bash -l"
+	}
+	if gvisor {
+		shell = "if command -v script >/dev/null 2>&1; then exec script -qfc '" + shell + "' /dev/null; fi; " + shell
+	}
+	return []string{"/bin/sh", "-c", shell}
+}
+
+// DialVNC connects to the VNC server of a running desktop den. The
+// connection counts in the VNC clients of the den until it closes.
+func (r *Runner) DialVNC(ctx context.Context, id string) (net.Conn, error) {
+	rec, be, err := r.desktop(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := be.Dial(ctx, rec.ContainerID, vncPort)
+	if err != nil {
+		return nil, errorf(model.ErrUnavailable, "VNC of den %s is not reachable: %v", rec.Name, err)
+	}
+	r.touch(rec.ID)
+	return r.openVNC(rec.ID, conn), nil
+}
+
+// Logs returns the last tail lines of the den container output.
+func (r *Runner) Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error) {
+	if tail < 0 || tail > maxLogTail {
+		return nil, badRequest("tail must be between 0 and %d", maxLogTail)
+	}
+	if tail == 0 {
+		tail = defaultLogTail
+	}
+	rec, err := r.get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if rec.ContainerID == "" {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	be, err := r.denBackend(ctx, rec.Den)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := be.Logs(ctx, rec.ContainerID, tail)
+	if errors.Is(err, backend.ErrNotFound) {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	return rc, err
+}

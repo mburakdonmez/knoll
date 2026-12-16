@@ -1,0 +1,487 @@
+// Package runner manages the dens of this node through a backend per engine.
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mburakdonmez/knoll/images"
+	"github.com/mburakdonmez/knoll/internal/activity"
+	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/buildinfo"
+	"github.com/mburakdonmez/knoll/internal/engine"
+	"github.com/mburakdonmez/knoll/internal/jobs"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
+)
+
+// Config of a runner. See docs/ARCHITECTURE.md.
+type Config struct {
+	Home           string // $KNOLL_HOME
+	NodeID         string // stable; empty reads or creates $KNOLL_HOME/node-id
+	NodeName       string // empty uses the host name
+	DefaultRuntime string // default isolation: auto, runc, runsc
+	// BuiltinOff turns the built-in engine off (--builtin-engine=off): the runner uses only the Docker
+	// engines it is given and never probes, installs, starts, upgrades or reloads the built-in one.
+	BuiltinOff bool
+	Version    string // empty uses buildinfo.Version
+	// Jobs is the node job queue. Nil: the runner makes one and closes it on Close.
+	Jobs *jobs.Queue
+	// PortIdleTimeout closes port connections without traffic (0: the default, negative: never).
+	PortIdleTimeout time.Duration
+	// Updater updates this node's Knoll. Nil: the node does not update itself.
+	Updater Updater
+	// Secrets resolves the team secrets of a den start. Nil: dens
+	// with secrets do not start.
+	Secrets SecretResolver
+	// MetricsOff turns the metrics collector off (config metrics: off). The
+	// metrics endpoints then answer with empty data.
+	MetricsOff bool
+	// MetricsHistoryDays keeps the hourly history this long (0: 365 days).
+	MetricsHistoryDays int
+	// Entrances reaches the relays of the links for den entrances. Nil:
+	// entrances to dens of other nodes do not work.
+	Entrances EntranceRelay
+	// Clones carries clones to other nodes through the relay of a link. Nil:
+	// a clone to another node answers 503 "this node has no relay link".
+	Clones CloneRelay
+}
+
+// Updater is the Knoll updater of the process that runs the runner.
+type Updater interface {
+	// NodeUpdate is the update state for NodeInfo, or nil without an updater.
+	NodeUpdate() *model.UpdateStatus
+	// Upgrade starts an update that a remote user asked for (POST /api/v1/upgrade).
+	Upgrade(ctx context.Context, req model.UpgradeRequest) (model.UpgradeResponse, error)
+}
+
+// Upgrade is POST /api/v1/upgrade: it updates this node's Knoll.
+func (r *Runner) Upgrade(ctx context.Context, req model.UpgradeRequest) (model.UpgradeResponse, error) {
+	if r.cfg.Updater == nil || r.cfg.Updater.NodeUpdate() == nil {
+		return model.UpgradeResponse{}, conflict("This node does not update itself")
+	}
+	res, err := r.cfg.Updater.Upgrade(ctx, req)
+	r.logUpgrade(ctx, req, err)
+	return res, err
+}
+
+// Runner owns the dens of one node. Every engine that answers is usable
+// at the same time; each den stays on the engine it was created on.
+type Runner struct {
+	cfg     Config
+	nodeID  string
+	store   *store.Store
+	deps    deps
+	log     *slog.Logger
+	img     *imageManager
+	jobs    *jobs.Queue
+	ownJobs bool
+
+	ctx    context.Context // cancelled by Close; parent of background work
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu        sync.Mutex
+	closed    bool                   // after Close: no new background work
+	locks     map[string]*sync.Mutex // per den, serializes lifecycle changes
+	creating  map[string]*createOp
+	jobIDs    map[string]string    // jobs this runner queued -> engine of an auto image update ("" otherwise)
+	portConns portConns            // open connections of forwarded ports
+	ents      entrances            // den entrances
+	touched   map[string]time.Time // den -> last LastActiveAt write (see touch)
+	started   map[string]time.Time // container -> last start (see startedBefore)
+	gone      map[string]goneDen   // dens deleted when they stopped, for goneKeep (see deleteStopped)
+	now       func() time.Time
+	vnc       map[string]int // den -> open VNC connections (see openVNC)
+	metrics   *metrics
+	act       *activity.Log
+
+	// Clones (under mu): sources being copied, clone jobs of this process, incoming clones.
+	snapshotting      map[string]cloneSnap
+	cloneRuns         map[string]*cloneRun
+	clonesIn          map[string]*cloneIn
+	cloneRecovering   bool
+	cloneRecoverAgain bool
+	cloneMu           sync.Mutex // one journal recovery at a time; also the phase writes of incoming clones
+
+	engineMu       sync.Mutex
+	conns          map[string]*engineConn // one per engine id
+	def            string                 // persisted default engine; "" picks the first that answers
+	dockerEndpoint string                 // persisted custom Docker endpoint
+	docker         dockerProbe
+	dockerPin      string            // while a gVisor job restarts Docker: the only endpoint that the Docker probe tries
+	isolation      map[string]string // persisted default isolation per engine (runc, runsc)
+	gv             gvisorCache       // gVisor driver of the Docker engine
+
+	recMu   sync.Mutex
+	recs    map[string]*liveRec      // node recordings that run, by id
+	streams map[string]chan struct{} // record/stream calls with a stream id: "<den>/<sid>" -> stop
+	// encoderStart overrides the encoder start timeout in tests.
+	encoderStart time.Duration
+}
+
+type createOp struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+const engineInfoTTL = 10 * time.Second
+
+// New opens the store and connects to every engine that answers. Without an
+// engine New still succeeds: creates then fail until one is set up.
+func New(ctx context.Context, cfg Config) (*Runner, error) {
+	return newRunner(ctx, cfg, dockerDeps(builtinManager(cfg.Home, cfg.BuiltinOff), engine.NewGVisorEnv(cfg.Home)))
+}
+
+func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
+	if cfg.Home == "" {
+		return nil, errors.New("runner: Config.Home is empty")
+	}
+	switch cfg.DefaultRuntime {
+	case "", model.RuntimeAuto, model.RuntimeRunc, model.RuntimeRunsc:
+	default:
+		return nil, fmt.Errorf("runner: unknown default isolation %q (use auto, runc or runsc)", cfg.DefaultRuntime)
+	}
+	if cfg.Version == "" {
+		cfg.Version = buildinfo.Version
+	}
+	if cfg.NodeName == "" {
+		cfg.NodeName, _ = os.Hostname()
+	}
+	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
+		return nil, fmt.Errorf("runner: create home: %w", err)
+	}
+	nodeID := cfg.NodeID
+	if nodeID == "" {
+		id, err := loadNodeID(cfg.Home)
+		if err != nil {
+			return nil, err
+		}
+		nodeID = id
+	}
+	st, err := store.Open(filepath.Join(cfg.Home, "knoll.db"))
+	if err != nil {
+		return nil, fmt.Errorf("runner: %w", err)
+	}
+	act, err := openActivity(cfg.Home, true)
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("runner: %w", err)
+	}
+	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	r := &Runner{
+		cfg: cfg, nodeID: nodeID, store: st, deps: d, act: act,
+		log:    slog.Default().With("component", "runner"),
+		ctx:    rctx,
+		cancel: cancel,
+		locks:  map[string]*sync.Mutex{}, creating: map[string]*createOp{}, jobIDs: map[string]string{},
+		snapshotting: map[string]cloneSnap{}, cloneRuns: map[string]*cloneRun{}, clonesIn: map[string]*cloneIn{},
+		conns:   map[string]*engineConn{},
+		jobs:    cfg.Jobs,
+		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, now: time.Now,
+		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{},
+		vnc: map[string]int{}, metrics: newMetrics(),
+	}
+	r.initEntrances()
+	if r.jobs == nil {
+		r.jobs, r.ownJobs = jobs.New(nodeID), true
+	}
+	for _, id := range engineIDs {
+		r.conns[id] = &engineConn{id: id, live: &liveBackend{}, reconciled: map[string]bool{}}
+	}
+	r.img = newImageManager(r)
+	if err := r.loadEngineChoice(); err != nil {
+		st.Close()
+		act.Close()
+		cancel()
+		if r.ownJobs {
+			r.jobs.Close()
+		}
+		return nil, err
+	}
+	r.startBuiltinAtBoot(ctx)
+	r.watchIdlePorts()
+	r.resumeRecordings()
+	r.recoverClonesSoon()
+	r.removeStaleExports()
+	r.watchClonesIn()
+	r.registerLogs(ctx)
+	r.loadEntrances(ctx)
+	r.watchEntrances()
+	r.watchDeleteOnStop()
+	if !cfg.MetricsOff {
+		r.startMetrics()
+	}
+	if ready := r.readyEngines(ctx); len(ready) == 0 {
+		r.log.Warn("no runtime answers yet; creates fail until one is set up", "default", r.def)
+	}
+	return r, nil
+}
+
+// loadNodeID reads $home/node-id, creating it with a random id when missing.
+func loadNodeID(home string) (string, error) {
+	path := filepath.Join(home, "node-id")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if id := strings.TrimSpace(string(data)); id != "" {
+			return id, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("runner: read node id: %w", err)
+	}
+	id := randomHex(8)
+	if err := os.WriteFile(path, []byte(id+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("runner: write node id: %w", err)
+	}
+	return id, nil
+}
+
+// NodeID is the stable id of this node.
+func (r *Runner) NodeID() string { return r.nodeID }
+
+// Jobs is the job queue of this node.
+func (r *Runner) Jobs() *jobs.Queue { return r.jobs }
+
+// track registers background work that Close waits for. It fails after Close.
+func (r *Runner) track() (done func(), ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, false
+	}
+	r.wg.Add(1)
+	return r.wg.Done, true
+}
+
+// enqueue queues a job of this runner; Close cancels it.
+func (r *Runner) enqueue(s jobs.Spec) model.Job {
+	j := r.jobs.Enqueue(s)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id := range r.jobIDs {
+		if old, ok := r.jobs.Get(id); !ok || (old.State != model.JobQueued && old.State != model.JobRunning) {
+			delete(r.jobIDs, id)
+		}
+	}
+	if _, ok := r.jobIDs[j.ID]; !ok {
+		r.jobIDs[j.ID] = ""
+	}
+	return j
+}
+
+// markAuto notes that js are an auto image update of engine.
+func (r *Runner) markAuto(js []model.Job, engine string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, j := range js {
+		r.jobIDs[j.ID] = engine
+	}
+}
+
+// Close stops background work and closes the store and the engine clients.
+// Dens keep running. Jobs of the runner are canceled: the queue may
+// outlive it.
+func (r *Runner) Close() error {
+	r.img.autoMu.Lock() // no auto image update queues jobs after the snapshot
+	r.mu.Lock()
+	r.closed = true
+	ids := maps.Clone(r.jobIDs)
+	r.mu.Unlock()
+	r.img.autoMu.Unlock()
+	r.cancelJobs(ids)
+	r.cancel()
+	r.closeEntrances()
+	if r.ownJobs {
+		r.jobs.Close()
+	}
+	r.wg.Wait()
+	r.closePortConns("", 0, "", "", ReasonStopped)
+	errs := []error{r.store.Close(), r.act.Close()}
+	for _, c := range r.conns {
+		errs = append(errs, c.live.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// cancelJobs cancels the active jobs in ids. An auto image update that did
+// not finish is forgotten, so the next runner queues it again.
+func (r *Runner) cancelJobs(ids map[string]string) {
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+	for id, auto := range ids {
+		j, ok := r.jobs.Get(id)
+		if !ok || (j.State != model.JobQueued && j.State != model.JobRunning) {
+			continue
+		}
+		if _, err := r.jobs.Cancel(ctx, id); err != nil {
+			r.log.Warn("cancel job at close", "job", id, "err", err)
+		}
+		if auto != "" {
+			if err := r.img.forgetImageUpdate(auto); err != nil {
+				r.log.Warn("forget image update", "engine", auto, "err", err)
+			}
+		}
+	}
+}
+
+// lock serializes lifecycle changes of one den.
+func (r *Runner) lock(id string) func() {
+	r.mu.Lock()
+	l, ok := r.locks[id]
+	if !ok {
+		l = &sync.Mutex{}
+		r.locks[id] = l
+	}
+	r.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+// busy reports dens with a lifecycle change in progress.
+func (r *Runner) busy() map[string]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string]bool{}
+	for id := range r.creating {
+		out[id] = true
+	}
+	for id := range r.snapshotting {
+		out[id] = true
+	}
+	for id, l := range r.locks {
+		if !l.TryLock() {
+			out[id] = true
+			continue
+		}
+		l.Unlock()
+	}
+	return out
+}
+
+// Info describes this node: its engines, the default one, and whether the
+// default engine and its knoll images are ready. OS and Arch are those of the
+// host; each ready engine has its own (Docker Desktop and the built-in VM run Linux).
+func (r *Runner) Info(ctx context.Context) (model.NodeInfo, error) {
+	ni := model.NodeInfo{
+		ID: r.nodeID, Name: r.cfg.NodeName, Version: r.cfg.Version, Backend: "docker",
+		OS: runtime.GOOS, Arch: runtime.GOARCH, Engines: []model.NodeEngine{}, Images: []model.NodeImage{},
+		APIFeatures: model.NodeFeatures(),
+	}
+	if r.cfg.Updater != nil {
+		ni.Update = r.cfg.Updater.NodeUpdate()
+	}
+	counts, err := r.engineCounts(ctx)
+	if err != nil {
+		return ni, err
+	}
+	ready := r.readyEngines(ctx)
+	r.engineMu.Lock()
+	ni.DefaultEngine = r.defaultEngineLocked(ctx)
+	endpoints, isoDefs := map[string]string{}, map[string]string{}
+	for id, c := range r.conns {
+		endpoints[id] = c.host
+		isoDefs[id] = r.isolationDefaultLocked(id)
+	}
+	r.engineMu.Unlock()
+	for _, id := range engineIDs {
+		ne := model.NodeEngine{ID: id, Name: engineName(id), Default: id == ni.DefaultEngine,
+			Isolations: []string{}, Kinds: []model.DenKind{}, Dens: counts[id]}
+		if info, ok := ready[id]; ok {
+			ne.Ready = true
+			ne.Engine, ne.OS, ne.Arch = info.Engine, info.OS, info.Arch
+			ne.Isolations = usableIsolations(info)
+			ne.DefaultIsolation = effectiveIsolation(isoDefs[id], info)
+			ne.Hints = hints(info)
+			if info.OS == "linux" {
+				ne.Kinds = []model.DenKind{model.KindDesktop, model.KindShell}
+			}
+			c := r.nodeCapacity(info, endpoints[id])
+			ne.Capacity = &c
+			ne.DefaultResources = &model.DefaultResources{
+				Desktop: defaultResources(model.KindDesktop, c),
+				Shell:   defaultResources(model.KindShell, c),
+			}
+		}
+		ni.Dens.Total += ne.Dens.Total
+		ni.Dens.Running += ne.Dens.Running
+		if ne.Default {
+			ni.Engines = append([]model.NodeEngine{ne}, ni.Engines...)
+		} else {
+			ni.Engines = append(ni.Engines, ne)
+		}
+	}
+	if def := ni.Engine(ni.DefaultEngine); def != nil && def.Ready {
+		if _, be, _, err := r.engineBackend(ctx, def.ID); err == nil {
+			ni.Ready = len(def.Kinds) > 0
+			for _, k := range def.Kinds {
+				st, usable := r.imageStatus(ctx, def.ID, be, k)
+				ni.Images = append(ni.Images, model.NodeImage{Kind: k, Status: st})
+				ni.Ready = ni.Ready && usable
+			}
+		}
+	}
+	ni.ImageUpdateMode, ni.ImageSource = r.imageUpdateMode(), r.imageSource()
+	return ni, nil
+}
+
+// usableIsolations lists the isolations dens can ask for on this engine.
+func usableIsolations(info backend.EngineInfo) []string {
+	out := []string{}
+	for _, rt := range []string{model.RuntimeRunc, model.RuntimeRunsc} {
+		if info.HasRuntime(rt) {
+			out = append(out, rt)
+		}
+	}
+	return out
+}
+
+// hints are short notes about an engine. They never ask the user to edit
+// engine configuration files.
+func hints(info backend.EngineInfo) []string {
+	var out []string
+	if info.OS != "" && info.OS != "linux" {
+		out = append(out, "The engine runs "+info.OS+" containers. Dens need Linux containers: switch the engine to Linux containers.")
+	}
+	if !info.HasRuntime(model.RuntimeRunsc) {
+		out = append(out, "Dens use runc on this runtime. For gVisor isolation, use the Built-in runtime.")
+	}
+	return out
+}
+
+// selectIsolation resolves the isolation (OCI runtime) of a new den.
+func selectIsolation(requested, defaultRuntime string, info backend.EngineInfo) (string, error) {
+	rt := requested
+	if rt == "" {
+		rt = defaultRuntime
+	}
+	switch rt {
+	case "", model.RuntimeAuto:
+		if info.HasRuntime(model.RuntimeRunsc) {
+			return model.RuntimeRunsc, nil
+		}
+		if info.HasRuntime(model.RuntimeRunc) {
+			return model.RuntimeRunc, nil
+		}
+		return "", badRequest("the runtime offers neither runsc nor runc (it has: %s)", strings.Join(info.Runtimes, ", "))
+	case model.RuntimeRunc, model.RuntimeRunsc:
+		if !info.HasRuntime(rt) {
+			return "", badRequest("isolation %s is not available on this runtime (available: %s)", rt, strings.Join(usableIsolations(info), ", "))
+		}
+		return rt, nil
+	}
+	return "", badRequest("unknown isolation %q (use auto, runc or runsc)", rt)
+}
+
+// knollKind reports whether image is the knoll image of kind (any version).
+func knollKind(image string, kind model.DenKind) bool {
+	return strings.HasPrefix(image, images.Repository+string(kind)+":")
+}

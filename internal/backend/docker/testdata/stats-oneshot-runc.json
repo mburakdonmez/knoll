@@ -1,0 +1,123 @@
+{
+ "id": "a00464733617b6afd3e225cb8f0c6185edda49b18b5dd521430ce9880522998a",
+ "name": "/wm-runc",
+ "os_type": "linux",
+ "read": "2026-11-02T14:29:05.078913329Z",
+ "cpu_stats": {
+  "cpu_usage": {
+   "total_usage": 21801685000,
+   "usage_in_kernelmode": 2465350000,
+   "usage_in_usermode": 19336334000
+  },
+  "system_cpu_usage": 7922865940000000,
+  "online_cpus": 12,
+  "throttling_data": {
+   "periods": 221,
+   "throttled_periods": 127,
+   "throttled_time": 6655956000
+  }
+ },
+ "memory_stats": {
+  "usage": 100130816,
+  "stats": {
+   "active_anon": 12288,
+   "active_file": 1191936,
+   "anon": 229376,
+   "anon_thp": 0,
+   "file": 97964032,
+   "file_dirty": 1048576,
+   "file_mapped": 999424,
+   "file_writeback": 0,
+   "inactive_anon": 217088,
+   "inactive_file": 96772096,
+   "kernel_stack": 49152,
+   "pgactivate": 346,
+   "pgdeactivate": 1,
+   "pgfault": 2017,
+   "pglazyfree": 0,
+   "pglazyfreed": 0,
+   "pgmajfault": 3,
+   "pgrefill": 2,
+   "pgscan": 40865,
+   "pgsteal": 40487,
+   "shmem": 0,
+   "slab": 1688248,
+   "slab_reclaimable": 1510128,
+   "slab_unreclaimable": 178120,
+   "sock": 4096,
+   "thp_collapse_alloc": 0,
+   "thp_fault_alloc": 0,
+   "unevictable": 0,
+   "workingset_activate": 0,
+   "workingset_nodereclaim": 0,
+   "workingset_refault": 0
+  },
+  "limit": 536870912
+ },
+ "networks": {
+  "eth0": {
+   "rx_bytes": 1288,
+   "rx_packets": 17,
+   "rx_errors": 0,
+   "rx_dropped": 0,
+   "tx_bytes": 960,
+   "tx_packets": 15,
+   "tx_errors": 0,
+   "tx_dropped": 0
+  }
+ },
+ "pids_stats": {
+  "current": 3,
+  "limit": 7100
+ },
+ "blkio_stats": {
+  "io_service_bytes_recursive": [
+   {
+    "major": 8,
+    "minor": 32,
+    "op": "read",
+    "value": 0
+   },
+   {
+    "major": 8,
+    "minor": 32,
+    "op": "write",
+    "value": 0
+   },
+   {
+    "major": 8,
+    "minor": 48,
+    "op": "read",
+    "value": 1654784
+   },
+   {
+    "major": 8,
+    "minor": 48,
+    "op": "write",
+    "value": 261095424
+   }
+  ],
+  "io_serviced_recursive": null,
+  "io_queue_recursive": null,
+  "io_service_time_recursive": null,
+  "io_wait_time_recursive": null,
+  "io_merged_recursive": null,
+  "io_time_recursive": null,
+  "sectors_recursive": null
+ },
+ "num_procs": 0,
+ "storage_stats": {},
+ "preread": "0001-01-01T00:00:00Z",
+ "precpu_stats": {
+  "cpu_usage": {
+   "total_usage": 0,
+   "usage_in_kernelmode": 0,
+   "usage_in_usermode": 0
+  },
+  "throttling_data": {
+   "periods": 0,
+   "throttled_periods": 0,
+   "throttled_time": 0
+  }
+ }
+}

@@ -1,0 +1,518 @@
+package update
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/mburakdonmez/knoll/internal/jobs"
+	"github.com/mburakdonmez/knoll/internal/model"
+)
+
+// HealthTimeoutEnv overrides how long a new version has to answer (a Go duration; tests).
+const HealthTimeoutEnv = "KNOLL_UPDATE_HEALTH_TIMEOUT"
+
+// updaterStartWait is how long the updater has to write its pid into the run file.
+const updaterStartWait = 20 * time.Second
+
+func (m *Manager) runner() Runner {
+	if m.cfg.Run != nil {
+		return m.cfg.Run
+	}
+	return ExecRunner
+}
+
+func (m *Manager) debSystem() DebSystem {
+	if m.cfg.DebSystem != nil {
+		return m.cfg.DebSystem()
+	}
+	return HostDebSystem(m.rootHelper(), false)
+}
+
+func (m *Manager) environ() []string {
+	if m.cfg.Environ != nil {
+		return m.cfg.Environ
+	}
+	return os.Environ()
+}
+
+func getenv(environ []string, key string) string {
+	v := ""
+	for _, kv := range environ {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == key {
+			v = val
+		}
+	}
+	return v
+}
+
+// NewRunID is a new id of an update run, in the form of a job id.
+func NewRunID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return "job_" + hex.EncodeToString(b[:])
+}
+
+// runMode is how a run starts the new version.
+type runMode struct {
+	start    string // StartApp, StartServer or StartNone
+	relaunch bool   // StartApp: start the app again
+	quit     bool   // StartApp: quit this app once the updater runs
+	ask      bool   // the .deb install may open a password dialog
+}
+
+// mode is the runMode of this process; relaunch: start the new version at once.
+func (m *Manager) mode(relaunch, ask bool) runMode {
+	switch {
+	case m.cfg.Desktop:
+		return runMode{start: StartApp, relaunch: relaunch, quit: relaunch && m.cfg.Quit != nil, ask: ask}
+	case relaunch && m.cfg.Restart != nil:
+		return runMode{start: StartServer, ask: ask}
+	}
+	return runMode{start: StartNone, ask: ask}
+}
+
+// installWith starts the updater for the prepared update and follows it until it ends
+// (or this process ends: the new process shows the result then).
+func (m *Manager) installWith(mode runMode) installFunc {
+	return func(ctx context.Context, id string, report func(*model.Progress)) error {
+		waitRoot := func(err error) error {
+			m.mu.Lock()
+			m.state, m.progress, m.planned = model.UpdateReady, nil, nil // Status shows Set up root access
+			m.mu.Unlock()
+			return err
+		}
+		if m.cfg.Plan.Method == model.UpdateMethodDeb {
+			a := ChooseDebAccess(ctx, m.runner(), m.debSystem(), mode.ask)
+			if a.Way == DebSetup {
+				if err := m.rootHelper().Run(ctx, nil, a.Prompt, false); err != nil {
+					return waitRoot(m.fail(err))
+				}
+				a = DebAccess{Way: DebRootHelper}
+			}
+			m.mu.Lock()
+			m.debAccess = &a
+			m.mu.Unlock()
+			if a.Way == DebManual {
+				return waitRoot(&ManualError{Msg: ErrManual.Error(), Command: ManualCommand, RootSetup: true})
+			}
+		}
+		var root *RootStep
+		if m.cfg.Plan.Method == model.UpdateMethodSystem {
+			root = m.systemRoot(ctx, mode.ask)
+			if root.Way == RootSetup {
+				if err := m.rootHelper().Run(ctx, m.setupBinaries(), root.Prompt, false); err != nil {
+					return waitRoot(m.fail(err))
+				}
+				root.Way, root.Prompt = RootHelper, false
+			}
+			if root.Way == RootManual {
+				return waitRoot(&ManualError{Msg: systemDetail(root, RootManual), Command: ManualCommand, RootSetup: true})
+			}
+		}
+		if err := m.startRun(id, mode, root); err != nil {
+			return err
+		}
+		return m.follow(ctx, id, mode, report)
+	}
+}
+
+// startRun writes the run file of the prepared update and starts the updater. root is the root step of a system install.
+func (m *Manager) startRun(id string, mode runMode, root *RootStep) error {
+	if UpdaterRunning(m.cfg.Home) {
+		return m.fail(ErrUpdaterRuns)
+	}
+	p := m.cfg.Plan
+	environ := m.environ()
+	hidden := getenv(environ, "KNOLL_DESKTOP_TEST_HIDDEN") == "1"
+	m.mu.Lock()
+	rel, st, file, sums, upd, prepared := m.rel, m.staged, m.file, m.sums, m.updater, len(m.planned) > 0
+	m.planned = nil
+	if rel == nil {
+		m.mu.Unlock()
+		return m.fail(errors.New("no update to install"))
+	}
+	m.state, m.err, m.progress = model.UpdateInstalling, "", &model.Progress{Step: "Starting the updater"}
+	m.mu.Unlock()
+	req := NewRequest(p, m.cfg.Home, id, m.current, rel.Version)
+	req.File, req.PID, req.Start, req.Relaunch, req.Args = file, os.Getpid(), mode.start, mode.relaunch, m.cfg.Args
+	req.Service, req.Hidden, req.DebAsk = m.cfg.Service, hidden, mode.ask
+	req.Window = p.GOOS == "darwin" && m.cfg.Desktop && !hidden
+	if req.GOOS == "" {
+		req.GOOS, req.GOARCH = runtime.GOOS, runtime.GOARCH
+	}
+	if d, err := time.ParseDuration(getenv(environ, HealthTimeoutEnv)); err == nil && d > 0 {
+		req.HealthTimeout = d
+	}
+	if m.cfg.Jobs != nil {
+		if j, ok := m.cfg.Jobs.Get(id); ok && j.StartedAt != nil {
+			req.JobStarted = j.StartedAt.UTC()
+		}
+	}
+	if p.Method == model.UpdateMethodHomebrew {
+		req.BrewSum = sums[p.Asset(rel.Version)]
+	}
+	if p.Kind == KindBrewFormula {
+		req.File = upd.path // the verified formula archive: the download step copies it into the Homebrew cache
+	}
+	if st != nil {
+		req.UseStaged(st)
+	}
+	req.Prepared = prepared
+	if root != nil && st != nil {
+		sum, err := FileSum(st.item)
+		if err != nil {
+			m.mu.Lock()
+			m.staged = nil
+			m.mu.Unlock()
+			st.Discard()
+			return m.fail(fmt.Errorf("read the new knoll: %w", err))
+		}
+		r := *root
+		r.Staged, r.Sum = st.item, sum
+		if r.Way == RootHelper {
+			r.Archive = file
+		}
+		req.Root = &r
+	}
+	if mode.start == StartApp {
+		l := m.appLaunch(environ)
+		req.Launch = &l
+	}
+	req.HelperArchive = upd.path
+	if req.HelperArchive == "" {
+		req.HelperArchive = file
+	}
+	exe, why := m.newUpdater(id, rel.Version, req.GOOS, st, upd)
+	req.Updater = exe
+	f := NewRunFile(req, time.Now())
+	if err := WriteRun(m.cfg.Home, f); err != nil {
+		os.RemoveAll(UpdaterDir(m.cfg.Home, id))
+		return m.fail(fmt.Errorf("write the update request: %w", err))
+	}
+	m.mu.Lock()
+	m.run, m.staged = f, nil // the updater owns the staged files now
+	m.progress = copyProgress(&f.Run.Progress)
+	m.mu.Unlock()
+	m.log.Info("starting the updater", "id", id, "to", req.To, "start", req.Start, "kind", req.Kind, "updater", exe)
+	if err := m.launch(f, exe, why); err != nil {
+		m.endRun(f, model.UpdateRunFailed, "Update failed, still on v"+req.From+": the updater did not start", err.Error())
+		if st != nil {
+			st.Discard()
+		}
+		return m.fail(fmt.Errorf("start the updater: %w", err))
+	}
+	return nil
+}
+
+// newUpdater prepares the updater of version v for run id. It returns "" and why when the updater of
+// this installation must run: the release has no updater for this system, or it does not pass the checks.
+func (m *Manager) newUpdater(id string, v Version, goos string, st *Staged, upd updaterFile) (exe, why string) {
+	src := UpdaterSource{Archive: upd.path}
+	if st != nil && st.Updater() != "" {
+		src = UpdaterSource{Binary: st.Updater()}
+	}
+	if src == (UpdaterSource{}) {
+		if upd.why != "" {
+			return "", upd.why
+		}
+		return "", "no file of v" + v.String() + " has an updater for this system"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	exe, err := PrepareUpdater(ctx, m.cfg.Home, id, src, v, goos)
+	if err != nil {
+		m.log.Warn("the updater of the new version does not pass its checks", "version", v, "err", err)
+		return "", err.Error()
+	}
+	return exe, ""
+}
+
+// launch starts the updater of the new version (exe) and waits until it takes the run. When it does not,
+// the updater of this installation runs the request, and the run file tells why (Request.Fallback).
+func (m *Manager) launch(f *RunFile, exe, why string) error {
+	id := f.Run.ID
+	start := func(exe string, installed bool) error {
+		if m.cfg.StartUpdater != nil {
+			return m.cfg.StartUpdater(exe, id)
+		}
+		return LaunchUpdater(HostUpdaterHost(runtime.GOOS), exe, m.cfg.Home, id, UpdaterUnit(id, installed))
+	}
+	if exe != "" {
+		err := start(exe, false)
+		if err == nil {
+			if m.waitTaken(id, newUpdaterWait) {
+				return nil
+			}
+			err = fmt.Errorf("no pid in the run file after %s", newUpdaterWait)
+		}
+		why = fmt.Sprintf("it did not start: %v", err)
+	}
+	m.log.Warn("the updater of this installation runs", "id", id, "why", why)
+	installed := m.cfg.UpdaterExe
+	if installed == "" {
+		var err error
+		if installed, err = os.Executable(); err != nil {
+			return err
+		}
+		if r, err := filepath.EvalSymlinks(installed); err == nil {
+			installed = r
+		}
+	}
+	cp, err := InstalledUpdater(installed, m.cfg.Home, id, f.Request.GOOS)
+	if err != nil {
+		return err
+	}
+	if exe != "" && m.taken(id) {
+		return nil // the updater of the new version took the run after all
+	}
+	g := *f
+	g.Request.Updater, g.Request.Fallback = cp, why
+	if err := WriteRun(m.cfg.Home, &g); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.run = &g
+	m.mu.Unlock()
+	return start(cp, true)
+}
+
+// taken reports whether an updater took run id: its pid is in the run file, or it holds the updater lock.
+func (m *Manager) taken(id string) bool {
+	if f, err := ReadRun(m.cfg.Home, id); err == nil && (f.UpdaterPID > 0 || f.Run.State != model.UpdateRunRunning) {
+		return true
+	}
+	return UpdaterRunning(m.cfg.Home)
+}
+
+// waitTaken waits until an updater took run id, at most d.
+func (m *Manager) waitTaken(id string, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for !m.taken(id) {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return true
+}
+
+// appLaunch is the command that starts this app again.
+func (m *Manager) appLaunch(environ []string) Launch {
+	p := m.cfg.Plan
+	switch p.Kind {
+	case KindMacApp, KindBrewCask:
+		c := RelaunchApp(p.Target, environ)
+		return Launch{Path: c.Path, Args: c.Args}
+	case KindWindowsPortable, KindWindowsSetup:
+		return Launch{Path: filepath.Join(p.Target, "knoll-desktop.exe"), Args: m.cfg.Args}
+	}
+	return Launch{Path: p.Target, Args: m.cfg.Args} // AppImage, the desktop app of the .deb
+}
+
+// serverLaunch starts the installed version of `knoll serve`.
+func (m *Manager) serverLaunch() Launch {
+	p := m.cfg.Plan
+	if p.Method == model.UpdateMethodHomebrew {
+		return Launch{Path: p.Brew.FormulaBin(), Args: m.cfg.Args}
+	}
+	return Launch{Path: p.Target, Args: m.cfg.Args}
+}
+
+// follow shows the run id in the job until the run ends. It quits the app (StartApp) once the
+// updater runs, and restarts the server (StartServer) when the updater asks for it.
+func (m *Manager) follow(ctx context.Context, id string, mode runMode, report func(*model.Progress)) error {
+	begun := time.Now()
+	quit, restarted := false, false
+	t := time.NewTicker(250 * time.Millisecond)
+	defer t.Stop()
+	for {
+		if f, err := ReadRun(m.cfg.Home, id); err == nil {
+			m.mu.Lock()
+			m.run = f
+			m.progress = copyProgress(&f.Run.Progress)
+			m.mu.Unlock()
+			if report != nil {
+				report(copyProgress(&f.Run.Progress))
+			}
+			switch {
+			case f.Run.State != model.UpdateRunRunning:
+				return m.runEnded(f)
+			case f.UpdaterPID == 0 && time.Since(begun) > updaterStartWait:
+				m.endRun(f, model.UpdateRunFailed, "Update failed, still on v"+f.Run.From+": the updater did not start", "")
+				return m.runEnded(f)
+			case f.UpdaterPID > 0 && !ProcessAlive(f.UpdaterPID):
+				if g, err := ReadRun(m.cfg.Home, id); err == nil && g.Run.State != model.UpdateRunRunning {
+					return m.runEnded(g) // it ended between the two reads
+				}
+				m.finishDead(f)
+				return m.runEnded(f)
+			case mode.quit && f.UpdaterPID > 0 && !quit:
+				quit = true
+				m.log.Info("the updater runs: quitting", "updater_pid", f.UpdaterPID)
+				go m.cfg.Quit()
+			case mode.start == StartServer && f.RestartAt != nil && !restarted && m.cfg.Restart != nil:
+				restarted = true
+				m.log.Info("the updater asks for the restart", "to", f.Run.To)
+				m.cfg.Restart(m.serverLaunch())
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// endRun ends a run that has no updater (it did not start, or it stopped).
+func (m *Manager) endRun(f *RunFile, state, result, errText string) {
+	now := time.Now().UTC()
+	f.Run.State, f.Run.Result, f.Run.Error, f.Run.FinishedAt = state, result, errText, &now
+	f.Run.Progress.Step = result
+	for i, s := range f.Run.Progress.Steps {
+		if s.State == model.StepActive {
+			f.Run.Progress.Steps[i].State = model.StepFailed
+		}
+	}
+	if err := WriteRun(m.cfg.Home, f); err != nil {
+		m.log.Warn("write the run file", "err", err)
+	}
+}
+
+// finishDead ends a run whose updater stopped before it wrote the end: the version
+// that runs now tells whether the update got in place.
+func (m *Manager) finishDead(f *RunFile) {
+	at := f.Run.Progress.Step
+	if v, ok := ParseVersion(f.Run.To); ok && m.release && v == m.current {
+		now := time.Now().UTC()
+		f.Run.State, f.Run.Result, f.Run.FinishedAt = model.UpdateRunSucceeded, "Updated to v"+f.Run.To, &now
+		f.Run.Error = "The updater stopped before its end, at: " + at
+		f.Run.Progress.Step, f.Run.Progress.Percent = f.Run.Result, 100
+		for i := range f.Run.Progress.Steps {
+			f.Run.Progress.Steps[i].State = model.StepDone
+		}
+		if err := WriteRun(m.cfg.Home, f); err != nil {
+			m.log.Warn("write the run file", "err", err)
+		}
+		return
+	}
+	m.endRun(f, model.UpdateRunFailed, fmt.Sprintf("Update failed, still on v%s: the updater stopped at “%s”", m.current, at),
+		"The updater stopped before its end. See "+UpdaterLog(m.cfg.Home))
+}
+
+// runEnded takes the result of a run that ended, and marks it reported.
+func (m *Manager) runEnded(f *RunFile) error {
+	r := f.Run
+	m.mu.Lock()
+	m.run, m.progress = f, nil
+	switch {
+	case r.State == model.UpdateRunSucceeded && f.Request.PID == os.Getpid() && f.Request.Start == StartNone:
+		m.installed, m.state = true, model.UpdateReady // this process still runs the old version
+	case f.Request.PID == os.Getpid() && r.State != model.UpdateRunSucceeded:
+		m.state, m.err = model.UpdateError, r.Result // the old version still runs: Update now tries again
+	case m.state == model.UpdateInstalling:
+		m.state = model.UpdateIdle // a new process: the card shows the run result
+	}
+	m.mu.Unlock()
+	if !f.Reported {
+		f.Reported = true
+		if err := WriteRun(m.cfg.Home, f); err != nil {
+			m.log.Warn("write the run file", "err", err)
+		}
+	}
+	m.removeCopy(f)
+	m.log.Info("update run ended", "id", r.ID, "state", r.State, "result", r.Result)
+	if r.State != model.UpdateRunSucceeded {
+		return errors.New(r.Result)
+	}
+	return nil
+}
+
+// copyWait is how long removeCopy waits for the updater to exit. A copy that stays is removed at the next start.
+const copyWait = time.Minute
+
+// removeCopy removes the updater copy of the ended run f once its updater has exited:
+// the copy is a full knoll binary (or app), and Windows cannot remove a running program.
+func (m *Manager) removeCopy(f *RunFile) {
+	dir := filepath.Join(RunDir(m.cfg.Home), f.Run.ID)
+	if f.UpdaterPID == os.Getpid() {
+		return // an updater in this process (tests and embedders)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	go func() {
+		deadline := time.Now().Add(copyWait)
+		for f.UpdaterPID > 0 && ProcessAlive(f.UpdaterPID) {
+			if time.Now().After(deadline) {
+				return
+			}
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			m.log.Warn("remove the updater copy", "dir", dir, "err", err)
+		}
+	}()
+}
+
+// failedBefore reports whether the last run tried rel and did not succeed: auto mode does not try it again.
+func (m *Manager) failedBefore(rel *Release) bool {
+	return rel != nil && m.run != nil && m.run.Run.To == rel.Version.String() &&
+		m.run.Run.State != model.UpdateRunSucceeded && m.run.Run.State != model.UpdateRunRunning
+}
+
+// adopt takes over the runs of the updater after a restart: a run that still runs is followed
+// in its job, and each new result becomes a finished app_update job with the same id.
+func (m *Manager) adopt() {
+	if m.cfg.Home == "" {
+		return
+	}
+	PruneRuns(m.cfg.Home)
+	runs := ListRuns(m.cfg.Home)
+	if len(runs) == 0 {
+		return
+	}
+	m.run = runs[0]
+	if m.run.Run.State == model.UpdateRunRunning {
+		m.state, m.progress = model.UpdateInstalling, copyProgress(&m.run.Run.Progress)
+	}
+	for _, f := range runs {
+		if f.Run.State != model.UpdateRunRunning && !(f.UpdaterPID > 0 && ProcessAlive(f.UpdaterPID)) {
+			os.RemoveAll(filepath.Join(RunDir(m.cfg.Home), f.Run.ID)) // the updater copy of a run that ended
+		}
+		if f.Reported {
+			continue
+		}
+		if f.Run.State == model.UpdateRunRunning && !(f.UpdaterPID > 0 && ProcessAlive(f.UpdaterPID)) {
+			m.finishDead(f)
+		}
+		id := f.Run.ID
+		follow := func(ctx context.Context, report func(*model.Progress)) error {
+			return m.follow(ctx, id, runMode{}, report) // the updater started this process: no quit or restart
+		}
+		if m.cfg.Jobs == nil {
+			go follow(m.ctx, nil)
+			continue
+		}
+		started := f.Run.StartedAt
+		if !f.Request.JobStarted.IsZero() {
+			started = f.Request.JobStarted
+		}
+		m.cfg.Jobs.Enqueue(jobs.Spec{
+			ID: id, Kind: model.JobAppUpdate, Title: "Update Knoll to " + f.Run.To, Target: f.Run.To, NoRetry: true,
+			Started: started, Run: follow,
+		})
+	}
+}

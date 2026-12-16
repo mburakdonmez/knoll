@@ -1,0 +1,234 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mburakdonmez/knoll/internal/model"
+)
+
+func openTemp(t *testing.T) (*Store, string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "knoll-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "knoll.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, path
+}
+
+func sample(id, name string) Record {
+	return Record{
+		Den: model.Den{
+			ID: id, Name: name, NodeID: "node", Kind: model.KindDesktop, Isolation: "runsc", Image: "knoll/desktop:x",
+			State: model.StateCreating, Resources: model.Resources{CPUs: 1.5, MemoryMB: 2048},
+			Display: &model.Display{Width: 1280, Height: 800}, VNCPassword: "pw", CreatedAt: time.Now().UTC().Round(0),
+			Labels: map[string]string{"a": "b"},
+		},
+		Env:     map[string]string{"K": "V"},
+		Managed: true,
+	}
+}
+
+func TestRoundTripAndPersistence(t *testing.T) {
+	s, path := openTemp(t)
+	ctx := context.Background()
+	want := sample("aaaaaaaaaaaa", "one")
+	if err := s.Insert(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.Get(ctx, want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != want.Name || got.Kind != want.Kind || got.Isolation != want.Isolation || got.Image != want.Image ||
+		got.State != want.State || got.Resources != want.Resources || *got.Display != *want.Display ||
+		got.VNCPassword != want.VNCPassword || !got.CreatedAt.Equal(want.CreatedAt) || got.Labels["a"] != "b" ||
+		got.Env["K"] != "V" || !got.Managed {
+		t.Fatalf("round trip:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestNamesAreUnique(t *testing.T) {
+	s, _ := openTemp(t)
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.Insert(ctx, sample("aaaaaaaaaaaa", "one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Insert(ctx, sample("bbbbbbbbbbbb", "one")); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("duplicate name: want ErrNameTaken, got %v", err)
+	}
+	if err := s.Insert(ctx, sample("bbbbbbbbbbbb", "two")); err != nil {
+		t.Fatal(err)
+	}
+	two, _ := s.Get(ctx, "bbbbbbbbbbbb")
+	two.Name = "one"
+	if err := s.Update(ctx, two); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("rename to taken name: want ErrNameTaken, got %v", err)
+	}
+	if ok, _ := s.NameExists(ctx, "two"); !ok {
+		t.Fatal("two should exist")
+	}
+}
+
+func TestStateUpdateListDelete(t *testing.T) {
+	s, _ := openTemp(t)
+	defer s.Close()
+	ctx := context.Background()
+	first := sample("aaaaaaaaaaaa", "one")
+	second := sample("bbbbbbbbbbbb", "two")
+	second.CreatedAt = first.CreatedAt.Add(time.Second)
+	second.Display, second.Labels, second.Kind = nil, nil, model.KindShell
+	for _, r := range []Record{second, first} {
+		if err := s.Insert(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetState(ctx, first.ID, model.StateError, "boom"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetState(ctx, "cccccccccccc", model.StateError, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("set state of unknown den: %v", err)
+	}
+	list, err := s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != first.ID || list[1].ID != second.ID {
+		t.Fatalf("list must be oldest first: %+v", list)
+	}
+	if list[0].State != model.StateError || list[0].Error != "boom" {
+		t.Fatalf("state not stored: %+v", list[0])
+	}
+	if list[1].Display != nil || list[1].Labels != nil {
+		t.Fatalf("empty display and labels must stay empty: %+v", list[1])
+	}
+	if err := s.Delete(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, first.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete: %v", err)
+	}
+	if _, err := s.Get(ctx, first.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get after delete: %v", err)
+	}
+	if err := s.Update(ctx, first); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update after delete: %v", err)
+	}
+}
+
+func TestMigratesOldDatabase(t *testing.T) {
+	dir, err := os.MkdirTemp("", "knoll-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "knoll.db")
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSchema := strings.Replace(schema, ",\n\tengine       TEXT NOT NULL DEFAULT 'docker',\n\tlink_id      TEXT NOT NULL DEFAULT '',\n\tlast_active_at TEXT NOT NULL DEFAULT ''", "", 1)
+	if oldSchema == schema {
+		t.Fatal("test cannot build the old schema")
+	}
+	if _, err := old.Exec(oldSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`INSERT INTO dens (id, name, kind, runtime, image, state, created_at) VALUES
+		('aaaaaaaaaaaa', 'old', 'shell', 'runc', 'x', 'running', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r, err := s.Get(context.Background(), "aaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Engine != model.EngineDocker {
+		t.Fatalf("old rows must be on the docker engine, got %q", r.Engine)
+	}
+	if r.LastActiveAt != nil {
+		t.Fatalf("old rows have no last use, got %v", r.LastActiveAt)
+	}
+	r.Engine = model.EngineBuiltin
+	if err := s.Update(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ = s.Get(context.Background(), r.ID); r.Engine != model.EngineBuiltin {
+		t.Fatalf("engine not stored: %q", r.Engine)
+	}
+	if r.LinkID != "" {
+		t.Fatalf("old rows have no link, got %q", r.LinkID)
+	}
+	if n, err := s.AssignLink(context.Background(), "l1"); err != nil || n != 1 {
+		t.Fatalf("assign link: %d %v", n, err)
+	}
+	if n, _ := s.AssignLink(context.Background(), "l2"); n != 0 {
+		t.Fatalf("assign link moved %d dens of another link", n)
+	}
+	if r, _ = s.Get(context.Background(), r.ID); r.LinkID != "l1" || r.Labels["knoll.link"] != "l1" {
+		t.Fatalf("link not stored: %q %v", r.LinkID, r.Labels)
+	}
+}
+
+func TestTouchSetsLastActiveAtAndUpdateKeepsIt(t *testing.T) {
+	s, path := openTemp(t)
+	ctx := context.Background()
+	rec := sample("aaaaaaaaaaaa", "one")
+	if err := s.Insert(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get(ctx, rec.ID); got.LastActiveAt != nil {
+		t.Fatalf("new den has last_active_at %v", got.LastActiveAt)
+	}
+	at := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	if err := s.Touch(ctx, rec.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	// An Update with the copy read before the Touch must not move it back.
+	rec.State = model.StateRunning
+	if err := s.Update(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.Get(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastActiveAt == nil || !got.LastActiveAt.Equal(at) || got.State != model.StateRunning {
+		t.Fatalf("after touch, update and reopen: last_active_at %v state %s", got.LastActiveAt, got.State)
+	}
+	if err := s.Touch(ctx, "bbbbbbbbbbbb", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("touch of a missing den: %v", err)
+	}
+}

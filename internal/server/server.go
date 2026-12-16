@@ -1,0 +1,1154 @@
+// Package server composes the `knoll serve` process: the runner, the
+// local listener (UI + Hub API behind the local token), the relay host
+// listener and one tunnel per node link. Settings and links apply live.
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mburakdonmez/knoll"
+	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/buildinfo"
+	"github.com/mburakdonmez/knoll/internal/configfile"
+	"github.com/mburakdonmez/knoll/internal/forward"
+	"github.com/mburakdonmez/knoll/internal/hub"
+	"github.com/mburakdonmez/knoll/internal/jobs"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/nodeapi"
+	"github.com/mburakdonmez/knoll/internal/profiles"
+	"github.com/mburakdonmez/knoll/internal/relay"
+	"github.com/mburakdonmez/knoll/internal/runner"
+	"github.com/mburakdonmez/knoll/internal/tunnel"
+	"github.com/mburakdonmez/knoll/internal/update"
+	"github.com/mburakdonmez/knoll/internal/web"
+)
+
+// NodeConfig is what starting the local node needs.
+type NodeConfig = runner.Config
+
+// startNode starts the runner and returns its Node API. Tests replace it.
+var startNode = func(ctx context.Context, cfg NodeConfig) (http.Handler, io.Closer, error) {
+	r, err := runner.New(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nodeapi.New(r), r, nil
+}
+
+// webHandler is the UI. Tests replace it.
+var webHandler = web.Handler
+
+// Server is a running `knoll serve` process.
+type Server struct {
+	log    *slog.Logger
+	home   string
+	token  string
+	nodeID string
+
+	agentCommand func() string // Config.AgentCommand
+	agentsMu     sync.Mutex    // one agents change at a time
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	localLn  net.Listener
+	localSrv *http.Server
+	hub      *hub.Hub // nil until Start mounts it
+	localURL string
+	tunnels  *tunnel.Manager
+
+	opMu   sync.Mutex // serializes reconfiguration
+	linkMu sync.Mutex // serializes link changes
+
+	mu         sync.Mutex
+	cfg        Config
+	onboarded  bool
+	notchView  bool
+	installCLI bool
+	links      []StoredLink
+	node       *localNode
+	runnerErr  error
+	host       *hostRelay
+	closed     bool
+
+	updates  *update.Manager // nil without Config.Updates
+	releases *hubReleases    // nil without Config.Updates
+	inbox    hubInbox        // release files from the hub for an upgrade of this node
+	jobs     *jobs.Queue     // the node's job queue, shared by the runner and the updater
+}
+
+type localNode struct {
+	name    string
+	runtime string
+	handler http.Handler
+	closer  io.Closer
+}
+
+type hostRelay struct {
+	cfg   Config
+	relay *relay.Relay
+	srv   *http.Server
+	addr  string
+	done  chan struct{}
+}
+
+// Start opens the state in cfg.Home, migrates a phase-1 config.json,
+// starts listening and applies cfg. A runner that cannot start is logged.
+func Start(ctx context.Context, cfg Config) (*Server, error) {
+	if cfg.NodeName == "" {
+		cfg.NodeName = defaultNodeName()
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
+		return nil, fmt.Errorf("create home %s: %w", cfg.Home, err)
+	}
+	if update.BrokenForTest(buildinfo.Version) {
+		return nil, fmt.Errorf("this update test build (%s) is broken on purpose", buildinfo.Version)
+	}
+	token, err := ensureSecretFile(filepath.Join(cfg.Home, "local-token"), 32)
+	if err != nil {
+		return nil, fmt.Errorf("local token: %w", err)
+	}
+	nodeID, err := ensureSecretFile(filepath.Join(cfg.Home, "node-id"), 8)
+	if err != nil {
+		return nil, fmt.Errorf("node id: %w", err)
+	}
+	if err := Migrate(ctx, cfg.Home); err != nil {
+		return nil, err
+	}
+	fc, err := ReadFileConfig(cfg.Home)
+	if err != nil {
+		return nil, err
+	}
+
+	ln, err := listen("local listener", cfg.Listen, "listen", "KNOLL_LISTEN", "listen")
+	if err != nil {
+		return nil, err
+	}
+	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s := &Server{
+		log:          slog.Default().With("component", "server"),
+		home:         cfg.Home,
+		token:        token,
+		nodeID:       nodeID,
+		ctx:          sctx,
+		cancel:       cancel,
+		localLn:      ln,
+		localURL:     LocalURLFor(ln.Addr().String()),
+		onboarded:    fc.Onboarded,
+		notchView:    fc.NotchView != nil && *fc.NotchView,
+		installCLI:   fc.InstallCLI == nil || *fc.InstallCLI,
+		links:        fc.Links,
+		jobs:         jobs.New(nodeID),
+		agentCommand: cfg.AgentCommand,
+	}
+	s.tunnels = tunnel.NewManager(tunnel.ManagerConfig{
+		Handler: http.HandlerFunc(s.serveNode),
+		Scope:   runner.WithLink,
+		Logger:  slog.Default(),
+	})
+	if cfg.Updates != nil {
+		uc := *cfg.Updates
+		uc.Home, uc.Logger, uc.Busy, uc.Jobs = cfg.Home, slog.Default(), s.engineBusy, s.jobs
+		if uc.Version == "" {
+			uc.Version = buildinfo.Version
+		}
+		uc.RelayHost = func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.cfg.RelayHost
+		}
+		s.updates = update.New(uc)
+		s.releases = &hubReleases{home: cfg.Home, newSource: uc.NewSource, log: slog.Default().With("component", "releases")}
+		if s.releases.newSource == nil {
+			s.releases.newSource = update.NewSource
+		}
+	}
+	if err := s.apply(cfg); err != nil {
+		ln.Close()
+		s.Close()
+		return nil, err
+	}
+	if err := UpdateFileConfig(cfg.Home, func(f *FileConfig) error { f.Listen = ln.Addr().String(); return nil }); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if s.updates != nil {
+		go s.updates.Run(sctx)
+	}
+	h, err := hub.New(hub.Config{Backend: s, Home: cfg.Home, Insecure: cfg.InsecureRelay, Logger: slog.Default()})
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	s.hub = h
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", healthz)
+	mux.HandleFunc("GET /licenses/{file}", licenses)
+	for pattern, eh := range cfg.ExtraHandlers {
+		mux.Handle(pattern, s.requireLocalToken(eh))
+	}
+	mux.Handle("/api/", s.requireLocalToken(h))
+	mux.Handle("/", webHandler())
+	s.localSrv = &http.Server{
+		Handler:           h.WithPorts(mux),
+		ReadHeaderTimeout: 30 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return sctx },
+	}
+	go func() {
+		if err := s.localSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.log.Error("local listener stopped", "err", err)
+		}
+	}()
+	if cfg.HubStuck != nil {
+		go SelfCheck{URL: s.localURL, Interval: SelfCheckInterval, Timeout: SelfCheckTimeout, Failures: SelfCheckFailures,
+			DumpDir: filepath.Join(cfg.Home, "logs"), Log: s.log, Stuck: func(dump string) { cfg.HubStuck(s, dump) }}.Run(sctx)
+	}
+	go s.deleteOrphans(sctx)
+	go s.updateAgents()
+	go s.fillTeams(sctx, 15*time.Second)
+	s.log.Info("knoll serving", "url", s.localURL, "relay_host", cfg.RelayHost, "links", len(fc.Links), "version", buildinfo.Version)
+	return s, nil
+}
+
+// LocalURL is the base URL of the local listener.
+func (s *Server) LocalURL() string { return s.localURL }
+
+// LocalToken is the bearer token of the local listener.
+func (s *Server) LocalToken() string { return s.token }
+
+// RelayAddr is the address of the relay listener, "" when no relay runs.
+func (s *Server) RelayAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.host == nil {
+		return ""
+	}
+	return s.host.addr
+}
+
+// RelaySetupCode is the owner setup code of the relay of this process while it has no owner, else "".
+func (s *Server) RelaySetupCode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.host == nil {
+		return ""
+	}
+	return s.host.relay.SetupCode()
+}
+
+// RelaySetupCodeFile is the file that holds the owner setup code of the relay of this process (mode 0600).
+func (s *Server) RelaySetupCodeFile() string { return relay.SetupCodePath(s.home) }
+
+// Close stops everything gracefully: the local listener, the tunnels, the
+// relay host and the runner (dens keep running).
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+
+	if s.hub != nil {
+		s.hub.Close() // local recordings end with complete files
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if s.localSrv != nil {
+		if err := s.localSrv.Shutdown(ctx); err != nil {
+			s.localSrv.Close()
+		}
+	} else if s.localLn != nil {
+		s.localLn.Close()
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.jobs.Close() // before the runner: running jobs use it
+	if s.updates != nil {
+		s.updates.Close()
+	}
+	s.tunnels.Close()
+	s.stopHost(ctx)
+	err := s.stopNode()
+	s.cancel()
+	return err
+}
+
+func healthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain")
+	io.WriteString(w, "ok\n")
+}
+
+// licenses serves the license files of Knoll (LICENSE, NOTICE, THIRD_PARTY_LICENSES) as text,
+// without a token: the app opens them in the browser from Settings.
+func licenses(w http.ResponseWriter, r *http.Request) {
+	text, ok := knoll.Files[r.PathValue("file")]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	io.WriteString(w, text)
+}
+
+func (s *Server) requireLocalToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			tok, ok = r.URL.Query().Get("token"), true
+		}
+		if !ok || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(tok)), []byte(s.token)) != 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":{"code":"unauthorized","message":"local token required"}}`+"\n")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// serveNode is the Node API that tunnels, the in-process relay and the local
+// hub reach. It follows runner restarts, so tunnels survive them.
+func (s *Server) serveNode(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	n := s.node
+	s.mu.Unlock()
+	if n == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, `{"error":{"code":"unavailable","message":"the runner is off on this node"}}`+"\n")
+		return
+	}
+	switch {
+	case r.URL.Path == "/api/v1/links" || strings.HasPrefix(r.URL.Path, "/api/v1/links/"):
+		s.serveLinks(w, r)
+		return
+	case strings.HasPrefix(r.URL.Path, "/api/v1/upgrade/files/"):
+		s.serveUpgradeFile(w, r)
+		return
+	case r.URL.Path == "/api/v1/root-helper/setup":
+		s.serveRootSetup(w, r)
+		return
+	}
+	n.handler.ServeHTTP(w, r)
+}
+
+// scoped serves the Node API with a fixed link scope.
+func (s *Server) scoped(linkID string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.serveNode(w, r.WithContext(runner.WithLink(r.Context(), linkID)))
+	})
+}
+
+// apply moves the running components to cfg. On failure it returns the
+// error; the caller decides whether to roll back.
+func (s *Server) apply(cfg Config) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("server is closed")
+	}
+	s.cfg = cfg
+	s.mu.Unlock()
+
+	s.applyNode(cfg)
+	if err := s.applyHost(cfg); err != nil {
+		return err
+	}
+	s.applyTunnels()
+	return nil
+}
+
+func (s *Server) applyNode(cfg Config) {
+	s.mu.Lock()
+	cur := s.node
+	s.mu.Unlock()
+	if cur != nil && (cfg.NoRunner || cur.name != cfg.NodeName || cur.runtime != cfg.Runtime) {
+		if err := s.stopNode(); err != nil {
+			s.log.Warn("stop runner", "err", err)
+		}
+		cur = nil
+	}
+	if cfg.NoRunner || cur != nil {
+		if cfg.NoRunner {
+			s.mu.Lock()
+			s.runnerErr = nil
+			s.mu.Unlock()
+		}
+		return
+	}
+	h, c, err := startNode(s.ctx, NodeConfig{
+		Home: s.home, NodeID: s.nodeID, NodeName: cfg.NodeName, BuiltinOff: cfg.BuiltinEngine == "off",
+		DefaultRuntime: cfg.Runtime, Version: buildinfo.Version, Jobs: s.jobs, PortIdleTimeout: cfg.PortIdleTimeout, Updater: nodeUpdater{s},
+		Secrets: secretResolver{s}, Entrances: entranceRelay{s}, Clones: cloneRelay{s}, MetricsOff: cfg.Metrics == "off", MetricsHistoryDays: cfg.MetricsHistoryDays,
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runnerErr = err
+	if err != nil {
+		s.log.Error("runner did not start; this process serves no local node", "err", err)
+		return
+	}
+	s.node = &localNode{name: cfg.NodeName, runtime: cfg.Runtime, handler: h, closer: c}
+}
+
+func (s *Server) stopNode() error {
+	s.mu.Lock()
+	n := s.node
+	s.node = nil
+	s.mu.Unlock()
+	if n == nil || n.closer == nil {
+		return nil
+	}
+	return n.closer.Close()
+}
+
+func hostChanged(a, b Config) bool {
+	return a.RelayListen != b.RelayListen || a.Relay != b.Relay
+}
+
+func (s *Server) applyHost(cfg Config) error {
+	s.mu.Lock()
+	h := s.host
+	s.mu.Unlock()
+	if h != nil && (!cfg.RelayHost || hostChanged(h.cfg, cfg)) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.stopHost(ctx)
+		cancel()
+		h = nil
+	}
+	if cfg.RelayHost && h == nil {
+		var err error
+		if h, err = s.startHost(cfg); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.host = h
+		s.mu.Unlock()
+	}
+	if h == nil {
+		return nil
+	}
+	s.mu.Lock()
+	n := s.node
+	s.mu.Unlock()
+	if n == nil {
+		h.relay.DetachLocal()
+		return nil
+	}
+	if err := h.relay.AttachLocal(relay.LocalNode{
+		ID: s.nodeID, Name: cfg.NodeName, OS: runtime.GOOS, Arch: runtime.GOARCH, Handler: s.scoped(HostLinkID),
+	}); err != nil {
+		s.log.Warn("attach the local node to the relay", "err", err)
+	}
+	return nil
+}
+
+func relayConfig(home string, r RelayConfig) relay.Config {
+	return relay.Config{
+		Home: home, PublicURL: r.PublicURL, TrustedProxy: r.TrustedProxy, RoutesURL: r.RoutesURL, RelayPorts: r.RelayPorts,
+		Signup: r.Signup, OwnerEmail: r.OwnerEmail, Version: buildinfo.Version,
+		Plans: r.Plans, FreeMembers: r.FreeMembers, FreeNodes: r.FreeNodes, FreeDens: r.FreeDens, FreeSeats: r.FreeSeats,
+		SeatMembers: r.SeatMembers, SeatNodes: r.SeatNodes, SeatDens: r.SeatDens, SeatPriceUSD: r.SeatPriceUSD,
+		FreeTeamsPerUser: r.FreeTeamsPerUser,
+		StripeSecretKey:  r.StripeSecretKey, StripeWebhookSecret: r.StripeWebhookSecret, StripePriceID: r.StripePriceID,
+		SMTPURL: r.SMTPURL, SMTPFrom: r.SMTPFrom, RequireEmailVerification: r.VerifyEmail(),
+		SecretsStore: r.SecretsStore, SecretsPassphraseFile: r.SecretsPassphraseFile, SecretVersions: r.SecretVersions,
+		Logger: slog.Default(),
+	}
+}
+
+func (s *Server) startHost(cfg Config) (*hostRelay, error) {
+	addr := RelayListenFor(s.home, cfg.RelayListen)
+	ln, err := listen("relay listener", addr, "relay-listen", "KNOLL_RELAY_LISTEN", "relay_listen")
+	if err != nil {
+		return nil, err
+	}
+	rc := relayConfig(s.home, cfg.Relay)
+	rc.LocalURL = LocalURLFor(ln.Addr().String())
+	rc.RelayPortsHost, _, _ = net.SplitHostPort(addr)
+	if s.updates != nil {
+		rc.Updater = relayUpdater{s}
+	}
+	rl, err := relay.New(rc)
+	if err != nil {
+		ln.Close()
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", healthz)
+	rh := rl.Handler()
+	mux.Handle("/api/", rh)
+	mux.Handle("/p/", rh)
+	mux.Handle("GET /install.sh", rh)
+	mux.Handle("GET /install.ps1", rh)
+	mux.Handle("GET /releases/", rh)
+	mux.HandleFunc("/f/", rl.RoutesRedirect)
+	mux.Handle("/", webHandler())
+	h := &hostRelay{
+		cfg: cfg, relay: rl, addr: ln.Addr().String(), done: make(chan struct{}),
+		srv: &http.Server{Handler: rl.ClientAddrs(routesSplit(rl, mux)), ReadHeaderTimeout: 30 * time.Second},
+	}
+	go func() {
+		defer close(h.done)
+		if err := h.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.log.Error("relay listener stopped", "err", err)
+		}
+	}()
+	public := cfg.Relay.PublicURL
+	if public == "" {
+		public = LocalURLFor(h.addr)
+	}
+	s.log.Info("relay host listening", "addr", h.addr, "url", public, "signup", cfg.Relay.Signup, "plans", cfg.Relay.Plans)
+	if rl.SetupCode() != "" {
+		s.log.Warn("the relay has no owner: the owner account needs the owner setup code", "file", relay.SetupCodePath(s.home))
+	}
+	return h, nil
+}
+
+// routesSplit serves the routes host with the routes only, and every other
+// host with main. The routes host never serves the UI or the API (D1).
+func routesSplit(rl *relay.Relay, main http.Handler) http.Handler {
+	routes := rl.RoutesHandler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rl.IsRoutesHost(r.Host) {
+			routes.ServeHTTP(w, r)
+			return
+		}
+		main.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) stopHost(ctx context.Context) {
+	s.mu.Lock()
+	h := s.host
+	s.host = nil
+	s.mu.Unlock()
+	if h == nil {
+		return
+	}
+	// Close the relay first: it ends tunnels, which Shutdown does not wait for.
+	if err := h.relay.Close(); err != nil {
+		s.log.Warn("close relay", "err", err)
+	}
+	if err := h.srv.Shutdown(ctx); err != nil {
+		h.srv.Close()
+	}
+	<-h.done
+}
+
+// applyTunnels runs one tunnel per link while the runner is on.
+func (s *Server) applyTunnels() {
+	s.mu.Lock()
+	var want []tunnel.Link
+	if s.node != nil && !s.closed {
+		for _, l := range s.links {
+			want = append(want, tunnel.Link{ID: l.ID, RelayURL: l.RelayURL, NodeToken: l.NodeToken, Insecure: s.cfg.InsecureRelay})
+		}
+	}
+	s.mu.Unlock()
+	s.tunnels.Set(want)
+}
+
+// Settings implements hub.Backend.
+func (s *Server) Settings() model.Settings {
+	links := s.Links()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	relayHost, runnerOn := s.cfg.RelayHost, !s.cfg.NoRunner
+	onboarded, notch, install := s.onboarded, s.notchView, s.installCLI
+	st := model.Settings{
+		NodeName:       s.cfg.NodeName,
+		RelayHost:      &relayHost,
+		Links:          links,
+		RunnerEnabled:  &runnerOn,
+		DefaultRuntime: s.cfg.Runtime,
+		Onboarded:      &onboarded,
+		NotchView:      &notch,
+		InstallCLI:     &install,
+	}
+	if s.cfg.RelayHost {
+		st.RelayListen = RelayListenFor(s.home, s.cfg.RelayListen)
+		if s.host != nil {
+			st.RelayListen = s.host.addr
+			st.RelaySetupCode = s.host.relay.SetupCode()
+		}
+	}
+	us, err := update.LoadSettings(s.home)
+	if err != nil {
+		s.log.Warn("read update settings", "err", err)
+	}
+	tokenSet := us.Token != ""
+	st.UpdateMode, st.UpdateChannel, st.UpdateTokenSet = us.Mode, us.Channel, &tokenSet
+	fc, err := ReadFileConfig(s.home)
+	if err != nil {
+		s.log.Warn("read config.json", "err", err)
+	}
+	st.ImageUpdateMode, st.ImageSource = fc.imageSettings()
+	st.NotchMaxItems, st.NotchPreviews = fc.notchList()
+	agentsAuto, engineAuto, login := fc.AgentsAutoUpdateOn(), fc.EngineAutoUpdateOn(), fc.StartAtLoginOn()
+	st.AgentsAutoUpdate, st.EngineAutoUpdate, st.StartAtLogin = &agentsAuto, &engineAuto, &login
+	return st
+}
+
+// Updater implements hub.Backend.
+func (s *Server) Updater() hub.Updater {
+	if s.updates == nil {
+		return nil
+	}
+	return s.updates
+}
+
+// Releases implements hub.Backend.
+func (s *Server) Releases() hub.Releases {
+	if s.releases == nil {
+		return nil
+	}
+	return s.releases
+}
+
+// Updates is the update manager; nil without Config.Updates.
+func (s *Server) Updates() *update.Manager { return s.updates }
+
+// engineBusy is why an update must wait: an engine install or start runs, or a runtime job is queued or running.
+func (s *Server) engineBusy(ctx context.Context) string {
+	if s.jobs.Busy(model.JobRuntime) {
+		return "A runtime is being set up"
+	}
+	var engines []model.Engine
+	if err := s.nodeCall(ctx, http.MethodGet, "/api/v1/engines", &engines); err != nil {
+		return ""
+	}
+	for _, e := range engines {
+		if e.Status == model.EngineInstalling || e.Status == model.EngineStarting {
+			return "The runtime " + e.Name + " is being set up"
+		}
+	}
+	return ""
+}
+
+// LocalNode implements hub.Backend: the Node API without a link scope.
+func (s *Server) LocalNode() (string, http.Handler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.node == nil {
+		return s.nodeID, nil
+	}
+	return s.nodeID, http.HandlerFunc(s.serveNode)
+}
+
+// OpenLocalPort implements hub.PortOpener: a tunnel connection to a den
+// port of the local node, without a link scope.
+func (s *Server) OpenLocalPort(ctx context.Context, den string, port int) (forward.Conn, error) {
+	s.mu.Lock()
+	n := s.node
+	s.mu.Unlock()
+	if n == nil {
+		return nil, &hub.Error{Status: http.StatusServiceUnavailable, Code: model.ErrUnavailable, Message: "the runner is off on this node"}
+	}
+	po, ok := n.closer.(interface {
+		OpenPort(ctx context.Context, id string, port int, kind string, idle time.Duration) (runner.PortConn, error)
+	})
+	if !ok {
+		return nil, &hub.Error{Status: http.StatusServiceUnavailable, Code: model.ErrUnavailable, Message: "this node cannot open ports"}
+	}
+	return po.OpenPort(ctx, den, port, runner.PortTunnel, 0)
+}
+
+// OpenLocalUDP implements hub.PortOpener: one UDP flow to a den port of
+// the local node, without a link scope.
+func (s *Server) OpenLocalUDP(ctx context.Context, den string, port, idleSec int) (forward.DatagramConn, error) {
+	s.mu.Lock()
+	n := s.node
+	s.mu.Unlock()
+	if n == nil {
+		return nil, &hub.Error{Status: http.StatusServiceUnavailable, Code: model.ErrUnavailable, Message: "the runner is off on this node"}
+	}
+	po, ok := n.closer.(interface {
+		OpenUDP(ctx context.Context, id string, port int, idle time.Duration) (runner.UDPConn, error)
+	})
+	if !ok {
+		return nil, &hub.Error{Status: http.StatusServiceUnavailable, Code: model.ErrUnavailable, Message: "this node cannot open ports"}
+	}
+	c, err := po.OpenUDP(ctx, den, port, time.Duration(idleSec)*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Links implements hub.Backend: the links with their tunnel state. It
+// re-reads config.json, which `knoll profile rename` may have changed.
+func (s *Server) Links() []model.NodeLink {
+	if err := s.reloadLinks(); err != nil {
+		s.log.Warn("read links", "err", err)
+	}
+	s.mu.Lock()
+	links := append([]StoredLink(nil), s.links...)
+	on := s.node != nil
+	s.mu.Unlock()
+	out := make([]model.NodeLink, 0, len(links))
+	for _, l := range links {
+		nl := l.public()
+		if !on {
+			nl.Error = "the runner is off"
+		} else if st, ok := s.tunnels.Status(l.ID); ok {
+			nl.Connected, nl.Error = st.Connected, st.LastError
+		}
+		out = append(out, nl)
+	}
+	return out
+}
+
+func (s *Server) reloadLinks() error {
+	fc, err := ReadFileConfig(s.home)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.links = fc.Links
+	s.mu.Unlock()
+	s.applyTunnels()
+	return nil
+}
+
+// CreateLink implements hub.Backend: register this node in a team and
+// connect the link's tunnel. Linking the same team again renews the token.
+func (s *Server) CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error) {
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
+	s.mu.Lock()
+	cfg := s.cfg
+	s.mu.Unlock()
+	if cfg.NoRunner {
+		return model.NodeLink{}, hub.Conflict("the runner is off: there is no node to link")
+	}
+	reg := model.RegisterNodeRequest{NodeID: s.nodeID, Name: cfg.NodeName, OS: runtime.GOOS, Arch: runtime.GOARCH}
+	l, err := registerLink(ctx, s.home, cfg.InsecureRelay, reg, req)
+	if err != nil {
+		return model.NodeLink{}, err
+	}
+	if l, err = saveLink(s.home, l); err != nil {
+		return model.NodeLink{}, err
+	}
+	if err := s.reloadLinks(); err != nil {
+		return model.NodeLink{}, err
+	}
+	// Answer with the tunnel up when it comes up quickly.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		nl := l.public()
+		for _, cur := range s.Links() {
+			if cur.ID == l.ID {
+				nl = cur
+			}
+		}
+		if nl.Connected || time.Now().After(deadline) || ctx.Err() != nil {
+			return nl, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// DeleteLink implements hub.Backend: unregister the node from the link's
+// team, close the tunnel and delete the link's dens.
+func (s *Server) DeleteLink(ctx context.Context, id string) error {
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
+	return s.deleteLink(ctx, id)
+}
+
+func (s *Server) deleteLink(ctx context.Context, id string) error {
+	if err := s.reloadLinks(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	var l *StoredLink
+	for i := range s.links {
+		if s.links[i].ID == id {
+			c := s.links[i]
+			l = &c
+		}
+	}
+	insecure := s.cfg.InsecureRelay
+	s.mu.Unlock()
+	if l == nil {
+		return hub.NotFound("no link %q", id)
+	}
+	if err := unregisterLink(ctx, s.home, insecure, *l); err != nil {
+		s.log.Warn("unregister link on the relay; removing it here anyway", "link", id, "relay", l.RelayURL, "err", err)
+	}
+	if err := dropLink(s.home, id); err != nil {
+		return err
+	}
+	if err := s.reloadLinks(); err != nil {
+		return err
+	}
+	return s.deleteLinkDens(ctx, id)
+}
+
+// DeleteProfileLinks implements hub.Backend.
+func (s *Server) DeleteProfileLinks(ctx context.Context, profile string) error {
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
+	if err := s.reloadLinks(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	var ids []string
+	for _, l := range s.links {
+		if l.Profile == profile {
+			ids = append(ids, l.ID)
+		}
+	}
+	s.mu.Unlock()
+	var errs []error
+	for _, id := range ids {
+		errs = append(errs, s.deleteLink(ctx, id))
+	}
+	return errors.Join(errs...)
+}
+
+// nodeCall calls the local Node API in ctx (which carries the link scope).
+func (s *Server) nodeCall(ctx context.Context, method, path string, out any) error {
+	_, h := s.LocalNode()
+	if h == nil {
+		return errors.New("the runner is off")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, path, nil)
+	if err != nil {
+		return err
+	}
+	rec := &recorder{header: http.Header{}, status: http.StatusOK}
+	h.ServeHTTP(rec, req)
+	if rec.status >= 300 {
+		return fmt.Errorf("%s %s: status %d: %s", method, path, rec.status, strings.TrimSpace(rec.body.String()))
+	}
+	if out != nil {
+		return json.Unmarshal(rec.body.Bytes(), out)
+	}
+	return nil
+}
+
+// deleteLinkDens deletes the dens that link id sees. Without a
+// runner they go at the next start (deleteOrphans).
+func (s *Server) deleteLinkDens(ctx context.Context, id string) error {
+	if _, h := s.LocalNode(); h == nil {
+		return nil
+	}
+	ctx = runner.WithLink(ctx, id)
+	var list []model.Den
+	if err := s.nodeCall(ctx, http.MethodGet, "/api/v1/dens", &list); err != nil {
+		s.log.Warn("list dens of a removed link; they are deleted at the next start", "link", id, "err", err)
+		return nil
+	}
+	var errs []error
+	for _, b := range list {
+		if err := s.nodeCall(ctx, http.MethodDelete, "/api/v1/dens/"+url.PathEscape(b.ID), nil); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// fillTeams completes links and profiles without a team (migrated while
+// their relay did not answer) from the profile's default team. It retries
+// every interval until done.
+func (s *Server) fillTeams(ctx context.Context, interval time.Duration) {
+	for {
+		if s.fillTeamsOnce(ctx) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (s *Server) fillTeamsOnce(ctx context.Context) (done bool) {
+	s.mu.Lock()
+	var missing []StoredLink
+	for _, l := range s.links {
+		if l.TeamID == "" && l.Profile != "" {
+			missing = append(missing, l)
+		}
+	}
+	insecure := s.cfg.InsecureRelay
+	s.mu.Unlock()
+	if len(missing) == 0 {
+		return true
+	}
+	ps, err := profiles.Open(s.home)
+	if err != nil {
+		return true
+	}
+	done = true
+	for _, l := range missing {
+		e, err := ps.Get(l.Profile)
+		if err != nil {
+			continue // the profile is gone: nothing to ask
+		}
+		api, err := relayAPI(e.RelayURL, e.Session, insecure)
+		if err != nil {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		me, err := api.Me(cctx)
+		cancel()
+		if err != nil || me.Team == nil {
+			done = false
+			continue
+		}
+		team := *me.Team
+		err = UpdateFileConfig(s.home, func(fc *FileConfig) error {
+			for i := range fc.Links {
+				if fc.Links[i].ID == l.ID && fc.Links[i].TeamID == "" {
+					fc.Links[i].TeamID, fc.Links[i].TeamName = team.ID, team.Name
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			done = false
+			continue
+		}
+		if e.Team == "" {
+			e.Team = team.ID
+			if err := ps.Put(e); err != nil {
+				s.log.Warn("save profile team", "profile", e.Name, "err", err)
+			}
+		}
+		s.log.Info("link team filled in", "link", l.ID, "team", team.Name)
+	}
+	if err := s.reloadLinks(); err != nil {
+		return false
+	}
+	return done
+}
+
+// deleteOrphans deletes dens of links that no longer exist, for example
+// after `knoll link rm` while no server ran.
+func (s *Server) deleteOrphans(ctx context.Context) {
+	var list []model.Den
+	if err := s.nodeCall(ctx, http.MethodGet, "/api/v1/dens", &list); err != nil {
+		s.log.Debug("no orphan check", "err", err)
+		return
+	}
+	s.mu.Lock()
+	known := map[string]bool{HostLinkID: true}
+	for _, l := range s.links {
+		known[l.ID] = true
+	}
+	s.mu.Unlock()
+	for _, b := range list {
+		link := b.Labels[backend.LabelLink]
+		if link == "" || known[link] {
+			continue
+		}
+		s.log.Info("deleting a den of a removed link", "den", b.ID, "link", link)
+		if err := s.nodeCall(ctx, http.MethodDelete, "/api/v1/dens/"+url.PathEscape(b.ID), nil); err != nil {
+			s.log.Warn("delete den of a removed link", "den", b.ID, "err", err)
+		}
+	}
+}
+
+// UpdateSettings implements hub.Backend. Nil pointers and empty strings
+// keep the current value; links are changed through /api/v1/links. The
+// result is saved to config.json and applied without a restart.
+func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.Settings, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.Lock()
+	old := s.cfg
+	oldOnboarded, oldNotch, oldInstall := s.onboarded, s.notchView, s.installCLI
+	s.mu.Unlock()
+
+	next := old
+	if v := strings.TrimSpace(in.NodeName); v != "" {
+		if len(v) > 100 {
+			return model.Settings{}, hub.BadRequest("node name is too long")
+		}
+		next.NodeName = v
+	}
+	if in.RelayHost != nil {
+		next.RelayHost = *in.RelayHost
+	}
+	if in.RelayListen != "" {
+		next.RelayListen = in.RelayListen
+	}
+	if in.RunnerEnabled != nil {
+		next.NoRunner = !*in.RunnerEnabled
+	}
+	if in.DefaultRuntime != "" {
+		next.Runtime = in.DefaultRuntime
+	}
+	if err := next.Validate(); err != nil {
+		return model.Settings{}, hub.BadRequest("%v", err)
+	}
+	var token *string
+	if in.UpdateToken != nil {
+		t, err := checkUpdateToken(*in.UpdateToken)
+		if err != nil {
+			return model.Settings{}, err
+		}
+		token = &t
+	}
+	if (in.UpdateMode != "" && !update.ValidMode(in.UpdateMode)) || (in.UpdateChannel != "" && !update.ValidChannel(in.UpdateChannel)) {
+		return model.Settings{}, hub.BadRequest("update mode must be auto, ask or off and channel stable or beta")
+	}
+	if n := in.NotchMaxItems; n != nil && (*n < model.NotchMaxItemsMin || *n > model.NotchMaxItemsMax) {
+		return model.Settings{}, hub.BadRequest("notch_max_items must be between %d and %d", model.NotchMaxItemsMin, model.NotchMaxItemsMax)
+	}
+	if err := ValidateImageSettings(in.ImageUpdateMode, in.ImageSource); err != nil {
+		return model.Settings{}, hub.BadRequest("%v", err)
+	}
+	pick := func(p *bool, cur bool) bool {
+		if p != nil {
+			return *p
+		}
+		return cur
+	}
+	onboarded, notch, install := pick(in.Onboarded, oldOnboarded), pick(in.NotchView, oldNotch), pick(in.InstallCLI, oldInstall)
+	s.mu.Lock()
+	s.onboarded, s.notchView, s.installCLI = onboarded, notch, install
+	s.mu.Unlock()
+	if err := s.apply(next); err != nil {
+		s.mu.Lock()
+		s.onboarded, s.notchView, s.installCLI = oldOnboarded, oldNotch, oldInstall
+		s.mu.Unlock()
+		if rerr := s.apply(old); rerr != nil {
+			s.log.Error("roll back settings", "err", rerr)
+		}
+		return model.Settings{}, hub.Conflict("%v", err)
+	}
+	if err := UpdateFileConfig(s.home, func(f *FileConfig) error {
+		f.NodeName = next.NodeName
+		f.RelayHost = next.RelayHost
+		f.RelayListen = next.RelayListen
+		f.Runtime = next.Runtime
+		f.NoRunner = next.NoRunner
+		f.Onboarded = onboarded
+		f.NotchView = &notch
+		f.InstallCLI = &install
+		if in.NotchMaxItems != nil {
+			f.NotchMaxItems = in.NotchMaxItems
+		}
+		if in.NotchPreviews != nil {
+			f.NotchPreviews = in.NotchPreviews
+		}
+		if in.ImageUpdateMode != "" {
+			f.ImageUpdateMode = in.ImageUpdateMode
+		}
+		if in.ImageSource != "" {
+			f.ImageSource = in.ImageSource
+		}
+		if in.AgentsAutoUpdate != nil {
+			f.AgentsAutoUpdate = in.AgentsAutoUpdate
+		}
+		if in.EngineAutoUpdate != nil {
+			f.EngineAutoUpdate = in.EngineAutoUpdate
+		}
+		if in.StartAtLogin != nil {
+			f.StartAtLogin = in.StartAtLogin
+		}
+		return nil
+	}); err != nil {
+		return model.Settings{}, err
+	}
+	if err := update.SaveSettings(s.home, in.UpdateMode, in.UpdateChannel, token); err != nil {
+		return model.Settings{}, err
+	}
+	if token != nil {
+		s.tokenChanged()
+	} else if s.updates != nil {
+		s.updates.SettingsChanged()
+	}
+	st := s.Settings()
+	if old.SettingsChanged != nil {
+		old.SettingsChanged()
+	}
+	return st, nil
+}
+
+// recorder is a minimal in-memory ResponseWriter for in-process Node API calls.
+type recorder struct {
+	header http.Header
+	status int
+	wrote  bool
+	body   bytes.Buffer
+}
+
+func (r *recorder) Header() http.Header { return r.header }
+
+func (r *recorder) WriteHeader(code int) {
+	if !r.wrote {
+		r.status, r.wrote = code, true
+	}
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	r.wrote = true
+	return r.body.Write(b)
+}
+
+// ensureSecretFile reads a hex value from path or creates it with n random bytes.
+func ensureSecretFile(path string, n int) (string, error) {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if v := strings.TrimSpace(string(b)); v != "" {
+			return v, nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	v := hex.EncodeToString(buf)
+	// A fresh machine has no $KNOLL_HOME yet, for example on the first
+	// `knoll link add` before any `knoll serve`.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	if err := configfile.WriteAtomic(path, []byte(v+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return v, nil
+}
+
+func defaultNodeName() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		return "node"
+	}
+	if i := strings.IndexByte(h, '.'); i > 0 {
+		h = h[:i]
+	}
+	return h
+}

@@ -1,0 +1,276 @@
+package apiclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/mburakdonmez/knoll/internal/model"
+)
+
+func nodePath(node string) string {
+	return "/api/v1/nodes/" + url.PathEscape(node) + "/api/v1"
+}
+
+func denPath(node, id string) string {
+	return nodePath(node) + "/dens/" + url.PathEscape(id)
+}
+
+// NodeInfo returns GET /api/v1/node of one node.
+func (c *Client) NodeInfo(ctx context.Context, node string) (*model.NodeInfo, error) {
+	var out model.NodeInfo
+	if err := c.doJSON(ctx, http.MethodGet, nodePath(node)+"/node", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Dens lists the dens of a node.
+func (c *Client) Dens(ctx context.Context, node string) ([]model.Den, error) {
+	var out []model.Den
+	if err := c.doJSON(ctx, http.MethodGet, nodePath(node)+"/dens", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// AllDens lists the dens of every node (GET /api/v1/dens), or of one
+// node ref. Nodes that did not answer are in Errors.
+func (c *Client) AllDens(ctx context.Context, node string) (model.DenList, error) {
+	var q url.Values
+	if node != "" {
+		q = url.Values{"node": {node}}
+	}
+	var out model.DenList
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/dens", q, nil, &out); err != nil {
+		return out, err
+	}
+	if c.filter == nil {
+		return out, nil
+	}
+	// --profile/--team on a local hub: keep the dens and errors of those nodes.
+	nodes, err := c.Nodes(ctx)
+	if err != nil {
+		return out, err
+	}
+	keep := make(map[string]bool, len(nodes))
+	for i := range nodes {
+		keep[NodeRef(&nodes[i])] = true
+	}
+	kept := out.Dens[:0]
+	for _, e := range out.Dens {
+		if keep[e.NodeRef] {
+			kept = append(kept, e)
+		}
+	}
+	errs := out.Errors[:0]
+	for _, e := range out.Errors {
+		if keep[e.NodeRef] {
+			errs = append(errs, e)
+		}
+	}
+	out.Dens, out.Errors = kept, errs
+	return out, nil
+}
+
+// EntryNode is the node of a den entry, as far as the entry tells.
+func EntryNode(e model.DenEntry) model.NodeSummary {
+	return model.NodeSummary{
+		ID: e.NodeID, Ref: e.NodeRef, Name: e.NodeName, Profile: e.Profile, TeamID: e.TeamID, TeamName: e.TeamName,
+		Via: e.Via, Local: e.Via == "local", Online: true,
+	}
+}
+
+// Den returns one den by id.
+func (c *Client) Den(ctx context.Context, node, id string) (*model.Den, error) {
+	var out model.Den
+	if err := c.doJSON(ctx, http.MethodGet, denPath(node, id), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateDen creates a den. The returned state is creating or running.
+// DeleteOnStop needs a node with feature delete_on_stop: an older node
+// would keep the den when it stops.
+func (c *Client) CreateDen(ctx context.Context, node string, req model.CreateDenRequest) (*model.Den, error) {
+	if req.DeleteOnStop {
+		if err := c.needsNodeFeature(ctx, node, model.FeatureDeleteOnStop, "Delete when stopped"); err != nil {
+			return nil, err
+		}
+	}
+	var out model.Den
+	if err := c.doJSON(ctx, http.MethodPost, nodePath(node)+"/dens", nil, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteDen removes a den and its container.
+func (c *Client) DeleteDen(ctx context.Context, node, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, denPath(node, id), nil, nil, nil)
+}
+
+// StartDen starts a stopped den.
+func (c *Client) StartDen(ctx context.Context, node, id string) (*model.Den, error) {
+	var out model.Den
+	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/start", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// StopDen stops a running den. A den with DeleteOnStop is
+// deleted: the answer has Deleted set.
+func (c *Client) StopDen(ctx context.Context, node, id string) (*model.Den, error) {
+	var out model.Den
+	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/stop", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RestartDen stops a running den and starts it again as one action:
+// a den with DeleteOnStop stays. Node feature delete_on_stop.
+func (c *Client) RestartDen(ctx context.Context, node, id string) (*model.Den, error) {
+	if err := c.needsNodeFeature(ctx, node, model.FeatureDeleteOnStop, "restart"); err != nil {
+		return nil, err
+	}
+	var out model.Den
+	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/restart", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetDeleteOnStop turns "delete when stopped" of a den on or off (PATCH
+// of the den). On needs a running den. Node feature delete_on_stop.
+func (c *Client) SetDeleteOnStop(ctx context.Context, node, id string, on bool) (*model.Den, error) {
+	if err := c.needsNodeFeature(ctx, node, model.FeatureDeleteOnStop, "Delete when stopped"); err != nil {
+		return nil, err
+	}
+	var out model.Den
+	if err := c.doJSON(ctx, http.MethodPatch, denPath(node, id), nil, model.UpdateDenRequest{DeleteOnStop: &on}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// needsNodeFeature returns a needs_upgrade error when the node does not
+// have feature. what names it in the message.
+func (c *Client) needsNodeFeature(ctx context.Context, node, feature, what string) error {
+	info, err := c.NodeInfo(ctx, node)
+	if err != nil {
+		return err
+	}
+	if model.HasFeature(info.Version, info.APIFeatures, feature) {
+		return nil
+	}
+	return &Error{
+		Status: http.StatusNotFound, Code: model.ErrNotFound, Detail: model.DetailNeedsUpgrade,
+		Message: fmt.Sprintf("node %s runs Knoll %s; %s needs Knoll v%s or newer. Upgrade it: %s",
+			info.Name, displayVersion(info.Version), what, model.NodeFeatureSince[feature],
+			UpgradeAdvice(node, info.Version, info.APIFeatures)),
+	}
+}
+
+// WaitDen polls a den every interval until it leaves the creating
+// state, then returns it. A den in the error state is returned with an error.
+func (c *Client) WaitDen(ctx context.Context, node, id string, interval time.Duration) (*model.Den, error) {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		b, err := c.Den(ctx, node, id)
+		if err != nil {
+			return nil, err
+		}
+		switch b.State {
+		case model.StateError:
+			if b.Error != "" {
+				return b, fmt.Errorf("den %s failed: %s", b.Name, b.Error)
+			}
+			return b, fmt.Errorf("den %s failed", b.Name)
+		case model.StateCreating:
+		default:
+			return b, nil
+		}
+		select {
+		case <-ctx.Done():
+			return b, fmt.Errorf("den %s is still %s: %w", b.Name, b.State, ctx.Err())
+		case <-t.C:
+		}
+	}
+}
+
+// Exec runs a command in a den and waits for it to end. A non-zero exit
+// code is not an error: read ExecResult.ExitCode.
+func (c *Client) Exec(ctx context.Context, node, id string, req model.ExecRequest) (*model.ExecResult, error) {
+	var out model.ExecResult
+	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/exec", nil, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Screenshot returns a PNG of the desktop of a den.
+func (c *Client) Screenshot(ctx context.Context, node, id string) ([]byte, error) {
+	return c.doBytes(ctx, request{method: http.MethodGet, path: denPath(node, id) + "/screenshot"})
+}
+
+// Input sends one mouse or keyboard action to the desktop of a den. It
+// checks the typing and motion options first. A node before 0.2.4 returns an empty result.
+func (c *Client) Input(ctx context.Context, node, id string, req model.InputRequest) (model.InputResult, error) {
+	var out model.InputResult
+	typing, err := req.ResolveTyping()
+	if err != nil {
+		return out, &Error{Status: http.StatusBadRequest, Code: model.ErrBadRequest, Message: err.Error()}
+	}
+	motion, err := req.ResolveMotion()
+	if err != nil {
+		return out, &Error{Status: http.StatusBadRequest, Code: model.ErrBadRequest, Message: err.Error()}
+	}
+	needs := func(feature, what string) error { return c.needsNodeFeature(ctx, node, feature, what) }
+	if typing.Mode != model.TypingImmediate {
+		if err := needs(model.FeatureTyping, "typing mode "+typing.Mode); err != nil {
+			return out, err
+		}
+	}
+	if motion.Mode != model.MotionInstant {
+		if err := needs(model.FeatureMotion, "motion mode "+motion.Mode); err != nil {
+			return out, err
+		}
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return out, err
+	}
+	body, err := c.doBytes(ctx, request{method: http.MethodPost, path: denPath(node, id) + "/input", body: bytes.NewReader(b), contentType: "application/json"})
+	if err != nil || len(bytes.TrimSpace(body)) == 0 {
+		return out, err
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return out, fmt.Errorf("decode input response: %w", err)
+	}
+	return out, nil
+}
+
+// Logs returns the last tail lines of the den container logs (tail <= 0: server default).
+func (c *Client) Logs(ctx context.Context, node, id string, tail int) (string, error) {
+	var q url.Values
+	if tail > 0 {
+		q = url.Values{"tail": {strconv.Itoa(tail)}}
+	}
+	b, err := c.doBytes(ctx, request{method: http.MethodGet, path: denPath(node, id) + "/logs", query: q})
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}

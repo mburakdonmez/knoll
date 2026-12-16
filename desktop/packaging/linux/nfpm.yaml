@@ -1,0 +1,58 @@
+# .deb of the Knoll desktop app and the knoll CLI. scripts/package-linux.sh replaces
+# ${VERSION}, ${ARCH} (amd64, arm64) and ${STAGE} (directory with the built binaries), then runs nfpm.
+name: knoll
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: none
+section: devel
+priority: optional
+maintainer: Knoll maintainers <noreply@github.com>
+description: |
+  Knoll runs isolated environments, called dens, for people and AI agents.
+  This package has the desktop app (knoll-desktop) and the CLI (knoll).
+homepage: https://github.com/mburakdonmez/knoll
+license: Apache-2.0
+depends:
+  - libgtk-3-0t64 | libgtk-3-0
+  - libwebkit2gtk-4.1-0
+recommends:
+  - docker.io | docker-ce
+  - pkexec | policykit-1
+# The root helper: set up at the first install, refreshed at each upgrade (docs/security.md).
+scripts:
+  postinstall: desktop/packaging/linux/postinst.sh
+  preremove: desktop/packaging/linux/prerm.sh
+contents:
+  - src: ${STAGE}/knoll-desktop
+    dst: /usr/bin/knoll-desktop
+    file_info: {mode: 0755}
+  - src: ${STAGE}/knoll
+    dst: /usr/bin/knoll
+    file_info: {mode: 0755}
+  - src: desktop/packaging/linux/com.mburakdonmez.knoll.desktop
+    dst: /usr/share/applications/com.mburakdonmez.knoll.desktop
+  - src: desktop/build/hicolor/16x16.png
+    dst: /usr/share/icons/hicolor/16x16/apps/com.mburakdonmez.knoll.png
+  - src: desktop/build/hicolor/24x24.png
+    dst: /usr/share/icons/hicolor/24x24/apps/com.mburakdonmez.knoll.png
+  - src: desktop/build/hicolor/32x32.png
+    dst: /usr/share/icons/hicolor/32x32/apps/com.mburakdonmez.knoll.png
+  - src: desktop/build/hicolor/48x48.png
+    dst: /usr/share/icons/hicolor/48x48/apps/com.mburakdonmez.knoll.png
+  - src: desktop/build/hicolor/64x64.png
+    dst: /usr/share/icons/hicolor/64x64/apps/com.mburakdonmez.knoll.png
+  - src: desktop/build/hicolor/128x128.png
+    dst: /usr/share/icons/hicolor/128x128/apps/com.mburakdonmez.knoll.png
+  - src: desktop/build/hicolor/256x256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/com.mburakdonmez.knoll.png
+  - src: desktop/build/hicolor/512x512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/com.mburakdonmez.knoll.png
+  - src: desktop/assets/icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/com.mburakdonmez.knoll.svg
+  - src: LICENSE
+    dst: /usr/share/doc/knoll/LICENSE
+  - src: NOTICE
+    dst: /usr/share/doc/knoll/NOTICE
+  - src: THIRD_PARTY_LICENSES
+    dst: /usr/share/doc/knoll/THIRD_PARTY_LICENSES

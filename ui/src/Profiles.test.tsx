@@ -1,0 +1,191 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { App } from './App'
+import { LOCAL_TOKEN_KEY } from './api/token'
+import type { NodeLink, NodeSummary, Profile, Settings } from './api/types'
+import { json, mockFetch, nodeEngine, type Routes } from './test/helpers'
+
+const profile = (name: string, email: string, host: string, over: Partial<Profile> = {}): Profile => ({
+  name,
+  relay_url: `https://${host}`,
+  user: { id: email, email, email_verified: true },
+  current: false,
+  valid: true,
+  ...over,
+})
+
+const node = (over: Partial<NodeSummary>): NodeSummary => ({
+  id: 'n1',
+  ref: 'n1',
+  name: 'studio',
+  os: 'darwin',
+  arch: 'arm64',
+  online: true,
+  local: true,
+  via: 'local',
+  dens: { running: 0, total: 0 },
+  default_engine: 'docker',
+  engines: [nodeEngine({ kinds: ['shell'] })],
+  ready: true,
+  images: [],
+  ...over,
+})
+
+const SETTINGS: Settings = { node_name: 'studio', default_runtime: 'auto', onboarded: true, runner_enabled: true }
+
+function localApp(path: string, routes: Routes) {
+  sessionStorage.setItem(LOCAL_TOKEN_KEY, 't')
+  window.history.replaceState(null, '', path)
+  const calls = mockFetch({
+    'GET /api/v1/me': () => json(200, { context: 'local', version: 't' }),
+    'GET /api/v1/settings': () => json(200, SETTINGS),
+    'GET /api/v1/nodes': () => json(200, [node({})]),
+    'GET /api/v1/links': () => json(200, []),
+    ...routes,
+  })
+  render(<App />)
+  return calls
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  window.history.replaceState(null, '', '/')
+})
+
+describe('profile switcher', () => {
+  it('lists relay host, email and validity, and makes another profile current', async () => {
+    let current = 'a@x.org@relay.example.org'
+    const list = () => [
+      profile('a@x.org@relay.example.org', 'a@x.org', 'relay.example.org', { current: current.startsWith('a@') }),
+      profile('b@example.org@home.example.org', 'b@example.org', 'home.example.org', { current: current.startsWith('b@') }),
+      profile('old@x.org@relay.example.org', 'old@x.org', 'relay.example.org', { valid: false }),
+    ]
+    const calls = localApp('/nodes', {
+      'GET /api/v1/profiles': () => json(200, list()),
+      'POST /api/v1/profiles/b%40example.org%40home.example.org/use': () => {
+        current = 'b@example.org@home.example.org'
+        return json(200, list()[1])
+      },
+    })
+    const menu = await screen.findByLabelText('Profile: a@x.org. Switch profile')
+    fireEvent.click(menu)
+    const items = screen.getByRole('list', { name: 'Profiles' })
+    expect(within(items).getByText('home.example.org')).toBeTruthy()
+    expect(within(items).getByText('Session expired')).toBeTruthy()
+    fireEvent.click(within(items).getByText('b@example.org'))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/use'))).toBe(true))
+    expect(await screen.findByLabelText('Profile: b@example.org. Switch profile')).toBeTruthy()
+  })
+
+  it('groups nodes by profile and team and routes by ref', async () => {
+    localApp('/nodes', {
+      'GET /api/v1/profiles': () => json(200, []),
+      'GET /api/v1/nodes': () =>
+        json(200, [
+          node({}),
+          node({
+            id: 'n-gpu',
+            ref: 'a@x.org@relay.example.org:t-acme:n-gpu',
+            name: 'gpu-box',
+            local: false,
+            via: 'relay',
+            profile: 'a@x.org@relay.example.org',
+            team_id: 't-acme',
+            team_name: 'Acme',
+            allowed: ['view'],
+          }),
+        ]),
+    })
+    const acme = await screen.findByRole('rowgroup', { name: 'Acme' })
+    const link = within(acme).getByRole('link', { name: 'gpu-box' })
+    expect(link.getAttribute('href')).toBe('/nodes/a%40x.org%40relay.example.org%3At-acme%3An-gpu')
+    expect(within(screen.getByRole('rowgroup', { name: 'This machine' })).getByRole('row', { name: 'studio' })).toBeTruthy()
+  })
+})
+
+describe('add profile', () => {
+  it('signs in with a one-time token', async () => {
+    const calls = localApp('/profiles?add=1', {
+      'GET /api/v1/profiles': () => json(200, []),
+      'POST /api/v1/profiles/login': () => json(200, { profile: profile('a@x.org@r.test', 'a@x.org', 'r.test', { current: true }) }),
+    })
+    const dialog = await screen.findByRole('dialog', { name: 'Add a relay account' })
+    fireEvent.change(within(dialog).getByLabelText(/Relay URL/), { target: { value: 'https://r.test' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'One-time token' }))
+    fireEvent.change(within(dialog).getByLabelText('One-time login token'), { target: { value: ' wl_abc ' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sign in with the token' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ relay_url: 'https://r.test', method: 'token', token: 'wl_abc' }),
+    )
+  })
+
+  it('device login shows the code, opens the approval page and polls until approved', async () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    let polls = 0
+    localApp('/profiles?add=1', {
+      'GET /api/v1/profiles': () => json(200, []),
+      'POST /api/v1/profiles/login': () =>
+        json(200, {
+          device: {
+            device_code: 'dc',
+            user_code: 'ABCD-EFGH',
+            verification_uri: 'https://r.test/device',
+            verification_uri_complete: 'https://r.test/device?code=ABCD-EFGH',
+            expires_in: 600,
+            interval: 1,
+          },
+        }),
+      'POST /api/v1/profiles/login/poll': () => {
+        polls++
+        return polls < 2
+          ? json(428, { error: { code: 'bad_request', message: 'authorization_pending' } })
+          : json(200, { profile: profile('a@x.org@r.test', 'a@x.org', 'r.test') })
+      },
+    })
+    const dialog = await screen.findByRole('dialog', { name: 'Add a relay account' })
+    fireEvent.change(within(dialog).getByLabelText(/Relay URL/), { target: { value: 'https://r.test' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sign in with the browser' }))
+    expect(await within(dialog).findByText('ABCD-EFGH')).toBeTruthy()
+    expect(open).toHaveBeenCalledWith('https://r.test/device?code=ABCD-EFGH', '_blank', 'noopener')
+    await waitFor(() => expect(polls).toBe(2), { timeout: 4000 })
+  })
+})
+
+describe('links', () => {
+  it('Settings lists the teams this machine is shared with; removing one needs the typed team name', async () => {
+    const link: NodeLink = {
+      id: 'l1',
+      relay_url: 'https://relay.example.org',
+      team_id: 't1',
+      team_name: 'Acme',
+      node_id: 'n1',
+      profile: 'a@x.org@relay.example.org',
+      connected: true,
+      created_at: new Date().toISOString(),
+    }
+    const calls = localApp('/links', {
+      'GET /api/v1/profiles': () => json(200, []),
+      'GET /api/v1/links': () => json(200, [link]),
+      'DELETE /api/v1/links/l1': () => new Response(null, { status: 204 }),
+    })
+    // The old Links page redirects to Settings → This machine → Shared with.
+    const section = await screen.findByRole('region', { name: 'Shared with' })
+    expect(window.location.pathname + window.location.hash).toBe('/settings#shared-with')
+    expect(within(section).getByText('Teams that can run dens on this machine.')).toBeTruthy()
+    // The links load after the section shows.
+    expect(await within(section).findByText('Connected')).toBeTruthy()
+    expect(within(section).getByText(/relay\.example\.org/)).toBeTruthy()
+    expect(within(section).getByRole('button', { name: 'Share this machine with a team' })).toBeTruthy()
+    fireEvent.click(within(section).getByRole('button', { name: 'Stop sharing with Acme' }))
+    const dialog = screen.getByRole('dialog', { name: 'Stop sharing' })
+    expect(within(dialog).getByText(/dens that this team created here are deleted/)).toBeTruthy()
+    const confirm = within(dialog).getByRole('button', { name: 'Stop sharing and delete its dens' }) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Acme' } })
+    fireEvent.click(confirm)
+    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/links/l1')).toBe(true))
+  })
+})
