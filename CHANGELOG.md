@@ -8,6 +8,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 - Docs and the tap README: run `brew trust mburakdonmez/knoll` once before `brew install`, because Homebrew asks you to trust third-party taps.
 
+### Security
+
+- Dependencies: Dependabot proposes a version update only when the version is at least 7 days old (security updates are not delayed), and `bun install` in `ui/` skips npm versions younger than 7 days. This gives time to find and pull a malicious release before it reaches Knoll.
+
 ## [0.3.1] - 2026-12-17
 
 ### Added

@@ -35,6 +35,7 @@ The GitHub Actions workflows do not run on a pull request from a fork. So the lo
 - UI: use Bun only (`bun install`, `bun run ...`). Do not use npm, yarn, pnpm or Node.js. Type check and lint must pass with no warnings.
 - Add tests for new behavior. Tests run on your machine, with no network access to outside services.
 - Use the terms of the architecture page: den, node, runtime, relay, team, profile, link. Obey its naming rule in code, UI and docs.
+- Dependencies: use only versions that are at least 7 days old. Dependabot waits 7 days before it proposes a version update (security updates come at once), and `ui/bunfig.toml` makes `bun install` skip npm versions younger than 7 days. For Go modules, check the release date before `go get`.
 
 ## Rules for documentation
 
