@@ -216,8 +216,8 @@ func TestImagesReleaseCheck(t *testing.T) {
 	}
 }
 
-// TestImagesReleasePublishPublished: GitHub does not let a published (immutable) release change
-// its files. publish stops before any upload when images-<imgver> is published, and publishes a
+// TestImagesReleasePublishPublished: the release scripts never change the files of a published
+// release. publish stops before any upload when images-<imgver> is published, and publishes a
 // draft after the tag push and the upload.
 func TestImagesReleasePublishPublished(t *testing.T) {
 	head := headCommit(t)
@@ -239,8 +239,8 @@ func TestImagesReleasePublishPublished(t *testing.T) {
 			if (err == nil) != tc.ok {
 				t.Fatalf("publish: %v, want ok %v\n%s", err, tc.ok, out)
 			}
-			if !tc.ok && !strings.Contains(string(out), "is published, and GitHub does not let a published release change its files") {
-				t.Fatalf("no immutable message:\n%s", out)
+			if !tc.ok && !strings.Contains(string(out), "is published, and the release scripts do not change its files: ") {
+				t.Fatalf("no published message:\n%s", out)
 			}
 			calls, _ := os.ReadFile(filepath.Join(fx.root, "calls"))
 			if string(calls) != tc.calls {

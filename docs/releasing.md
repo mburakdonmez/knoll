@@ -38,7 +38,7 @@ A failure before the publish leaves only a draft. Nobody but the repository memb
 - Select **Re-run failed jobs** in the run. The jobs that passed keep their artifacts. The job `release` uploads only the files that the draft does not have with the same SHA-256.
 - Start a new run with the same version. It builds every file again and replaces the files of the draft that changed.
 
-When the job `release` fails after the publish (for example at GHCR or at the tap), select **Re-run failed jobs**. The release has the same files as the artifacts, so the job continues with GHCR and the tap. A new run stops in `prepare`, because a published release cannot get new files (see [A published release](#a-published-release)).
+When the job `release` fails after the publish (for example at GHCR or at the tap), select **Re-run failed jobs**. The release has the same files as the artifacts. The job takes `SHA256SUMS` and `SHA256SUMS.sig` from the release and signs nothing, so it continues with GHCR and the tap. A new run stops in `prepare`, because a published release cannot get new files (see [A published release](#a-published-release)).
 
 ### Security
 
@@ -149,7 +149,7 @@ The script does these steps:
 
    While the steps run, each file goes to the draft when its step is done, up to 4 files at the same time. A release that is published already gets no file.
    When a step fails, the script stops the other steps and the uploads, and shows the end of the log of the failed step. The draft stays. Nobody but the repository members sees a draft.
-5. It makes sure that each CLI archive has the binary for its OS and CPU, plus `LICENSE`, `NOTICE` and `README.md`, and that no binary is an `UPDATETEST=1` test build. It runs the binary of the machine (macOS arm64 on the Mac, Linux amd64 in the workflow). When it built the images, it makes sure that the manifest lists each image file with its size, and signs the `SHA256SUMS` of the images. Then it writes the `SHA256SUMS` of the release and signs it into `SHA256SUMS.sig` with the release signing key.
+5. It makes sure that each CLI archive has the binary for its OS and CPU, plus `LICENSE`, `NOTICE` and `README.md`, and that no binary is an `UPDATETEST=1` test build. It runs the binary of the machine (macOS arm64 on the Mac, Linux amd64 in the workflow). When it built the images, it makes sure that the manifest lists each image file with its size, and signs the `SHA256SUMS` of the images. Then it writes the `SHA256SUMS` of the release and signs it into `SHA256SUMS.sig` with the release signing key. For a published release, it writes and signs nothing: it uses the `SHA256SUMS` and `SHA256SUMS.sig` of the release (step 3).
 6. When it built the images, it publishes the release `images-<imgver>` first. Else it makes sure again that `images-<imgver>` is complete.
 7. It makes the tag `vx.y.z` on `HEAD` and pushes it. It uploads the files that the release does not have with the same SHA-256 (GitHub gives the SHA-256 of each file), up to 4 at the same time, plus `SHA256SUMS` and `SHA256SUMS.sig`. When an upload fails, for example GitHub ends a stalled upload with HTTP 408 on a slow link, the other files continue, and the script tries the failed files again up to 5 times. After that, run the same command again: it continues with the missing files. When every file is on the release with the SHA-256 of `SHA256SUMS`, it publishes the release.
 8. It writes the Homebrew formula and cask for the release, in the mode that matches the visibility of the Knoll repository, and pushes them to the tap (see [Homebrew tap](#homebrew-tap)).
@@ -158,9 +158,9 @@ Each log line starts with the time, so the log shows how long each part takes.
 
 ### A published release
 
-GitHub does not let a published release change its files, because immutable releases are on for this repository. Nobody can add, replace or remove a file of a published release, or move its tag. So the scripts stop before they build or upload:
+The scripts never change the files of a published release: users and the in-app updater can have them already. When immutable releases are on for the repository, GitHub also refuses the change for each release published after that: nobody can add, replace or remove a file, or move the tag. The messages of the scripts say which applies: the release is immutable, or the setting (`GET /repos/{owner}/{repo}/immutable-releases`) is on or off. A release published before the setting was on is not immutable. So the scripts stop before they build or upload:
 
-- `scripts/release.sh x.y.z` for a published `vx.y.z` continues only when `dist/x.y.z/` has every file of the release with the same SHA-256, for example to finish the GHCR images or the tap after an error. Else it stops at the start.
+- `scripts/release.sh x.y.z` for a published `vx.y.z` downloads `SHA256SUMS` and `SHA256SUMS.sig` from the release and checks the signature. It continues only when `dist/x.y.z/` has every file of the release with the SHA-256 of the release and of its `SHA256SUMS`, for example to finish the GHCR images or the tap after an error. It does not write or sign a new `SHA256SUMS`. Else it stops at the start.
 - `scripts/release.sh` stops at the start when it must build the den images and `images-<imgver>` is published (`--rebuild-images`, or a published `images-<imgver>` that is not complete).
 - `scripts/images-release.sh publish` stops before any upload when `images-<imgver>` is published.
 - The workflow `release` stops in its job `prepare` when the release is published.

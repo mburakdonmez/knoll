@@ -1,7 +1,11 @@
 package scripts
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -51,19 +55,34 @@ func TestReleaseNeedsLinuxHost(t *testing.T) {
 
 // fakeReleaseGh is a gh for release.sh. Each call goes to $FAKE_GH_LOG. A release TAG exists when
 // $FAKE_GH_DIR/TAG.draft exists: "release view --json isDraft" prints its content, "--json assets"
-// prints $FAKE_GH_DIR/TAG.assets. Calls that change GitHub fail.
+// prints $FAKE_GH_DIR/TAG.assets, "--json isImmutable" prints TAG.immutable (default false), and
+// "release download" copies from TAG.files/. "api .../immutable-releases" prints the file
+// immutable-releases, else it fails with HTTP 404. "release edit" succeeds with FAKE_GH_EDIT=1.
+// Other calls that change GitHub fail.
 const fakeReleaseGh = `#!/bin/bash
 echo "$*" >>"$FAKE_GH_LOG"
 case "$1 $2" in
 "auth token") echo test-token ;;
 "repo view") echo "$FAKE_GH_VISIBILITY" ;;
+"api repos/"*/immutable-releases)
+	cat "$FAKE_GH_DIR/immutable-releases" 2>/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
 "release view")
 	f="$FAKE_GH_DIR/$3"
 	[ -f "$f.draft" ] || { echo "release not found" >&2; exit 1; }
 	case "$*" in
 	*isDraft*) cat "$f.draft" ;;
+	*isImmutable*) cat "$f.immutable" 2>/dev/null || echo false ;;
 	*assets*) cat "$f.assets" 2>/dev/null || true ;;
 	esac ;;
+"release download")
+	f="$FAKE_GH_DIR/$3"
+	shift 3
+	out=.
+	while [ $# -gt 0 ]; do
+		case "$1" in -D) out="$2"; shift ;; -p) cp "$f.files/$2" "$out/" || exit 1; shift ;; esac
+		shift
+	done ;;
+"release edit") [ "$FAKE_GH_EDIT" = 1 ] || { echo "fake gh: $*" >&2; exit 3; } ;;
 *) echo "fake gh: $*" >&2; exit 3 ;;
 esac
 `
@@ -91,7 +110,7 @@ func newReleaseRepo(t *testing.T) *releaseRepo {
 		write(t, filepath.Join(r.root, "scripts", f), string(b))
 	}
 	for name, body := range map[string]string{
-		"release-key.sh":    "exit 0",
+		"release-key.sh":    `echo "$*" >>"$FAKE_GH_DIR/release-key.log"`,
 		"release-ghcr.sh":   "exit 0",
 		"release-notes.sh":  "echo notes",
 		"build-images.sh":   "printf 'knoll-image-a.tar.zst\\nknoll-images-abc.json\\n'",
@@ -291,34 +310,167 @@ func TestReleaseTapMode(t *testing.T) {
 	}
 }
 
-// TestReleasePublishedStopsEarly: GitHub does not let a published (immutable) release change its
-// files. release.sh stops before it builds when dist/<version> does not have the files of the
-// published release, and when it must build the images for a published images-<imgver>.
+// TestReleasePublishedStopsEarly: the release scripts never change the files of a published release.
+// release.sh stops before it builds when dist/<version> does not have the files of the published
+// release, and the message names the real immutable releases state. It also stops when it must
+// build the images for a published images-<imgver>.
 func TestReleasePublishedStopsEarly(t *testing.T) {
-	t.Run("app release", func(t *testing.T) {
-		r := newReleaseRepo(t)
-		r.commit(t, me, me, "first")
-		r.published(t, "v0.1.0")
-		out, code := r.release(t, nil, "0.1.0")
-		if code != 1 || !strings.Contains(out, "release v0.1.0 is published, and GitHub does not let a published release change its files") {
-			t.Fatalf("exit %d, want 1 with the immutable message:\n%s", code, out)
-		}
-		if strings.Contains(out, "UI: bun run build") || len(r.ghChanges()) > 0 {
-			t.Fatalf("release.sh built or changed GitHub before it stopped:\n%s\n%v", out, r.ghChanges())
-		}
-	})
+	for _, tc := range []struct{ name, immutable, setting, want string }{
+		{"immutable release", "true", "true", "v0.1.0 is an immutable release, so GitHub refuses any change to its files"},
+		{"older release", "false", "true", "immutable releases are on for mburakdonmez/knoll, but v0.1.0 is not an immutable release"},
+		{"setting off", "false", "", "immutable releases are off for mburakdonmez/knoll"},
+	} {
+		t.Run("app release, "+tc.name, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.commit(t, me, me, "first")
+			r.published(t, "v0.1.0")
+			write(t, filepath.Join(r.ghDir, "v0.1.0.immutable"), tc.immutable+"\n")
+			if tc.setting != "" {
+				write(t, filepath.Join(r.ghDir, "immutable-releases"), tc.setting+"\n")
+			}
+			out, code := r.release(t, nil, "0.1.0")
+			if code != 1 || !strings.Contains(out, "release v0.1.0 is published, and the release scripts do not change its files: "+tc.want) {
+				t.Fatalf("exit %d, want 1 with %q:\n%s", code, tc.want, out)
+			}
+			if strings.Contains(out, "UI: bun run build") || len(r.ghChanges()) > 0 {
+				t.Fatalf("release.sh built or changed GitHub before it stopped:\n%s\n%v", out, r.ghChanges())
+			}
+		})
+	}
 	t.Run("images release", func(t *testing.T) {
 		r := newReleaseRepo(t)
 		r.commit(t, me, me, "first")
 		r.published(t, "images-abc")
 		out, code := r.release(t, []string{"FAKE_IMAGES_STATE=partial"}, "0.1.0")
 		if code != 1 || !strings.Contains(out, "the release images-abc is published") {
-			t.Fatalf("exit %d, want 1 with the immutable message:\n%s", code, out)
+			t.Fatalf("exit %d, want 1 with the published message:\n%s", code, out)
 		}
 		if strings.Contains(out, "UI: bun run build") || len(r.ghChanges()) > 0 {
 			t.Fatalf("release.sh built or changed GitHub before it stopped:\n%s\n%v", out, r.ghChanges())
 		}
 	})
+}
+
+// TestReleasePublishedRerun: "Re-run failed jobs" after the publish (GHCR failed, issue #8) has the
+// files of the release in dist/<version>, but no SHA256SUMS. release.sh takes SHA256SUMS and its
+// signature from the release, signs and uploads nothing, and finishes with GHCR.
+func TestReleasePublishedRerun(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.commit(t, me, me, "first")
+	r.git(t, "", "tag", "v0.1.0")
+	r.git(t, "", "push", "-q", "origin", "refs/tags/v0.1.0")
+	r.published(t, "v0.1.0")
+	write(t, filepath.Join(r.bin, "file"), "#!/bin/sh\necho 'Mach-O ELF PE32+ x86-64 arm64'\n")
+	if err := os.Chmod(filepath.Join(r.bin, "file"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dist := filepath.Join(r.root, "dist", "0.1.0")
+	files := map[string][]byte{}
+	for _, osArch := range []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"} {
+		if strings.HasPrefix(osArch, "windows") {
+			files["knoll_0.1.0_"+osArch+".zip"] = cliArchive(t, true)
+		} else {
+			files["knoll_0.1.0_"+osArch+".tar.gz"] = cliArchive(t, false)
+		}
+	}
+	for _, name := range []string{"Knoll-0.1.0-macos-universal.dmg", "Knoll-0.1.0-macos-universal.zip", "Knoll-0.1.0-windows-amd64-setup.exe",
+		"Knoll-0.1.0-windows-amd64.zip", "knoll_0.1.0_amd64.deb", "Knoll-0.1.0-linux-x86_64.AppImage"} {
+		files[name] = []byte(name + " content\n")
+	}
+	for _, name := range []string{"install.sh", "install.ps1"} {
+		b, err := os.ReadFile(filepath.Join(r.root, "scripts", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = b
+	}
+	var sums, assets strings.Builder
+	for name, b := range files {
+		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(b), name)
+		if !strings.HasPrefix(name, "install.") {
+			write(t, filepath.Join(dist, name), string(b))
+		}
+	}
+	files["SHA256SUMS"] = []byte(sums.String())
+	files["SHA256SUMS.sig"] = []byte("the signature on the release\n")
+	for _, name := range []string{"SHA256SUMS", "SHA256SUMS.sig"} {
+		write(t, filepath.Join(r.ghDir, "v0.1.0.files", name), string(files[name]))
+	}
+	for name, b := range files {
+		fmt.Fprintf(&assets, "%s %d sha256:%x\n", name, len(b), sha256.Sum256(b))
+	}
+	write(t, filepath.Join(r.ghDir, "v0.1.0.assets"), assets.String())
+	write(t, filepath.Join(dist, ".checks"), "")
+
+	out, code := r.release(t, []string{"FAKE_GH_EDIT=1"}, "--skip-tap", "0.1.0")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0:\n%s", code, out)
+	}
+	for _, c := range r.ghChanges() {
+		if !strings.HasPrefix(c, "release edit v0.1.0 ") {
+			t.Errorf("gh %s, want only release edit on a published release", c)
+		}
+	}
+	for _, name := range []string{"SHA256SUMS", "SHA256SUMS.sig"} {
+		b, err := os.ReadFile(filepath.Join(dist, name))
+		if err != nil || !bytes.Equal(b, files[name]) {
+			t.Errorf("dist/0.1.0/%s is not the file of the release (%v):\n%s", name, err, b)
+		}
+	}
+	keyLog, _ := os.ReadFile(filepath.Join(r.ghDir, "release-key.log"))
+	if !strings.Contains(string(keyLog), "verify ") || !strings.Contains(string(keyLog), "/dist/0.1.0/SHA256SUMS\n") || strings.Contains(string(keyLog), "sign ") {
+		t.Errorf("release-key.sh calls %q, want a verify of the SHA256SUMS of the release and no sign", keyLog)
+	}
+}
+
+// cliArchive is a CLI archive of v0.1.0: a knoll script that prints its version, LICENSE, NOTICE and README.md.
+func cliArchive(t *testing.T, isZip bool) []byte {
+	t.Helper()
+	entries := []struct {
+		name, body string
+		mode       int64
+	}{
+		{"knoll", "#!/bin/sh\necho 'knoll version v0.1.0'\n", 0o755},
+		{"LICENSE", "license\n", 0o644}, {"NOTICE", "notice\n", 0o644}, {"README.md", "readme\n", 0o644},
+	}
+	var buf bytes.Buffer
+	if isZip {
+		zw := zip.NewWriter(&buf)
+		for _, e := range entries {
+			name := e.name
+			if name == "knoll" {
+				name = "knoll.exe"
+			}
+			w, err := zw.Create("knoll/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: "knoll/" + e.name, Mode: e.mode, Size: int64(len(e.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 // TestReleasePreflight: --preflight (the job prepare of the release workflow) prints the decisions
