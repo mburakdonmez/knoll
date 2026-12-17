@@ -1,10 +1,15 @@
 # Weekly version updates in few pull requests: one group for each ecosystem.
+# Cooldown: a version must be at least 7 days old before Dependabot proposes it (supply chain
+# protection: most malicious releases are found and pulled within days). Security updates are
+# not delayed: the cooldown applies to version updates only.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 2
     groups:
       go:
@@ -13,6 +18,8 @@ updates:
     directory: /ui
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 2
     groups:
       ui:
@@ -25,6 +32,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 2
     groups:
       actions:
@@ -39,6 +48,8 @@ updates:
       - /images/desktop
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 2
     groups:
       images:
