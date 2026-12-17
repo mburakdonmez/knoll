@@ -70,6 +70,28 @@ remote_tag_commit() {
 # push_tag TAG pushes the local tag TAG to KNOLL_TAG_URL (the workflow: SSH with the tag deploy key), else to origin.
 push_tag() { git push -q "${KNOLL_TAG_URL:-origin}" "refs/tags/$1"; }
 
+# published_why REPO TAG prints why the scripts keep the files of the published release TAG, with the setting of
+# GET /repos/REPO/immutable-releases (404: off; it needs admin read, which the job token lacks).
+published_why() {
+	local out
+	if [ "$(gh release view "$2" -R "$1" --json isImmutable --jq .isImmutable 2>/dev/null)" = true ]; then
+		echo "$2 is an immutable release, so GitHub refuses any change to its files"
+		return
+	fi
+	if out="$(gh api "repos/$1/immutable-releases" --jq .enabled 2>&1)"; then
+		if [ "$out" = true ]; then
+			out="immutable releases are on for $1, but $2 is not an immutable release (it was published before)"
+		else
+			out="immutable releases are off for $1"
+		fi
+	elif grep -q 'HTTP 404' <<<"$out"; then
+		out="immutable releases are off for $1"
+	else
+		out="the immutable releases setting of $1 is unknown ($(head -n 1 <<<"$out"))"
+	fi
+	echo "$out, and users and the in-app updater can have the files of $2 already"
+}
+
 # Parallel steps: step_start NAME LOG CMD... runs CMD in the background with its output in LOG.
 # steps_wait waits for all of them. When one fails, it stops the others, shows the end of the
 # log of the failed step and returns 1. bash 3.2 has no "wait -n", so it polls.

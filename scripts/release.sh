@@ -234,19 +234,34 @@ is_published() {
 	[ "$(gh release view "$1" -R "$REPO" --json isDraft --jq .isDraft 2>/dev/null)" = false ]
 }
 
-# check_published stops early when the release $tag is published and dist/<version> does not have
-# exactly its files: GitHub does not let a published release change its files (immutable releases).
+# in_sums FILE succeeds when $DIST/SHA256SUMS lists FILE with its SHA-256.
+in_sums() {
+	[ "$(awk -v n="$(basename "$1")" '{ sub(/^\*/, "", $2) } $2 == n { print $1 }' "$DIST/SHA256SUMS")" = \
+		"$(shasum -a 256 "$1" | cut -d ' ' -f 1)" ]
+}
+
+# check_published stops early when the published release $tag and dist/<version> differ. It takes SHA256SUMS(.sig) from the
+# release: a run that finishes GHCR or the tap after the publish signs nothing (issue #8).
 check_published() {
-	local have f differ=""
+	local have f out differ=""
 	have="$(uploaded)" || die "cannot read the files of release $tag"
+	if grep -q '^SHA256SUMS ' <<<"$have" && grep -q '^SHA256SUMS\.sig ' <<<"$have"; then
+		gh release download "$tag" -R "$REPO" -D "$DIST" --clobber -p SHA256SUMS -p SHA256SUMS.sig ||
+			die "cannot download SHA256SUMS and SHA256SUMS.sig of release $tag"
+		out="$("$ROOT/scripts/release-key.sh" verify "$DIST/SHA256SUMS" 2>&1)" ||
+			die "SHA256SUMS.sig of the published release $tag does not verify: $out"
+		[ "$(awk '{ sub(/^\*/, "", $2); print $2 }' "$DIST/SHA256SUMS" | sort)" = "$(printf '%s\n' "${assets[@]}" | sort)" ] ||
+			die "SHA256SUMS of the published release $tag does not list exactly the files that release.sh makes for $tag"
+	fi
 	for f in "${assets[@]}" SHA256SUMS SHA256SUMS.sig; do
-		{ [ -s "$DIST/$f" ] && on_release "$have" "$DIST/$f"; } || differ="$differ $f"
+		{ [ -s "$DIST/$f" ] && on_release "$have" "$DIST/$f"; } || { differ="$differ $f"; continue; }
+		case "$f" in SHA256SUMS*) ;; *) in_sums "$DIST/$f" || differ="$differ $f" ;; esac
 	done
 	if [ -z "$differ" ]; then
-		log "release $tag is published, and dist/$version has the same files: nothing to upload"
+		log "release $tag is published, and dist/$version has its files, SHA256SUMS and SHA256SUMS.sig: nothing to upload or sign"
 		return
 	fi
-	die "release $tag is published, and GitHub does not let a published release change its files (immutable releases). These files of dist/$version are missing or not the same as on the release:$differ. Release a new version instead. To finish only the server images or the tap of $tag, see docs/releasing.md (A published release)."
+	die "release $tag is published, and the release scripts do not change its files: $(published_why "$REPO" "$tag"). These files of dist/$version are missing or not the same as on the release:$differ. Release a new version instead. To finish only the server images or the tap of $tag, see docs/releasing.md (A published release)."
 }
 
 # upload_queue FILE... uploads the FILEs the release lacks, up to $upload_jobs at a time, each once its step moved it
@@ -409,16 +424,16 @@ fi
 rm -f "$DIST.images-check"
 log "images: $images_action $images_tag ($images_why)"
 if [ "$images_action" = build ] && is_published "$images_tag"; then
-	need_publish "the release $images_tag is published ($images_why), and GitHub does not let a published release change its files (immutable releases). Change the image sources, so that the images version changes, or run without --rebuild-images."
+	need_publish "the release $images_tag is published ($images_why), and the release scripts do not change its files: $(published_why "$REPO" "$images_tag"). Change the image sources, so that the images version changes, or run without --rebuild-images."
 fi
 
-# --preflight: the decisions for the release workflow, on stdout. A published release cannot get
-# the files of a new build (immutable releases).
+# --preflight: the decisions for the release workflow, on stdout. A new build never changes the
+# files of a published release.
 if [ "$preflight" = 1 ]; then
 	state=skip
 	if [ "$skip_upload" = 0 ] && [ "$dry_run" = 0 ]; then
 		state="$(release_state)"
-		[ "$state" != published ] || die "release $tag is published, and GitHub does not let a published release change its files (immutable releases). A new build cannot finish it. To finish its GHCR images or its tap, re-run the failed jobs of the workflow run that published it, or see docs/releasing.md (A published release)."
+		[ "$state" != published ] || die "release $tag is published, and the release scripts do not change its files: $(published_why "$REPO" "$tag"). A new build cannot finish it. To finish its GHCR images or its tap, re-run the failed jobs of the workflow run that published it, or see docs/releasing.md (A published release)."
 	fi
 	log "preflight: release $tag: $state, images: $images_action $images_tag"
 	printf 'version=%s\nimgver=%s\nimages=%s\nrelease=%s\n' "$version" "$imgver" "$images_action" "$state"
@@ -576,9 +591,13 @@ if [ "$images_action" = build ]; then
 fi
 log "assets: ${#assets[@]} files, CLI binaries match their OS and CPU"
 
-(cd "$DIST" && shasum -a 256 "${assets[@]}" >SHA256SUMS)
-log "signing SHA256SUMS with the release signing key"
-"$ROOT/scripts/release-key.sh" sign "$DIST/SHA256SUMS" >&2
+if [ "$release" = published ]; then
+	log "SHA256SUMS and SHA256SUMS.sig: the files of the published release $tag"
+else
+	(cd "$DIST" && shasum -a 256 "${assets[@]}" >SHA256SUMS)
+	log "signing SHA256SUMS with the release signing key"
+	"$ROOT/scripts/release-key.sh" sign "$DIST/SHA256SUMS" >&2
+fi
 
 if [ "$skip_upload" = 1 ]; then
 	log "built $tag in $DIST, images: $images_action $images_tag, in $(($(date +%s) - started)) s (--skip-upload: no tag, no release)"

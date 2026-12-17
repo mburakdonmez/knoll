@@ -22,7 +22,7 @@ Usage: scripts/images-release.sh check
   publish DIR   push the annotated tag images-<imgver> (signed when git signs tags), upload the signed
                 files of DIR to images-<imgver> (made when missing, or a draft that
                 it publishes), then check. It stops when images-<imgver> is published already:
-                GitHub does not let a published release change its files (immutable releases).
+                the release scripts never change the files of a published release.
   migrate TAG   publish images-<imgver> from the image files of the app release TAG (for
                 example v0.2.6): download, verify the signature and the checksums, sign a
                 new SHA256SUMS, publish. Builds nothing.
@@ -154,7 +154,7 @@ tag_images() {
 
 # publish_dir DIR uploads the signed files of DIR. The tag goes on the last commit that changed the
 # image sources, so GitHub lists the images release before the app release that first uses it.
-# A published release cannot change (immutable releases): it stops before any upload.
+# A published release keeps its files: it stops before any upload.
 publish_dir() {
 	local dir="$1" f target state draft
 	for f in "${files[@]}" SHA256SUMS SHA256SUMS.sig; do [ -s "$dir/$f" ] || die "$dir has no $f: run sign first"; done
@@ -165,7 +165,7 @@ publish_dir() {
 	target="${KNOLL_IMAGES_TARGET:-$(git log -1 --format=%H HEAD -- images/desktop images/shell)}"
 	# The tag comes first: GitHub never makes it with the job token, which the tag ruleset refuses.
 	if draft="$(gh release view "$tag" -R "$REPO" --json isDraft --jq .isDraft 2>/dev/null)"; then
-		[ "$draft" = true ] || die "the release $tag is published, and GitHub does not let a published release change its files (immutable releases). Change the image sources, so that the images version changes."
+		[ "$draft" = true ] || die "the release $tag is published, and the release scripts do not change its files: $(published_why "$REPO" "$tag"). Change the image sources, so that the images version changes."
 		tag_images "$target"
 		log "images: upload to the draft $tag"
 		gh release upload "$tag" -R "$REPO" --clobber "${paths[@]}"
