@@ -44,10 +44,30 @@ When the job `release` fails after the publish (for example at GHCR or at the ta
 
 - Only a user with write access can start a workflow by hand. The workflows run on a push to `main`, on a pull request, and by hand. No workflow uses `pull_request_target`.
 - A pull request from a fork runs nothing: each job of `ci` skips it, and the repository asks for approval before a workflow of an outside contributor runs.
-- Each job has only the permissions that it needs. The build jobs read only. Only the job `release` gets `contents: write` (the draft) and `packages: write` (GHCR, with the `GITHUB_TOKEN` of the job). It pushes the tags `v*` and `images-*` over SSH with the deploy key of `KNOLL_TAG_DEPLOY_KEY`, never with the `GITHUB_TOKEN`: the tag ruleset lets only the admin and deploy keys create these tags.
+- Each job has only the permissions that it needs. The build jobs read only. Only the job `release` gets `contents: write` (the draft) and `packages: write` (GHCR, with the `GITHUB_TOKEN` of the job). It pushes the tags `v*` and `images-*` over SSH with the deploy key of `KNOLL_TAG_DEPLOY_KEY`, never with the `GITHUB_TOKEN`: the tag ruleset lets only the admin and deploy keys create these tags. The job `regenerate` of the workflow `dependabot-licenses` gets `contents: write` and `actions: write` only for a Dependabot pull request (see [Dependabot pull requests](#dependabot-pull-requests)).
 - The release secrets are only in the environment `release`. Only the job `release` uses it. The job waits for the approval of `mburakdonmez`, and the environment accepts only `main` and the tags `v*`. A dry run never uses the environment.
 - The workflows use only actions of GitHub: `actions/checkout`, `actions/setup-go`, `actions/upload-artifact` and `actions/download-artifact`. Each one is pinned to a full commit SHA, with its version in a comment. Bun comes from its GitHub release, checked with the SHA-256 in `.github/actions/setup-bun/action.yml`. QEMU comes from the Ubuntu archive. `scripts/release-ghcr.sh` logs in to GHCR with `docker login --password-stdin`.
 - The job `release` writes each key to a file with mode 0600 in `$RUNNER_TEMP/keys`, and removes the folder at the end, also after a failure. No key goes to a command line or to the log.
+
+### Dependabot pull requests
+
+A Dependabot pull request that changes `go.mod`, `go.sum`, `ui/package.json` or `ui/bun.lock` must also change `THIRD_PARTY_LICENSES` and `NOTICE`. Else `scripts/third-party-licenses.sh --check` in `ci` fails. The workflow `dependabot-licenses` (`.github/workflows/dependabot-licenses.yml`) adds this change:
+
+1. It runs only when Dependabot pushed the commit (`github.actor` is `dependabot[bot]`), Dependabot opened the pull request, and the branch is a `dependabot/` branch of this repository.
+2. It installs the UI packages with `bun install --frozen-lockfile --ignore-scripts` and runs `scripts/third-party-licenses.sh`. No code of a dependency runs: no install script, no build, no test. The script only reads the module and package files.
+3. When the two files changed, it pushes one commit to the Dependabot branch with the `GITHUB_TOKEN`. The commit message has `[dependabot skip]`, so Dependabot can still rebase the branch. The next push of Dependabot starts the workflow again.
+4. A push with the `GITHUB_TOKEN` starts no `pull_request` run. So the job starts `ci` on the branch with `workflow_dispatch`. The checks of this run show on the new commit of the pull request.
+
+Why it is safe:
+
+- A workflow that Dependabot starts gets a read-only `GITHUB_TOKEN` and no Actions secrets. The `permissions` key of the job gives the token more access ([GitHub docs: Changing `GITHUB_TOKEN` permissions](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions#changing-github_token-permissions)). The workflow uses no secret.
+- The token has `contents: write` only in a job that runs no dependency code, and only the push step reads it. The checkout keeps no credentials, and the job uses no module cache.
+- A pull request from a fork, or a push by another user to a Dependabot branch, skips the job.
+- Events of the `GITHUB_TOKEN` start no new workflow run, except `workflow_dispatch` and `repository_dispatch` ([GitHub docs: Triggering a workflow from a workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)). So the push cannot start the workflow again in a loop.
+
+GitHub can also make a `pull_request` run of `ci` for the new commit. This run waits for an approval in the pull request. The `workflow_dispatch` run already checks the same commit, so you do not have to approve it.
+
+When the job fails, read its log. When Dependabot pushed again during the run, the push of the job fails, and the run for the new commit of Dependabot makes the files. To make the files by hand, run the commands in [Make the files again](licenses.md#make-the-files-again) on the branch and push.
 
 ### One-time setup
 

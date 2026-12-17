@@ -73,6 +73,7 @@ scripts/third-party-licenses.sh --check   # change nothing, fail when a file is 
 The checks:
 
 - The workflow `ci` runs `scripts/third-party-licenses.sh --check`.
+- The workflow `dependabot-licenses` makes the two files again for a Dependabot pull request and pushes them to its branch. See [Dependabot pull requests](releasing.md#dependabot-pull-requests).
 - `go test ./scripts/` fails when a Go module of the release builds or an npm package of the UI bundle is not in `THIRD_PARTY_LICENSES` with its version, when the file lists a component that the programs no longer use, when `NOTICE` does not have the NOTICE file of a component, and when a component has a license that is not allowed.
 - The allowed licenses are in `allowedLicenses` in `scripts/licenses_test.go`: Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unlicense, 0BSD, Zlib, CC0-1.0 and BlueOak-1.0.0. A dependency with another license (for example GPL, AGPL, SSPL or a license that the script does not know) needs a decision before it can go into the programs.
 
