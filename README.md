@@ -78,7 +78,7 @@ The script downloads the archive for your OS and CPU and stops when its SHA-256 
 
 | What | How |
 |---|---|
-| Homebrew (macOS, Linux) | `brew install --formula mburakdonmez/knoll/knoll` (the CLI), `brew install --cask mburakdonmez/knoll/knoll` (the desktop app, macOS) |
+| Homebrew (macOS, Linux) | `brew trust mburakdonmez/knoll` once (Homebrew asks you to trust third-party taps), then `brew install --formula mburakdonmez/knoll/knoll` (the CLI) or `brew install --cask mburakdonmez/knoll/knoll` (the desktop app, macOS) |
 | Desktop app | From the [latest release](https://github.com/mburakdonmez/knoll/releases/latest): `.dmg` (macOS), `-setup.exe` (Windows), `.deb` or `.AppImage` (Linux) |
 | Docker | `ghcr.io/mburakdonmez/knoll`, for a relay or a node in a container: see [Self-hosting](docs/self-hosting.md) |
 | From source | Go 1.26 or later and [Bun](https://bun.sh): `make build` writes `bin/knoll`, `make desktop` writes the desktop app |

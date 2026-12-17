@@ -4,6 +4,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- Docs and the tap README: run `brew trust mburakdonmez/knoll` once before `brew install`, because Homebrew asks you to trust third-party taps.
+
 ## [0.3.1] - 2026-12-17
 
 ### Added
