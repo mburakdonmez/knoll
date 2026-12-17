@@ -73,6 +73,23 @@ func waitEntrance(t *testing.T, r *Runner, listen, eid, want string) model.Entra
 	}
 }
 
+// waitEntranceCounts waits until the listening entrance has counted the traffic: the counters
+// are updated after the proxied connection closes, so a read right after the echo can miss them.
+func waitEntranceCounts(t *testing.T, r *Runner, listen, eid string, ok func(model.Entrance) bool) model.Entrance {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := waitEntrance(t, r, listen, eid, model.ForwardListening)
+		if ok(got) {
+			return got
+		}
+		if time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func waitListener(t *testing.T, f *fakeBackend, cid, proto string, port int) *fakeListener {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -158,7 +175,7 @@ func TestEntrancesSameNode(t *testing.T) {
 	}
 	l := waitListener(t, f, appCID, "tcp", 5433)
 	echoThrough(t, l.addr(), "hello")
-	if got := waitEntrance(t, r, app.ID, e.ID, model.ForwardListening); got.BytesIn != 5 || got.BytesOut != 5 {
+	if got := waitEntranceCounts(t, r, app.ID, e.ID, func(e model.Entrance) bool { return e.BytesIn == 5 && e.BytesOut == 5 }); got.BytesIn != 5 || got.BytesOut != 5 {
 		t.Fatalf("bytes %+v", got)
 	}
 	for _, id := range []string{app.ID, db.ID} {
@@ -491,7 +508,7 @@ func TestEntranceUDPAndHold(t *testing.T) {
 	if n, err := c.Read(buf); err != nil || string(buf[:n]) != "query" {
 		t.Fatalf("udp echo %q %v", buf[:n], err)
 	}
-	if got := waitEntrance(t, r, app.ID, e.ID, model.ForwardListening); got.Flows != 1 || got.BytesIn != 5 || got.BytesOut != 5 {
+	if got := waitEntranceCounts(t, r, app.ID, e.ID, func(e model.Entrance) bool { return e.Flows == 1 && e.BytesIn == 5 && e.BytesOut == 5 }); got.Flows != 1 || got.BytesIn != 5 || got.BytesOut != 5 {
 		t.Fatalf("udp entrance %+v", got)
 	}
 	// The idle flow ends and the listener forgets it.

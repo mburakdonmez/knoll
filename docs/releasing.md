@@ -405,6 +405,7 @@ The formula and the cask use the release download URL of each file (`https://git
 
 ```sh
 brew tap mburakdonmez/knoll
+brew trust mburakdonmez/knoll                     # once
 brew install --formula mburakdonmez/knoll/knoll   # the CLI
 brew install --cask mburakdonmez/knoll/knoll      # the desktop app
 ```
@@ -418,6 +419,7 @@ A user installs Knoll with these commands. Git must be able to sign in to GitHub
 ```sh
 export HOMEBREW_GITHUB_API_TOKEN="$(gh auth token)"
 brew tap mburakdonmez/knoll
+brew trust mburakdonmez/knoll                     # once
 brew install --formula mburakdonmez/knoll/knoll   # the CLI
 brew install --cask mburakdonmez/knoll/knoll      # the desktop app
 ```

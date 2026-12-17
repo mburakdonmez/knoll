@@ -26,6 +26,7 @@ The apps are not signed yet. On macOS, if Gatekeeper says that Knoll is damaged 
 
 ```sh
 brew tap mburakdonmez/knoll
+brew trust mburakdonmez/knoll                     # once: Homebrew asks you to trust a third-party tap
 brew install --formula mburakdonmez/knoll/knoll   # the CLI
 brew install --cask mburakdonmez/knoll/knoll      # the desktop app (macOS)
 ```
