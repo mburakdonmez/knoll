@@ -1,0 +1,87 @@
+name: dependabot-licenses
+
+# A Dependabot pull request that changes the Go modules or the UI packages must also change
+# THIRD_PARTY_LICENSES and NOTICE, or the license check of ci fails. This workflow makes the two
+# files again and pushes them to the Dependabot branch (docs/releasing.md, Dependabot pull requests).
+#
+# Security:
+# - The job runs only for a pull request of Dependabot on a branch of this repository, when
+#   Dependabot pushed the commit. A workflow that Dependabot starts gets no Actions secrets and a
+#   read-only GITHUB_TOKEN; the job asks for contents: write and actions: write
+#   (https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions).
+# - It runs no code of a dependency: bun install --ignore-scripts runs no install script, and the
+#   script only reads the module and package files (go list, go mod download, no build, no test).
+# - It uses no secret and no module cache. The token is only in the push step.
+# - A push with the GITHUB_TOKEN starts no pull_request run, so the job starts the workflow ci on
+#   the branch by hand (workflow_dispatch). Its checks show on the new commit of the pull request.
+on:
+  pull_request:
+    paths:
+      - go.mod
+      - go.sum
+      - ui/package.json
+      - ui/bun.lock
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  regenerate:
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the two files to the Dependabot branch
+      actions: write # start the workflow ci on the new commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache: false
+      # As in ci: the script needs ui/node_modules, and go list gets the Go modules.
+      - name: make THIRD_PARTY_LICENSES and NOTICE
+        run: |
+          (cd ui && bun install --frozen-lockfile --ignore-scripts)
+          scripts/third-party-licenses.sh
+      - name: push the files and start ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          if git diff --quiet -- THIRD_PARTY_LICENSES NOTICE; then
+            echo "THIRD_PARTY_LICENSES and NOTICE are up to date"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add THIRD_PARTY_LICENSES NOTICE
+          # [dependabot skip]: Dependabot can still rebase the branch over this commit. Its push
+          # starts this workflow again.
+          git commit -q -m 'Make THIRD_PARTY_LICENSES and NOTICE again' \
+            -m 'scripts/third-party-licenses.sh, from the workflow dependabot-licenses. [dependabot skip]'
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          # A fast-forward push only: when Dependabot pushed again, the push fails and the run for
+          # the new commit makes the files.
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push -q "https://github.com/$REPO.git" "HEAD:refs/heads/$BRANCH"
+          gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"
+          echo "::notice::pushed $(git rev-parse --short HEAD) to $BRANCH and started ci on it"
