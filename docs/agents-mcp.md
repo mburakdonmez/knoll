@@ -294,7 +294,7 @@ When the API refuses a call, the tool error tells the agent what to do next:
 | `unauthorized` | Ask the user to sign in again with `knoll login`. |
 | `forbidden` for a node folder (`dir`, `save_on_node_dir`) | Lists the folders the node accepts. Use one of them, or leave the folder out. |
 | Needs a newer Knoll (`needs_upgrade`) | Names the Knoll version the node needs, and the upgrade command. Ask the user to upgrade the node. |
-| Typing takes too long (`bad_request`) | The estimated typing time is over 5 minutes. Split the text, or choose a faster mode. |
+| Typing takes too long (`bad_request`) | The estimated typing time is over 5 minutes. Split the text, or choose a faster mode. `immediate` is the fastest. A shorter wait does not help when the key itself takes longer. |
 
 ## Typing speed
 
@@ -312,7 +312,10 @@ When the API refuses a call, the tool error tells the agent what to do next:
 
 - A field of another mode is an error, for example `delay_ms` with `human`.
 - In mode `human`, these symbols are rare: ``! # $ % & * + < = > ? @ \ ^ _ ` | ~``. With the defaults, the extra wait before a rare symbol is 20 to 80 ms. It does not depend on `pause_ms`. Letters, digits, the other ASCII symbols and all characters outside ASCII have no extra wait.
-- The call returns when the typing ends. The estimated time (the keys times the mean wait, plus the mean pauses and the mean extra waits) must be at most 5 minutes.
+- The call returns when the typing ends. The estimated time must be at most 5 minutes. A longer text fails before the first key.
+- In `fixed` and `human` mode, the node estimates the real time. It counts the mean wait after each key, with the pauses, and the mean extra waits. When a key takes longer than its wait, the node counts the time of the key: 25 ms in gVisor and 7 ms in `runc`, and 12 ms more for a character outside ASCII. The random waits of one run do not change the answer.
+- In `immediate` mode, the limit counts 12 ms for each key, so it never refuses a text of 10,000 characters, the most that one call takes. The real time can be longer: see the measured values below.
+- When the den does not answer, the typing stops with the error `unavailable`. This occurs after 30 s plus 1.5 times the real time, and after 10 minutes at the latest.
 - A cancel stops the typing at once. The node log gives the number of keys it sent.
 - The waits are random from a cryptographic source. Text in `fixed` and `human` mode can have letters, digits, blanks, tabs, new lines (typed as Return) and any Unicode character, but no other control character.
 

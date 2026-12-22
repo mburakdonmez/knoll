@@ -539,7 +539,11 @@ func (r *Runner) Input(ctx context.Context, id string, req model.InputRequest) (
 	if motion.Mode != model.MotionInstant {
 		return r.motionInput(ctx, id, req, motion)
 	}
-	waits := time.Duration(0)
+	keyCost := keyCostRunc
+	if rec.Isolation == model.RuntimeRunsc {
+		keyCost = keyCostRunsc
+	}
+	var took time.Duration // of the keys and their waits
 	var script string
 	switch req.Action {
 	case model.InputType:
@@ -548,23 +552,25 @@ func (r *Runner) Input(ctx context.Context, id string, req model.InputRequest) (
 		out.Keys, out.Mode = len(strings.Fields(req.Keys)), typing.Mode
 	}
 	if typing.Mode != model.TypingImmediate {
-		keyCost := keyCostRunc
-		if rec.Isolation == model.RuntimeRunsc {
-			keyCost = keyCostRunsc
-		}
-		if script, out.Keys, waits, err = typingScript(req, typing, keyCost, typingRand()); err != nil {
+		keys, err := typingKeys(req, typing)
+		if err != nil {
 			return out, err
 		}
+		if err := checkTypingTime(keys, typing, keyCost); err != nil {
+			return out, err
+		}
+		out.Keys = len(keys)
+		script, took = typingScript(keys, typing, keyCost, typingRand())
 		cmd = []string{"xdotool", "-"}
-	} else {
-		waits = typing.TypingEstimate(out.Keys, 0, 0)
+	} else if req.Action == model.InputType || req.Action == model.InputKey {
+		took = immediateTime(req, keyCost)
 	}
 	rec, be, err := r.running(ctx, id)
 	if err != nil {
 		return out, err
 	}
 	r.touch(rec.ID)
-	timeout := 30*time.Second + waits*3/2
+	timeout := inputTimeout(took)
 	marker := randomHex(8)
 	opts := backend.ExecOptions{
 		Cmd: cmd, User: r.displayUser(rec), Timeout: timeout,

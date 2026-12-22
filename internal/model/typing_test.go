@@ -70,13 +70,13 @@ func TestResolveTypingRejects(t *testing.T) {
 
 func TestTypingEstimate(t *testing.T) {
 	ip := func(v int) *int { return &v }
-	if d := (TypingOptions{Mode: TypingFixed, DelayMS: 100}).TypingEstimate(3001, 0, 0); d != 300*time.Second {
+	if d := (TypingOptions{Mode: TypingFixed, DelayMS: 100}).TypingEstimate(3001, 0); d != 300*time.Second {
 		t.Fatalf("fixed: %s", d)
 	}
-	if d := (TypingOptions{Mode: TypingHuman, MinMS: 40, MaxMS: 160, PauseMS: ip(250)}).TypingEstimate(11, 4, 0); d != 1500*time.Millisecond {
+	if d := (TypingOptions{Mode: TypingHuman, MinMS: 40, MaxMS: 160, PauseMS: ip(250)}).TypingEstimate(11, 4); d != 1500*time.Millisecond {
 		t.Fatalf("human: %s", d)
 	}
-	if d := (TypingOptions{Mode: TypingImmediate}).TypingEstimate(10000, 0, 0); d > MaxTypingDuration {
+	if d := (TypingOptions{Mode: TypingImmediate}).TypingEstimate(10000, 0); d > MaxTypingDuration {
 		t.Fatalf("the longest immediate text must fit: %s", d)
 	}
 	if _, err := (InputRequest{Action: InputType, Text: strings.Repeat("a", 3001), Typing: &TypingOptions{Mode: "fixed", DelayMS: 100}}).ResolveTyping(); err != nil {
@@ -131,33 +131,18 @@ func TestTypingRareWaitBounds(t *testing.T) {
 	}
 }
 
-func TestTypingEstimateRare(t *testing.T) {
-	human := TypingOptions{Mode: TypingHuman, MinMS: 40, MaxMS: 160, PauseMS: new(0)}
-	if d := human.TypingEstimate(1, 0, 1); d != 50*time.Millisecond {
-		t.Fatalf("one rare symbol: %s", d)
-	}
-	if d := human.TypingEstimate(11, 0, 4); d != 1200*time.Millisecond {
-		t.Fatalf("4 rare of 11 keys: %s", d)
-	}
-	if d := (TypingOptions{Mode: TypingFixed, DelayMS: 100}).TypingEstimate(11, 0, 4); d != time.Second {
-		t.Fatalf("fixed has no extra wait: %s", d)
-	}
-	if d := (TypingOptions{Mode: TypingImmediate}).TypingEstimate(11, 0, 4); d != 120*time.Millisecond {
-		t.Fatalf("immediate has no extra wait: %s", d)
-	}
-}
-
-// 100 ms a key and 50 ms before a rare symbol: 3001 letters take exactly 5 minutes, and one rare symbol goes over it.
-func TestTypingLimitCountsRare(t *testing.T) {
+// The early check has the count of v0.3.1: 100 ms a key, without the 50 ms before a rare symbol. Only the node knows its
+// version and its key time, so it counts the rest (TestInputTypingLimit in internal/runner).
+func TestResolveTypingLeavesRareToTheNode(t *testing.T) {
 	req := func(text string) InputRequest {
 		return InputRequest{Action: InputType, Text: text, Typing: &TypingOptions{Mode: "human", MinMS: 100, MaxMS: 100, PauseMS: new(0)}}
 	}
-	for _, text := range []string{strings.Repeat("a", 3001), strings.Repeat("a", 3000) + "-", strings.Repeat("&", 2000) + "a"} {
+	for _, text := range []string{strings.Repeat("a", 3001), strings.Repeat("a", 3000) + "-", strings.Repeat("a", 3000) + "&", strings.Repeat("&", 3001)} {
 		if _, err := req(text).ResolveTyping(); err != nil {
 			t.Errorf("%d keys ending in %q: %v", len(text), text[len(text)-1:], err)
 		}
 	}
-	for _, text := range []string{strings.Repeat("a", 3000) + "&", strings.Repeat("&", 2001)} {
+	for _, text := range []string{strings.Repeat("a", 3001) + "&", strings.Repeat("&", 3002)} {
 		if _, err := req(text).ResolveTyping(); err == nil || !strings.Contains(err.Error(), "split the text") {
 			t.Errorf("%d keys ending in %q must be over the limit: %v", len(text), text[len(text)-1:], err)
 		}

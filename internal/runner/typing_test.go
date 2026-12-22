@@ -18,10 +18,20 @@ import (
 
 func seeded() *rand.Rand { return rand.New(rand.NewChaCha8([32]byte{7})) }
 
+// scriptOf gives the script of a request, its key count and its real time.
+func scriptOf(req model.InputRequest, o model.TypingOptions, keyCost time.Duration, rng *rand.Rand) (string, int, time.Duration, error) {
+	keys, err := typingKeys(req, o)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	script, took := typingScript(keys, o, keyCost, rng)
+	return script, len(keys), took, nil
+}
+
 func TestTypingScriptFixed(t *testing.T) {
 	o := model.TypingOptions{Mode: model.TypingFixed, DelayMS: 60}
 	text := "-a \"q\"$\\\r\nü\t😀"
-	got, keys, total, err := typingScript(model.InputRequest{Action: model.InputType, Text: text}, o, 3*time.Millisecond, seeded())
+	got, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: text}, o, 3*time.Millisecond, seeded())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,11 +52,11 @@ func TestTypingScriptHuman(t *testing.T) {
 	pause := 250
 	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: 40, MaxMS: 160, PauseMS: &pause}
 	text := strings.Repeat("ab, cd. ", 50)
-	got, keys, total, err := typingScript(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded())
+	got, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded())
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, _, _, _ := typingScript(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded())
+	again, _, _, _ := scriptOf(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded())
 	if got != again {
 		t.Fatal("the same seed must give the same script")
 	}
@@ -92,7 +102,7 @@ func TestTypingScriptHuman(t *testing.T) {
 
 func TestTypingScriptKeysAndRejects(t *testing.T) {
 	o := model.TypingOptions{Mode: model.TypingFixed, DelayMS: 100}
-	got, keys, _, err := typingScript(model.InputRequest{Action: model.InputKey, Keys: "Control+a , Delete enter"}, o, 0, seeded())
+	got, keys, _, err := scriptOf(model.InputRequest{Action: model.InputKey, Keys: "Control+a , Delete enter"}, o, 0, seeded())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,11 +118,11 @@ func TestTypingScriptKeysAndRejects(t *testing.T) {
 		t.Fatalf("keys %d script %q", keys, lines)
 	}
 	for _, text := range []string{"a\x1bb", "a\x00", "a\x7f", "\u0085"} {
-		if _, _, _, err := typingScript(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded()); Code(err) != model.ErrBadRequest {
+		if _, _, _, err := scriptOf(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded()); Code(err) != model.ErrBadRequest {
 			t.Errorf("%q: want bad_request, got %v", text, err)
 		}
 	}
-	if _, _, _, err := typingScript(model.InputRequest{Action: model.InputKey, Keys: "ctrl+"}, o, 0, seeded()); Code(err) != model.ErrBadRequest {
+	if _, _, _, err := scriptOf(model.InputRequest{Action: model.InputKey, Keys: "ctrl+"}, o, 0, seeded()); Code(err) != model.ErrBadRequest {
 		t.Errorf("bad combo: %v", err)
 	}
 }

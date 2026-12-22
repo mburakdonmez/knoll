@@ -14,7 +14,7 @@ import (
 func humanSleeps(t *testing.T, text string, minMS, maxMS, pauseMS int) []int {
 	t.Helper()
 	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: minMS, MaxMS: maxMS, PauseMS: &pauseMS}
-	script, keys, total, err := typingScript(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded())
+	script, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestTypingRareWaitRange(t *testing.T) {
 // The first sleep has no key before it, so no key cost comes off it. The later ones lose the cost and the hold.
 func TestTypingRareWaitAndKeyCost(t *testing.T) {
 	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: 100, MaxMS: 100, PauseMS: new(0)}
-	got, keys, total, err := typingScript(model.InputRequest{Action: model.InputType, Text: "&ü&"}, o, 25*time.Millisecond, seeded())
+	got, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: "&ü&"}, o, 25*time.Millisecond, seeded())
 	want := "sleep 0.050\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
 		"sleep 0.075\ntype --clearmodifiers --delay 24 -- ü\ngetmouselocation\n" +
 		"sleep 0.113\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n"
@@ -124,13 +124,14 @@ func TestTypingRareWaitAndKeyCost(t *testing.T) {
 // A key that takes longer than the normal wait does not use up the extra wait.
 func TestTypingRareWaitWithShortWaits(t *testing.T) {
 	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: 10, MaxMS: 10, PauseMS: new(0)}
-	got, keys, total, err := typingScript(model.InputRequest{Action: model.InputType, Text: "a&ü&b"}, o, 25*time.Millisecond, seeded())
+	got, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: "a&ü&b"}, o, 25*time.Millisecond, seeded())
 	want := "key --clearmodifiers --delay 0 a\ngetmouselocation\n" +
 		"sleep 0.005\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
 		"type --clearmodifiers --delay 24 -- ü\ngetmouselocation\n" +
 		"sleep 0.005\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
 		"key --clearmodifiers --delay 0 b\ngetmouselocation\n"
-	if err != nil || got != want || keys != 5 || total != 50*time.Millisecond {
+	// The real time: a 25, & 5+25, ü 25+12, & 5+25 ms. b is the last key.
+	if err != nil || got != want || keys != 5 || total != 122*time.Millisecond {
 		t.Fatalf("%d keys, %s, %v, script\n%s\nwant\n%s", keys, total, err, got, want)
 	}
 }
@@ -138,12 +139,12 @@ func TestTypingRareWaitWithShortWaits(t *testing.T) {
 // Only the type action in mode human has the extra wait.
 func TestTypingRareWaitOnlyHumanType(t *testing.T) {
 	human := model.TypingOptions{Mode: model.TypingHuman, MinMS: 100, MaxMS: 100, PauseMS: new(0)}
-	_, _, total, err := typingScript(model.InputRequest{Action: model.InputKey, Keys: "& ampersand ctrl+& a"}, human, 0, seeded())
+	_, _, total, err := scriptOf(model.InputRequest{Action: model.InputKey, Keys: "& ampersand ctrl+& a"}, human, 0, seeded())
 	if err != nil || total != 300*time.Millisecond {
 		t.Fatalf("key sequence: %s %v", total, err)
 	}
 	fixed := model.TypingOptions{Mode: model.TypingFixed, DelayMS: 100}
-	script, _, total, err := typingScript(model.InputRequest{Action: model.InputType, Text: "&&&"}, fixed, 0, seeded())
+	script, _, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: "&&&"}, fixed, 0, seeded())
 	if err != nil || total != 200*time.Millisecond || strings.HasPrefix(script, "sleep") {
 		t.Fatalf("fixed: %s %v %q", total, err, script)
 	}

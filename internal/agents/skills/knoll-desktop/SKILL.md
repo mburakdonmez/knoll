@@ -48,7 +48,7 @@ Rules:
 | `fixed` | `delay_ms`, default 60 | An app that drops fast keys |
 | `human` | `min_ms` 40, `max_ms` 160, `pause_ms` 250 (a pause after a blank or punctuation). A rare symbol such as `&` or `^` gets a longer wait before it (`type_text` only). | A site that watches the typing rhythm |
 
-One call can take at most 5 minutes. For a long text, use `immediate`, or split the text.
+One call can take at most 5 minutes. For a long text, use `immediate` (up to 10,000 characters), or split the text. A very short wait does not always help, because each key also takes time.
 
 ## Mouse motion
 

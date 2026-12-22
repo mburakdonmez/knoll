@@ -363,7 +363,7 @@ func register(s *sdk.Server, src ClientSource) {
 		Name: "type_text",
 		Description: "Type text with the keyboard into the focused window, as if typed by a person. Click the target field first. Use press_keys for Enter, Tab and shortcuts. " +
 			"`typing` sets the wait between keys: immediate (default) for terminals, editors and long text; fixed for apps that drop fast keys; " +
-			"human for sites that watch the typing rhythm. The call returns when the typing ends; it may take at most 5 minutes.",
+			"human for sites that watch the typing rhythm. The call returns when the typing ends; it may take at most 5 minutes. For a long text, use immediate or split the text.",
 		Annotations: acts,
 		InputSchema: schema[typeInput](func(p map[string]*jsonschema.Schema) { typingSchema(p, true) }),
 	}, bind(src, typeText))
