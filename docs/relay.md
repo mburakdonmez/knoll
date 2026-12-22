@@ -135,10 +135,12 @@ When `knoll serve` runs, link changes apply at once. Else the next `knoll serve`
 
 1. On the relay, make the new URL work, and keep the old URL if you can. The relay needs Knoll v0.3.2 or newer.
 2. Set `--public-url` (or `KNOLL_PUBLIC_URL`) of the relay to the new URL, and restart the relay.
-3. On each node, find the link with `knoll link ls`. Then run `knoll link set-url <link id> <new URL>`, or select **Change URL** in **Settings** → **This machine** → **Shared with**.
+3. On each node, find the links of this relay with `knoll link ls`. Each link of the relay needs its own set-url. For each one, run `knoll link set-url <link id> <new URL>`, or select **Change URL** in **Settings** → **This machine** → **Shared with**.
 4. On each machine with a profile of this relay, sign in again with the same profile name: `knoll login --relay <new URL> --name <profile>`. `knoll profile ls` shows the names. `set-url` does not change profiles.
 
-CAUTION: Do not remove the old profile. `knoll profile rm`, `knoll logout` and **Remove** on the Profiles page also remove the links that the profile made, and delete their dens. A sign-in with the same name replaces the profile and keeps the links.
+CAUTION: Do not remove the old profile before you moved all its links. `knoll profile rm`, `knoll logout` and **Remove** on the Profiles page also remove the links that belong to the profile, and delete their dens. A moved link does not belong to a profile with another URL any more, so it stays. A sign-in with the same name replaces the profile and keeps all links.
+
+Do not link the node to the same team again at the old URL. With a profile, `knoll link add` and **Share this machine with a team** refuse this. A pairing code cannot refuse it: it makes a second link, and the moved link cannot connect any more. To repair the moved link, sign in at the new URL and run `knoll link add` with that profile.
 
 The node keeps its place in the team, its node token and its dens. With a running `knoll serve`, the tunnel connects to the new URL at once.
 
@@ -147,8 +149,10 @@ Before the change, the node and the relay prove to each other that they know the
 | Message | What to do |
 |---|---|
 | cannot reach the relay | Examine the URL, the DNS name, the certificate and the firewall. |
+| does not answer now | The relay or its proxy starts, or has a problem. Try again in one minute. |
 | does not know this link | The URL is another relay, or the relay removed this node. Use the URL of the relay of this link. |
-| does not confirm that … is its URL | Do step 2. The relay confirms only its `--public-url` and loopback URLs. |
+| does not confirm that … is its URL | Do step 2. The relay confirms only its `--public-url` and loopback URLs without a path. |
+| is a loopback URL with a path | Use the loopback URL without the path, or the public URL of the relay. |
 | too old to prove | Upgrade the relay to Knoll v0.3.2 or newer. |
 | sends a redirect | Give the final URL of the relay. |
 

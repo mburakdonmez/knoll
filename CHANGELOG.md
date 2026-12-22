@@ -14,6 +14,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 - The human-like mode of the keyboard and the mouse has one name, `human`, in the CLI, MCP, the API, the skills and the docs: `--typing human` and `--motion human`. The old names `fuzzy` (typing) and `realistic` (motion) still work as input. Nodes of older versions also work (#6).
 - Typing mode `human` waits a little longer before a rare symbol such as `&`, `^` or `+`: a random 20 to 80 ms with the defaults. Letters, digits, common symbols and the pauses keep their timing. The extra wait counts for the limit of 5 minutes (#6).
+- `knoll link add` and **Share this machine with a team** with a profile refuse a second link to the same team at another relay URL, because it would stop the first link. Another spelling of the same URL renews the link (#2).
 - `knoll link rm` and **Stop sharing** show the number of dens that they delete, and say so when the number is not known (#2).
 - Docs and the tap README: run `brew trust mburakdonmez/knoll` once before `brew install`, because Homebrew asks you to trust third-party taps.
 - Releases: the messages about a published release say whether the release is immutable and whether immutable releases are on for the repository, instead of always saying that they are on.

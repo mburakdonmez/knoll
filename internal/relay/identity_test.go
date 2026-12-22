@@ -73,7 +73,8 @@ func TestRelayIdentity(t *testing.T) {
 	// A URL that the relay does not vouch for gets no proof, whatever the request headers say.
 	forged := http.Header{"Host": {"relay.example.net"}, "X-Forwarded-Host": {"relay.example.net"}, "X-Forwarded-Proto": {"https"}}
 	for _, u := range []string{"https://relay.example.net", "http://relay.example.com", "https://relay.example.com:8443", "https://relay.example.com/other",
-		"https://relay.example.com.example.net", "https://127.0.0.1.example.net", "https://localhost.example.net", "https://ann@relay.example.com", "nonsense"} {
+		"https://relay.example.com.example.net", "https://127.0.0.1.example.net", "https://localhost.example.net", "https://ann@relay.example.com", "nonsense",
+		"http://127.0.0.1:7780/f/ops/app", "http://localhost:7777/p/x", "http://[::1]:7780/x/"} {
 		code, mac, body := tr.identity(identityRequest(team.ID, "n1", u, reg.NodeToken), forged)
 		if code != 409 || mac != nil || !strings.Contains(body, model.DetailURLNotVouched) {
 			t.Errorf("%s = %d %s, want 409 %s", u, code, body, model.DetailURLNotVouched)

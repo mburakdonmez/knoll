@@ -745,6 +745,9 @@ export function knollMock(): Plugin {
       if (!team) throw new HttpError(404, 'not_found', 'team not found')
       // Linking the same team again renews the link and keeps its id and dens.
       const again = links.find((l) => l.team_id === team.id && relayByUrl(l.relay_url) === relay)
+      const profileUrl = profiles.find((x) => x.name === profile)?.relayUrl
+      if (again && profileUrl && new URL(profileUrl).host !== new URL(again.relay_url).host)
+        throw new HttpError(409, 'conflict', `link ${again.id} already links this node to this team at ${again.relay_url}, but profile ${profile} uses ${profileUrl}`)
       if (again) {
         Object.assign(again, { connected: true, error: undefined, profile: profile ?? again.profile })
         return send(200, again)
@@ -773,7 +776,8 @@ export function knollMock(): Plugin {
       const relay = relayByUrl(to)
       if (new URL(to).protocol !== 'https:') throw new HttpError(400, 'bad_request', `relay URL "${to}": use https`)
       if (relay !== relayByUrl(l.relay_url)) throw new HttpError(409, 'conflict', `the relay at ${to} does not know this link: it is another relay`)
-      Object.assign(l, { relay_url: to, connected: true, error: undefined })
+      const keeps = profiles.some((x) => x.name === l.profile && new URL(x.relayUrl).host === new URL(to).host)
+      Object.assign(l, { relay_url: to, connected: true, error: undefined, profile: keeps ? l.profile : undefined })
       return send(200, l)
     }
     if (ld && method === 'DELETE') {

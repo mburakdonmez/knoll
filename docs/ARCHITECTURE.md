@@ -573,12 +573,16 @@ Absolute paths (`routes_fallback.go`): the catch-all of `RoutesHandler` takes a 
 2. The node reads `GET /api/v1/relay/info` of the new URL without a credential. A relay without the feature `relay_identity` is refused.
 3. The node sends `{team_id, node_id, nonce, url, mac}` to `POST /api/v1/relay/identity`. `nonce` is 32 random bytes. `mac` is an HMAC-SHA256 with the key SHA-256(node token), which the relay stores as `nodes.token_hash`. The relay and the node never send the token or this key.
 4. The relay finds the registration by team and node, and compares `mac` in constant time. An unknown team, an unknown node and a wrong `mac` give the same 401.
-5. The relay answers with its own `mac` over the same fields, only when it vouches for `url`: `url` equals its `--public-url` (both normalized), or the host of `url` is loopback. It never reads the `Host` header or `X-Forwarded-*` for this. Else it answers 409 `url_not_vouched`. Without this rule, a server at another URL could forward the challenge to the real relay and give its answer as its own.
+5. The relay answers with its own `mac` over the same fields, only when it vouches for `url`: `url` equals its `--public-url` (both normalized), or `url` is a loopback URL with an empty path. It never reads the `Host` header or `X-Forwarded-*` for this. Else it answers 409 `url_not_vouched`. Without this rule, a server at another URL could forward the challenge to the real relay and give its answer as its own.
 6. The node compares the answer in constant time, and then saves.
+
+The node refuses a loopback URL with a path (400) before the first request.
 
 The message of each HMAC is the label (`knoll relay identity v1 node` or `knoll relay identity v1 relay`), `team_id`, `node_id`, `nonce` and `url`, each with its length before it as 4 bytes, big-endian. The label keeps a node message from being a relay answer.
 
-The check follows no redirect, takes at most 10 seconds and reads at most 256 KiB of each answer. The save runs under the lock of `config.json`, and only when the relay URL, team, node id and node token of the link are the same as before the check. A link without `owner_id` gets the owner that `linkOwner` finds before the move, because `linkOwner` compares the URL of the profile with the URL of the link.
+The check follows no redirect, takes at most 10 seconds and reads at most 256 KiB of each answer. A 5xx, a 429 and an answer that is not complete give an error that says to try again. The save runs under the lock of `config.json`, and only when the relay URL, team, node id and node token of the link are the same as before the check. A link without `owner_id` gets the owner that `linkOwner` finds before the move, because `linkOwner` compares the URL of the profile with the URL of the link. Then the save clears `profile` of the link, unless the URL of that profile is the new URL. So `DELETE /api/v1/profiles/{name}` of a profile that stays at the old URL does not delete the moved link.
+
+`POST /api/v1/links` with a profile answers 409 before it registers the node, when the node has a link to the same team and only at another URL. A new registration renews the node token, so the first link would lose its access. The comparison uses normalized URLs, and another spelling of the URL renews the link. A pairing code names its team only after the registration, so with a code the node saves a second link and the first one loses its access. A link is never found by its team id alone, because the relay chooses that id.
 
 ## CLI distribution
 

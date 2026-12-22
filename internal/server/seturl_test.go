@@ -104,6 +104,18 @@ func (r *realRelay) link(home, team string) model.NodeLink {
 	return l
 }
 
+// profile saves a profile of the owner that uses the relay at url.
+func (r *realRelay) profile(home, name, url string) {
+	r.t.Helper()
+	ps, err := profiles.Open(home)
+	if err == nil {
+		err = ps.Put(profiles.Entry{Profile: model.Profile{Name: name, RelayURL: url, User: model.User{ID: "u-legacy"}}, Session: r.token})
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func storedLinks(t *testing.T, home string) []StoredLink {
 	t.Helper()
 	fc, err := ReadFileConfig(home)
@@ -265,6 +277,7 @@ func TestSetLinkURLRefusals(t *testing.T) {
 	gone.Close()
 	refuse(gone.URL, 502, "cannot reach the relay")
 	refuse("http://relay.example.com", 400, "--insecure-relay")
+	refuse(r.url+"/p/x", 400, "loopback URL with a path")
 	refuse("ftp://relay.example.com", 400, "https or http")
 	refuse("", 400, "empty")
 	_, err = SetLinkURL(ctx, home, false, "nope", gone.URL)
@@ -282,9 +295,21 @@ func TestSetLinkURLRefusals(t *testing.T) {
 	}
 	edit(func(l *StoredLink) { l.TeamID = team2.ID })
 	refuse(moved.URL, 409, "does not know this link")
-	edit(func(l *StoredLink) { l.TeamID = "" })
-	refuse(moved.URL, 409, "is not known yet")
-	edit(func(l *StoredLink) { l.TeamID = r.team.ID })
+	// No team: `knoll link add` would make a second link, and a start helps only a link with a profile.
+	noTeam := func(profile string, start bool) {
+		t.Helper()
+		edit(func(l *StoredLink) { l.TeamID, l.Profile = "", profile })
+		refuse(moved.URL, 409, "the team of link "+l.ID+" is not known")
+		_, err := SetLinkURL(ctx, home, false, l.ID, moved.URL)
+		if strings.Contains(err.Error(), "link add") || strings.Contains(err.Error(), "knoll serve") != start {
+			t.Fatalf("advice for profile %q = %v", profile, err)
+		}
+	}
+	noTeam("", false)
+	noTeam("gone", false)
+	r.profile(home, "p1", r.url)
+	noTeam("p1", true)
+	edit(func(l *StoredLink) { l.TeamID, l.Profile = r.team.ID, "" })
 
 	// Another link has the new URL and the team.
 	dup := before[0]
@@ -339,10 +364,7 @@ func TestSetLinkURLKeepsLegacyOwner(t *testing.T) {
 	r := newRealRelay(t)
 	home := tempHome(t)
 	l := r.link(home, r.team.ID)
-	ps, _ := profiles.Open(home)
-	if err := ps.Put(profiles.Entry{Profile: model.Profile{Name: "p1", RelayURL: r.url, User: model.User{ID: "u-legacy"}}, Session: r.token}); err != nil {
-		t.Fatal(err)
-	}
+	r.profile(home, "p1", r.url)
 	if err := UpdateFileConfig(home, func(fc *FileConfig) error {
 		fc.Links[0].Profile, fc.Links[0].OwnerID = "p1", ""
 		return nil
@@ -354,6 +376,98 @@ func TestSetLinkURLKeepsLegacyOwner(t *testing.T) {
 	}
 	if got := storedLinks(t, home)[0]; got.OwnerID != "u-legacy" || linkOwner(home, got) != "u-legacy" {
 		t.Fatalf("owner after the move = %q", got.OwnerID)
+	}
+}
+
+// A moved link does not belong to a profile that stays at the old URL: when the user removes
+// that profile, the link and its dens stay. A profile at the new URL keeps the link.
+func TestSetLinkURLOldProfileRemoved(t *testing.T) {
+	nodes := fakeNodes(t)
+	ctx := context.Background()
+	r := newRealRelay(t)
+	cfg := testConfig(t)
+	r.profile(cfg.Home, "old", r.url)
+	s := start(t, cfg)
+	l, err := s.CreateLink(ctx, model.LinkRequest{Profile: "old", Team: r.team.ID})
+	if err != nil || l.Profile != "old" {
+		t.Fatalf("link = %+v, %v", l, err)
+	}
+	var den model.Den
+	if code, body := doHdr(t, "POST", r.url+"/api/v1/nodes/"+l.NodeID+"/api/v1/dens", r.token,
+		map[string]string{"X-Knoll-Team": r.team.ID}, model.CreateDenRequest{Kind: "shell"}, &den); code != 201 {
+		t.Fatalf("create den = %d %s", code, body)
+	}
+	if _, err := s.SetLinkURL(ctx, l.ID, r.at(nil).URL); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteProfileLinks(ctx, "old"); err != nil {
+		t.Fatal(err)
+	}
+	n := nodes.last()
+	n.mu.Lock()
+	_, still := n.dens[den.ID]
+	n.mu.Unlock()
+	if ls := s.Links(); len(ls) != 1 || ls[0].ID != l.ID || !still {
+		t.Fatalf("links = %+v, den stays = %v", ls, still)
+	}
+
+	next := r.at(nil).URL
+	r.profile(cfg.Home, "new", next)
+	if err := UpdateFileConfig(cfg.Home, func(fc *FileConfig) error { fc.Links[0].Profile = "new"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.SetLinkURL(ctx, l.ID, next+"/"); err != nil || got.Profile != "new" {
+		t.Fatalf("move to the URL of the profile = %+v, %v", got, err)
+	}
+}
+
+// After a move, a profile at the old URL must not register the node again: that renews the token and
+// cuts the moved link off. A profile at the URL of a link renews that link, in each spelling of the URL.
+func TestLinkAddAfterMove(t *testing.T) {
+	fakeNodes(t)
+	ctx := context.Background()
+	r := newRealRelay(t)
+	home := tempHome(t)
+	r.profile(home, "p1", r.url)
+	add := func() (model.NodeLink, error) {
+		return AddLink(ctx, home, true, model.LinkRequest{Profile: "p1", Team: r.team.ID})
+	}
+	l, err := add()
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := r.at(nil).URL[len("http://127.0.0.1"):]
+	if _, err := SetLinkURL(ctx, home, true, l.ID, "http://LOCALHOST"+port); err != nil {
+		t.Fatal(err)
+	}
+	newURL, before := "http://localhost"+port, storedLinks(t, home)
+	works := func(l StoredLink) bool {
+		return tunnel.CheckRelayIdentity(ctx, newURL, l.TeamID, l.NodeID, l.NodeToken) == nil
+	}
+
+	_, err = add()
+	for _, want := range []string{"link " + l.ID, newURL, "`knoll link set-url " + l.ID + " " + r.url + "`", "`knoll login --relay " + newURL + " --name p1`"} {
+		wantStatus(t, err, 409, want)
+	}
+	if after := storedLinks(t, home); !reflect.DeepEqual(after, before) || !works(after[0]) {
+		t.Fatalf("a refused add changed the link: %+v", after)
+	}
+
+	if got := heldTokens(home, "http://LOCALHOST"+port, l.NodeID); len(got) != 1 {
+		t.Fatalf("held tokens = %d", len(got))
+	}
+	r.profile(home, "p1", "http://LOCALHOST"+port)
+	if got, err := add(); err != nil || got.ID != l.ID || got.Profile != "p1" || len(storedLinks(t, home)) != 1 {
+		t.Fatalf("add with another spelling = %+v, %v", got, err)
+	}
+
+	// A code names its team only after the registration, so it can make a second link. The profile at the URL of the first one repairs it.
+	second := r.link(home, r.team.ID)
+	if ls := storedLinks(t, home); second.ID == l.ID || len(ls) != 2 || works(ls[0]) {
+		t.Fatalf("links after the code = %+v", ls)
+	}
+	if got, err := add(); err != nil || got.ID != l.ID || !works(storedLinks(t, home)[0]) {
+		t.Fatalf("repair = %+v, %v", got, err)
 	}
 }
 

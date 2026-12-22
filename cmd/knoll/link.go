@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -83,6 +84,7 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 
 	var relay, code string
 	var insecure bool
+	const insecureHelp = "allow an http:// relay URL that is not loopback (env KNOLL_INSECURE_RELAY); when \"knoll serve\" runs, its own setting decides"
 	add := &cobra.Command{
 		Use:   "add",
 		Short: "Link this node to a team: with a profile (--profile/--team) or a pairing code (--relay --code)",
@@ -128,7 +130,7 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 			if hub := localHub(ctx); hub != nil {
 				nl, err := hub.CreateLink(ctx, req)
 				if err != nil {
-					return err
+					return serverDecidesHTTP(err, insecure)
 				}
 				l = *nl
 			} else {
@@ -150,7 +152,7 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 	}
 	add.Flags().StringVar(&relay, "relay", "", "relay base URL (with --code)")
 	add.Flags().StringVar(&code, "code", "", "pairing code from `knoll pair` or the web UI")
-	add.Flags().BoolVar(&insecure, "insecure-relay", false, "allow an http:// relay URL that is not loopback")
+	add.Flags().BoolVar(&insecure, "insecure-relay", false, insecureHelp)
 
 	setURL := &cobra.Command{
 		Use:   "set-url <link id> <url>",
@@ -163,9 +165,13 @@ send the node token before that. If the check fails, nothing changes. The new
 URL must be the public URL of the relay (--public-url of the relay), or a
 loopback URL. The relay needs Knoll v` + model.RelayFeatureSince[model.RelayFeatureIdentity] + ` or newer.
 
+This changes one link. Each link of the relay needs its own set-url.
+
 This does not change the relay URL of a profile. For that, sign in again with
-the same name: knoll login --relay <url> --name <profile>. Do not remove the old
-profile: that also removes the links that it made, and deletes their dens.`,
+the same name: knoll login --relay <url> --name <profile>. A moved link does not
+belong to a profile with another URL any more. Do not remove the old profile
+before you moved all its links: that removes the links that still belong to it,
+and deletes their dens.`,
 		Example: `  knoll link ls
   knoll link set-url 3f9c2a1b7d4e https://relay.example.com`,
 		Args: cobra.ExactArgs(2),
@@ -180,7 +186,7 @@ profile: that also removes the links that it made, and deletes their dens.`,
 			if hub := localHub(ctx); hub != nil {
 				nl, err := hub.SetLinkURL(ctx, args[0], u)
 				if err != nil {
-					return err
+					return serverDecidesHTTP(err, insecure)
 				}
 				l = *nl
 				if !l.Connected {
@@ -203,7 +209,7 @@ profile: that also removes the links that it made, and deletes their dens.`,
 			return nil
 		},
 	}
-	setURL.Flags().BoolVar(&insecure, "insecure-relay", false, "allow an http:// relay URL that is not loopback")
+	setURL.Flags().BoolVar(&insecure, "insecure-relay", false, insecureHelp)
 
 	var yes bool
 	rm := &cobra.Command{
@@ -251,9 +257,18 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 		},
 	}
 	rm.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
-	rm.Flags().BoolVar(&insecure, "insecure-relay", false, "allow an http:// relay URL that is not loopback")
+	rm.Flags().BoolVar(&insecure, "insecure-relay", false, insecureHelp)
 	cmd.AddCommand(ls, add, setURL, rm)
 	return cmd
+}
+
+// serverDecidesHTTP explains a refusal of http by the running server to a user who allowed it for this command.
+// Only that refusal names the flag.
+func serverDecidesHTTP(err error, insecure bool) error {
+	if !(insecure || insecureEnv()) || !strings.Contains(err.Error(), "--insecure-relay") {
+		return err
+	}
+	return fmt.Errorf("%w. The running `knoll serve` uses its own setting, not the flag of this command. Start it with --insecure-relay or KNOLL_INSECURE_RELAY=1", err)
 }
 
 // removeLinkQuestion warns about the dens that a remove of link id deletes. hub is nil when no server runs.

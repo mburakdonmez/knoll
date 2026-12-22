@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -52,6 +53,27 @@ func TestNormalizeRelayURL(t *testing.T) {
 	}
 	if got, err := NormalizeRelayURL("http://relay.example.com/", true); err != nil || got != "http://relay.example.com" {
 		t.Errorf("insecure = %q, %v", got, err)
+	}
+}
+
+func TestVouchesFor(t *testing.T) {
+	const public, local = "https://relay.example.com/knoll", "http://127.0.0.1:7780/knoll"
+	for _, c := range []struct {
+		public, url string
+		want        bool
+	}{
+		{public, "https://Relay.example.com:443/knoll/", true},
+		{public, "https://relay.example.com", false},
+		{public, "http://127.0.0.1:7780", true},
+		{public, "http://127.0.0.1:7780/", true},
+		{public, local, false},
+		{local, local + "/", true}, // the public URL of this relay
+		{local, local + "/f/ops/app", false},
+		{"", "http://localhost:7777/p/x", false},
+	} {
+		if got := VouchesFor(c.public, c.url); got != c.want {
+			t.Errorf("VouchesFor(%q, %q) = %v", c.public, c.url, got)
+		}
 	}
 }
 
@@ -203,6 +225,66 @@ func TestCheckRelayIdentity(t *testing.T) {
 		wantCheckError(t, err, c.status, c.text)
 		if strings.Contains(err.Error(), "REMOTE TEXT") {
 			t.Fatalf("the error repeats text of an unproven server: %v", err)
+		}
+	}
+}
+
+// The node refuses a loopback URL with a path before it sends anything.
+func TestCheckRelayIdentityLoopbackPath(t *testing.T) {
+	s := newIdentityServer(t, []string{model.RelayFeatureIdentity}, func(http.ResponseWriter, model.RelayIdentityRequest) {})
+	wantCheckError(t, CheckRelayIdentity(context.Background(), s.URL+"/p/x", "t1", "n1", "wn_x"), 400, "loopback URL with a path")
+	if got := s.seen(); got != "" {
+		t.Fatalf("the server got:\n%s", got)
+	}
+}
+
+// A relay that starts, or a proxy before it, answers later: the error does not say that the URL is wrong.
+func TestCheckRelayIdentityNotNow(t *testing.T) {
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "REMOTE TEXT", code) }
+	}
+	cut := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = io.WriteString(w, `{"version":`)
+	}
+	stalled := func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}
+	for name, c := range map[string]struct {
+		answer http.HandlerFunc
+		status int
+		text   string
+	}{
+		"502":     {status(502), 502, "does not answer now (HTTP 502). Try again"},
+		"503":     {status(503), 502, "does not answer now (HTTP 503). Try again"},
+		"429":     {status(429), 429, "Wait a minute, then try again"},
+		"cut":     {cut, 502, "does not answer now"},
+		"stalled": {stalled, 502, "does not answer now"},
+	} {
+		for _, path := range []string{"/api/v1/relay/info", "/api/v1/relay/identity"} {
+			t.Run(name+path, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == path {
+						c.answer(w, r)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(model.RelayInfo{Version: "0.3.2", APIFeatures: []string{model.RelayFeatureIdentity}})
+				}))
+				defer srv.Close()
+				ctx := context.Background()
+				if name == "stalled" {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, time.Second)
+					defer cancel()
+				}
+				err := CheckRelayIdentity(ctx, srv.URL, "t1", "n1", "wn_x")
+				wantCheckError(t, err, c.status, c.text)
+				if strings.Contains(err.Error(), "REMOTE TEXT") {
+					t.Fatalf("the error repeats text of an unproven server: %v", err)
+				}
+			})
 		}
 	}
 }

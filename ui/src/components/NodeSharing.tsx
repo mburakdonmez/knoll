@@ -92,7 +92,7 @@ function RemoteSharing({ node }: { node: NodeSummary }) {
           Stop sharing {node.name} with <strong>{removing?.team_name}</strong>?
         </p>
         {/* The node counts only the dens of the link that the request comes through. */}
-        <DeletedDens count={removing?.id === nl.current ? node.dens.total : null} where={`on ${node.name}`} />
+        <DeletedDens count={removing?.id === nl.current ? node.dens.total : null} where={`on ${node.name}`} polled />
         {removing?.id === nl.current && <p>You lose access to the node through this team.</p>}
       </ConfirmDialog>
     </section>

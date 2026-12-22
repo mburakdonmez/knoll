@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	relayhost "github.com/mburakdonmez/knoll/internal/relay"
 	"github.com/mburakdonmez/knoll/internal/server"
 	"github.com/mburakdonmez/knoll/internal/store"
+	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
 // linkedHome is a home with one link to a real relay, and one more URL of that relay.
@@ -67,6 +69,9 @@ func TestLinkSetURL(t *testing.T) {
 	}
 	t.Cleanup(func() { s.Close() })
 	listen := strings.TrimPrefix(s.LocalURL(), "http://")
+	if r := runCLIAt(t, home, listen, "", "link", "set-url", link.ID, "http://relay.example.com", "--insecure-relay"); r.err == nil || !strings.Contains(r.err.Error(), "`knoll serve` uses its own setting") {
+		t.Fatalf("http with the flag and a server without it = %v", r.err)
+	}
 	r = must(t, runCLIAt(t, home, listen, "", "link", "set-url", link.ID, firstURL, "--json"))
 	var got model.NodeLink
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || got.ID != link.ID || got.RelayURL != firstURL || strings.Contains(r.stderr, "Start `knoll serve`") {
@@ -124,6 +129,20 @@ func TestLinkRmWarnsWithoutServer(t *testing.T) {
 	}
 }
 
+// With a running server, --insecure-relay of the command does not count: the error says so.
+func TestLinkAddInsecureWithServer(t *testing.T) {
+	home := tempDir(t)
+	listen := localHubStub(t, home, nil, nil)
+	r := runCLIAt(t, home, listen, "", "link", "add", "--relay", "http://relay.example.com", "--code", "ABCD-EFGH", "--insecure-relay")
+	if r.err == nil || !strings.Contains(r.err.Error(), "`knoll serve` uses its own setting") || !strings.Contains(r.err.Error(), "KNOLL_INSECURE_RELAY=1") {
+		t.Fatalf("add = %v", r.err)
+	}
+	r = runCLIAt(t, home, listen, "", "link", "add", "--relay", "https://relay.example.com", "--code", "ABCD-EFGH", "--insecure-relay")
+	if r.err == nil || strings.Contains(r.err.Error(), "own setting") {
+		t.Fatalf("another refusal = %v", r.err)
+	}
+}
+
 // localHubStub is a running local hub with one link. dens nil: the runner is off.
 func localHubStub(t *testing.T, home string, features []string, dens []model.Den) string {
 	t.Helper()
@@ -150,6 +169,15 @@ func localHubStub(t *testing.T, home string, features []string, dens []model.Den
 	if dens != nil {
 		mux.HandleFunc("GET /api/v1/nodes/n1/api/v1/dens", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, dens) })
 	}
+	mux.HandleFunc("POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
+		var rq model.LinkRequest
+		_ = json.NewDecoder(r.Body).Decode(&rq)
+		_, err := tunnel.CheckRelayURL(rq.RelayURL, false)
+		if err == nil {
+			err = errors.New("the pairing code is wrong")
+		}
+		fail(400, model.ErrBadRequest, err.Error())(w, r)
+	})
 	mux.HandleFunc("/api/", fail(404, model.ErrNotFound, "no such endpoint"))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
