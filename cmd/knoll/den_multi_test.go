@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -333,39 +337,309 @@ func TestDenActionsJSON(t *testing.T) {
 	}
 }
 
+// A command that finds no hub obeys the JSON rule too. The empty --url wins over the one of run.
+func TestDenActionsJSONWithoutAHub(t *testing.T) {
+	for _, a := range denActions {
+		many := "[]\n"
+		if a.cmd == "rm" {
+			many = ""
+		}
+		r := run(t, newHub(t), "", a.cmd, "dev", "desk", "--json", "--url", "")
+		if r.err == nil || !strings.Contains(r.err.Error(), "nothing to talk to") || r.stdout != many {
+			t.Fatalf("%s, two names: %+v", a.cmd, r)
+		}
+		if r = run(t, newHub(t), "", a.cmd, "dev", "--json", "--url", ""); r.err == nil || r.stdout != "" {
+			t.Fatalf("%s, one name: %+v", a.cmd, r)
+		}
+	}
+}
+
+// Text from a node cannot change how the terminal shows the rest of the text.
+func TestDenActionsEscapeTheTextOfANode(t *testing.T) {
+	const (
+		raw     = "x\x1b[2K\ry\u202ez\u2028\n"
+		escaped = `x\x1b[2K\ry\u202ez\u2028\n`
+		normal  = `Büro 開発 🙂 a\b "q"`
+	)
+	textHub := func(t *testing.T, rm bool) *apiclienttest.Hub {
+		hub := apiclienttest.New(t, "tok")
+		hub.AddNode(model.NodeSummary{ID: "n1", Name: "studio", Local: true, Online: true})
+		hub.AddDen("n1", model.Den{ID: devID, Name: raw, Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: rm})
+		hub.AddDen("n1", model.Den{ID: deskID, Name: normal, Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: rm})
+		return hub
+	}
+	clean := func(t *testing.T, r result) {
+		t.Helper()
+		text := r.stdout + r.stderr
+		if r.err != nil {
+			text += r.err.Error()
+		}
+		if i := strings.IndexFunc(text, func(c rune) bool { return c != '\n' && !strconv.IsGraphic(c) }); i >= 0 {
+			t.Fatalf("raw text at %q in %q", text[i:], text)
+		}
+	}
+	for _, a := range denActions {
+		t.Run(a.cmd, func(t *testing.T) {
+			r := run(t, textHub(t, false), "", a.cmd, devID, deskID)
+			if r.err != nil || r.stdout != denLine(a.line, escaped, devID)+denLine(a.line, normal, deskID) {
+				t.Fatalf("output lines: %+v", r)
+			}
+
+			hub := textHub(t, false)
+			hub.FailDen(devID, "den "+raw+" is busy")
+			r = run(t, hub, "", a.cmd, raw, "no"+raw, deskID)
+			clean(t, r)
+			if r.err == nil || r.err.Error() != "could not "+a.verb+" "+escaped+", no"+escaped ||
+				!strings.Contains(r.stderr, escaped+": den "+escaped+" is busy") || !strings.Contains(r.stderr, "no"+escaped+": ") || strings.Count(r.stderr, "\n") != 2 {
+				t.Fatalf("failures: %+v", r)
+			}
+			r = run(t, hub, "", a.cmd, devID)
+			clean(t, r)
+			if r.err == nil || !strings.Contains(r.stderr+r.err.Error(), "den "+escaped+" is busy") {
+				t.Fatalf("failure of one name: %+v", r)
+			}
+		})
+	}
+	t.Run("questions", func(t *testing.T) {
+		onTerminal(t)
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"rm", devID, deskID}, escaped + " (" + devID + "), " + normal + " (" + deskID + ")?"},
+			{[]string{"rm", devID}, "Remove den " + escaped + " ("},
+			{[]string{"stop", devID, deskID}, "Dens " + escaped + " (" + devID + "), " + normal + " (" + deskID + ") are"},
+			{[]string{"stop", devID}, "Den " + escaped + " is"},
+			{[]string{"stop", deskID}, "Den " + normal + " is"},
+		} {
+			r := run(t, textHub(t, true), "n\n", tc.args...)
+			clean(t, r)
+			if r.err == nil || !strings.Contains(r.stderr, tc.want) || questions(r) != 1 {
+				t.Fatalf("%v: %+v", tc.args, r)
+			}
+		}
+	})
+	t.Run("json", func(t *testing.T) {
+		r := run(t, textHub(t, false), "", "stop", devID, "--json")
+		var b model.Den
+		if err := json.Unmarshal([]byte(r.stdout), &b); r.err != nil || err != nil || b.Name != raw {
+			t.Fatalf("JSON has the name as it is: %v %+v", err, r)
+		}
+	})
+	t.Run("the runtime hint stays", func(t *testing.T) {
+		hub := newHub(t)
+		hub.SetNoRuntime(true)
+		if r := run(t, hub, "", "stop", "dev"); r.err == nil || !strings.Contains(r.err.Error(), "\nSet one up: ") {
+			t.Fatalf("got %+v", r)
+		}
+	})
+}
+
+// A den that becomes a --rm den after the question did not get a yes.
+func TestStopReadsAgainTheDensTheQuestionDidNotName(t *testing.T) {
+	onTerminal(t)
+	out := "Stopped and deleted job (" + jobID + ")\nStopped desk (" + deskID + "): stopped\n"
+	check := func(t *testing.T, hub *apiclienttest.Hub, r result) {
+		t.Helper()
+		if r.err == nil || r.err.Error() != "could not stop dev" || r.stdout != out {
+			t.Fatalf("got %+v", r)
+		}
+		if !strings.Contains(r.stderr, "dev: ") || !strings.Contains(r.stderr, "--rm") || questions(r) != 1 {
+			t.Fatalf("stderr %q", r.stderr)
+		}
+		wantCalls(t, hub, "stop "+jobID, "stop "+deskID)
+		if got := hub.DenGets(); !slices.Equal(got, []string{devID, deskID}) {
+			t.Fatalf("dens read again %q", got)
+		}
+	}
+	t.Run("change during the question", func(t *testing.T) {
+		hub := rmHub(t)
+		in := &firstRead{Reader: strings.NewReader("y\n"), f: func() { hub.SetDeleteOnStop("n1", devID, true) }}
+		check(t, hub, runIn(t, context.Background(), hub, in, "stop", "job", "dev", "desk"))
+	})
+	t.Run("change while another den stops", func(t *testing.T) {
+		hub := rmHub(t)
+		hub.OnDenCall(func(call string) {
+			if call == "stop "+jobID {
+				hub.SetDeleteOnStop("n1", devID, true)
+			}
+		})
+		check(t, hub, run(t, hub, "y\n", "stop", "job", "dev", "desk"))
+	})
+	t.Run("no question, no extra request", func(t *testing.T) {
+		for _, args := range [][]string{{"stop", "dev", "desk"}, {"stop", "job", "dev", "--yes"}, {"start", "dev", "desk"}, {"restart", "dev", "job"}, {"rm", "dev", "desk", "--yes"}} {
+			hub := rmHub(t)
+			if r := run(t, hub, "", args...); r.err != nil || len(hub.DenGets()) != 0 {
+				t.Fatalf("%v: dens read again %q, %+v", args, hub.DenGets(), r)
+			}
+		}
+	})
+	t.Run("the question of rm names every den", func(t *testing.T) {
+		hub := rmHub(t)
+		if r := run(t, hub, "y\n", "rm", "dev", "job"); r.err != nil || len(hub.DenGets()) != 0 {
+			t.Fatalf("dens read again %q, %+v", hub.DenGets(), r)
+		}
+	})
+}
+
+// firstRead calls f before the first read: the question is there and waits.
+type firstRead struct {
+	io.Reader
+	once sync.Once
+	f    func()
+}
+
+func (r *firstRead) Read(p []byte) (int, error) {
+	r.once.Do(r.f)
+	return r.Reader.Read(p)
+}
+
+// waitingInput is an input without an answer. asked closes when a question waits for it.
+func waitingInput(t *testing.T) (in io.Reader, typed *io.PipeWriter, asked chan struct{}) {
+	r, w := io.Pipe()
+	t.Cleanup(func() { _ = w.Close() })
+	asked = make(chan struct{})
+	return &firstRead{Reader: r, f: func() { close(asked) }}, w, asked
+}
+
+// interruptSelf sends a real Ctrl-C signal to this process. The test keeps the signal from ending it.
+func interruptSelf(t *testing.T) {
+	t.Helper()
+	p, err := os.FindProcess(os.Getpid())
+	if err == nil {
+		err = p.Signal(os.Interrupt)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func catchInterrupts(t *testing.T) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt)
+	t.Cleanup(func() { signal.Stop(ch) })
+}
+
+// endsAfter waits for the end of a command; after 10 s it closes the input and fails.
+func endsAfter(t *testing.T, done <-chan result, typed io.Closer) result {
+	t.Helper()
+	select {
+	case r := <-done:
+		return r
+	case <-time.After(10 * time.Second):
+		_ = typed.Close()
+		<-done
+		t.Fatal("the command waits for an answer after the interrupt")
+		return result{}
+	}
+}
+
 // Ctrl-C ends the command while it waits for an answer.
 func TestInterruptAtTheQuestion(t *testing.T) {
 	onTerminal(t)
+	catchInterrupts(t)
 	hub := newHub(t)
-	in, typed := io.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	asked := make(chan struct{})
-	inputTTY = func(*cobra.Command) bool {
-		select {
-		case <-asked:
-		default:
-			close(asked)
-		}
-		return true
-	}
+	in, typed, asked := waitingInput(t)
 	done := make(chan result, 1)
-	go func() { done <- runIn(t, ctx, hub, in, "rm", "dev", "desk") }()
+	go func() { done <- runIn(t, context.Background(), hub, in, "rm", "dev", "desk") }()
 	select {
 	case <-asked:
 	case r := <-done:
 		t.Fatalf("no question: %+v", r)
 	}
-	cancel()
-	select {
-	case r := <-done:
-		if r.err == nil || r.stdout != "" {
+	interruptSelf(t)
+	r := endsAfter(t, done, typed)
+	if r.err == nil || r.err.Error() != "canceled" || r.stdout != "" || questions(r) != 1 || !strings.Contains(r.stderr, "Remove these 2 dens") {
+		t.Fatalf("got %+v", r)
+	}
+	wantCalls(t, hub)
+}
+
+// The Ctrl-C that starts the cancel question also ends the context of the
+// command. The question must still wait for its answer.
+func TestCancelQuestionWaitsAfterCtrlC(t *testing.T) {
+	onTerminal(t)
+	catchInterrupts(t)
+	oldInt := interrupts
+	t.Cleanup(func() { interrupts = oldInt })
+
+	// install starts an install that gets Ctrl-C at once, and waits until the question reads its answer.
+	install := func(t *testing.T) (*apiclienttest.Hub, *io.PipeWriter, <-chan result) {
+		hub := newHub(t)
+		hub.SetEngines("n1", []model.Engine{
+			{ID: model.EngineBuiltin, Name: "Built-in (gVisor)", Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionCancel}},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		interrupts = func() (<-chan os.Signal, func()) {
+			cancel()
+			sig := make(chan os.Signal, 1)
+			sig <- os.Interrupt
+			return sig, func() {}
+		}
+		in, typed, asked := waitingInput(t)
+		done := make(chan result, 1)
+		go func() { done <- runRuntimeIn(t, ctx, hub, in, "install", "builtin") }()
+		select {
+		case <-asked:
+		case r := <-done:
+			t.Fatalf("no question: %+v", r)
+		}
+		select {
+		case r := <-done:
+			t.Fatalf("the question did not wait for an answer: %+v", r)
+		case <-time.After(300 * time.Millisecond):
+		}
+		return hub, typed, done
+	}
+	actions := func(hub *apiclienttest.Hub) (out []string) {
+		for _, r := range hub.EngineActions() {
+			out = append(out, r.Action)
+		}
+		return out
+	}
+
+	t.Run("yes", func(t *testing.T) {
+		hub, typed, done := install(t)
+		_, _ = io.WriteString(typed, "y\n")
+		r := endsAfter(t, done, typed)
+		if r.err != nil || !strings.Contains(r.stderr, "Cancel the install of runtime builtin?") || !strings.Contains(r.stderr, "Canceled.") {
 			t.Fatalf("got %+v", r)
 		}
-	case <-time.After(10 * time.Second):
-		_ = typed.Close()
-		<-done
-		t.Fatal("the command waits for an answer after the interrupt")
+		if got := actions(hub); !slices.Equal(got, []string{model.EngineActionInstall, model.EngineActionCancel}) {
+			t.Fatalf("actions %q", got)
+		}
+	})
+	for name, answer := range map[string]func(*testing.T, io.Writer){
+		"no":            func(_ *testing.T, w io.Writer) { _, _ = io.WriteString(w, "n\n") },
+		"second Ctrl-C": func(t *testing.T, _ io.Writer) { interruptSelf(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub, typed, done := install(t)
+			answer(t, typed)
+			r := endsAfter(t, done, typed)
+			if r.err != nil || !strings.Contains(r.stderr, "still installing in the background") {
+				t.Fatalf("got %+v", r)
+			}
+			if got := actions(hub); !slices.Equal(got, []string{model.EngineActionInstall}) {
+				t.Fatalf("actions %q", got)
+			}
+		})
 	}
-	_ = typed.Close()
-	wantCalls(t, hub)
+	t.Run("an answer that is ready counts each time", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		for i := range 200 {
+			cmd := &cobra.Command{}
+			cmd.SetContext(ctx)
+			cmd.SetIn(strings.NewReader("y\ny\n")) // one answer for each question
+			cmd.SetErr(io.Discard)
+			if !askCancel(cmd, "Cancel?") {
+				t.Fatalf("try %d: the answer y did not count", i)
+			}
+			if err := confirm(cmd, false, "Continue?"); err != nil {
+				t.Fatalf("try %d: %v", i, err)
+			}
+		}
+	})
 }

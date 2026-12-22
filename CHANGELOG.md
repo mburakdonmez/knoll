@@ -18,16 +18,17 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - Typing mode `human` waits a little longer before a rare symbol such as `&`, `^` or `+`: a random 20 to 80 ms with the defaults. Letters, digits, common symbols and the pauses keep their timing. The extra wait counts for the limit of 5 minutes (#6).
 - `knoll link add` and **Share this machine with a team** with a profile refuse a second link to the same team at another relay URL, because it would stop the first link. Another spelling of the same URL renews the link (#2).
 - `knoll link rm` and **Stop sharing** show the number of dens that they delete, and say so when the number is not known (#2).
-- CLI: `knoll den rm` asks once on a terminal and names every den that it removes. Without a terminal it removes the dens without a question, as before (#4).
-- CLI: `knoll den stop` with several dens asks once before it deletes the dens made with `--rm`. Without a yes it stops no den (#4).
+- CLI: `knoll den rm` asks once on a terminal and names every den that it removes. Without a terminal it removes the dens without a question, as before. A script that a person starts in a terminal has that terminal as its input, so `den rm` now asks there: add `--yes` to such a script (#4).
+- CLI: `knoll den stop` with several dens asks once before it deletes the dens made with `--rm`. Without a yes it stops no den. If a den that the question did not name becomes a `--rm` den before its stop, the command does not stop it and reports a failure (#4).
 - CLI: `start`, `stop`, `restart` and `rm` handle a den once when the arguments name it two times (#4).
+- CLI: `den start`, `stop`, `restart` and `rm` print control characters, Unicode format characters and line separators in names and errors as escapes, for example `\x1b`. JSON output has them as before (#4).
 - Docs and the tap README: run `brew trust mburakdonmez/knoll` once before `brew install`, because Homebrew asks you to trust third-party taps.
 - Releases: the messages about a published release say whether the release is immutable and whether immutable releases are on for the repository, instead of always saying that they are on.
 
 ### Fixed
 
 - The tunnel of a node uses the same path as its other requests to the relay when the path of the relay URL has an escaped slash (`%2F`) (#2).
-- CLI: Ctrl-C at a yes/no question ends the command at once. Before, the command waited for Enter.
+- CLI: Ctrl-C at a yes/no question counts as no at once. Before, the command waited for Enter.
 - Releases: **Re-run failed jobs** after the publish (for example when GHCR failed) finishes GHCR and the Homebrew tap. The job takes `SHA256SUMS` and `SHA256SUMS.sig` from the published release and checks each file against them, instead of stopping because they were missing (#8).
 - UI: the page of another den starts new. Dialogs, opened tabs and terminals of the den before do not stay.
 - UI: on the den page, an arrow key that selects the **Terminal** tab keeps the focus on the tab. A click on the tab puts the focus in the terminal, as before.

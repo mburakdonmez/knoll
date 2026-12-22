@@ -263,6 +263,12 @@ func TestNoRuntimeHint(t *testing.T) {
 
 func runRuntime(t *testing.T, hub *apiclienttest.Hub, args ...string) result {
 	t.Helper()
+	return runRuntimeIn(t, context.Background(), hub, strings.NewReader(""), args...)
+}
+
+// runRuntimeIn is runRuntime with a context and any input.
+func runRuntimeIn(t *testing.T, ctx context.Context, hub *apiclienttest.Hub, stdin io.Reader, args ...string) result {
+	t.Helper()
 	t.Setenv("KNOLL_HOME", tempDir(t))
 	cli = clientFlags{}
 	root := &cobra.Command{Use: "knoll", SilenceUsage: true, SilenceErrors: true}
@@ -276,9 +282,9 @@ func runRuntime(t *testing.T, hub *apiclienttest.Hub, args ...string) result {
 	var out, errOut bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&errOut)
-	root.SetIn(strings.NewReader(""))
+	root.SetIn(stdin)
 	root.SetArgs(append([]string{"runtime", "--url", hub.URL(), "--token", hub.Token}, args...))
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
 	return result{stdout: out.String(), stderr: errOut.String(), err: err}
 }
 

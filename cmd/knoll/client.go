@@ -257,9 +257,13 @@ func prompt(cmd *cobra.Command, question, flag string) (string, error) {
 	return readLine(cmd)
 }
 
-// readAnswer is readLine that also ends on Ctrl-C or SIGTERM: these signals
-// only end the context of the command, not a read of the terminal.
+// readAnswer is readLine that also ends on a Ctrl-C or SIGTERM that comes after
+// its start. It does not use the context of the command: an earlier Ctrl-C can
+// be the reason for the question (askCancel), and it ended that context.
 func readAnswer(cmd *cobra.Command) (string, error) {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
 	type answer struct {
 		line string
 		err  error
@@ -272,7 +276,12 @@ func readAnswer(cmd *cobra.Command) (string, error) {
 	select {
 	case a := <-got:
 		return a.line, a.err
-	case <-cmd.Context().Done():
+	case <-sig:
+	}
+	select {
+	case a := <-got: // the answer came first
+		return a.line, a.err
+	default:
 		fmt.Fprintln(cmd.ErrOrStderr())
 		return "", errors.New("canceled")
 	}

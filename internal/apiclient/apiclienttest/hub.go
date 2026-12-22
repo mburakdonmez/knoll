@@ -38,6 +38,8 @@ type Hub struct {
 	restarts []string          // den ids of POST restart
 	denCalls []string          // "<start|stop|restart|delete> <den id>"
 	denFail  map[string]string // den id -> error message of its calls
+	denGets  []string          // den ids of GET of one den
+	denHook  func(call string) // OnDenCall
 	execs    []model.ExecRequest
 	resizes  [][2]int
 	nextID   int
@@ -161,6 +163,30 @@ func (h *Hub) FailDen(id, msg string) {
 	h.denFail[id] = msg
 }
 
+// OnDenCall runs f before each start, stop, restart and delete call, with the
+// text that DenCalls records for it.
+func (h *Hub) OnDenCall(f func(call string)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.denHook = f
+}
+
+// DenGets returns the den ids of the requests for one den so far.
+func (h *Hub) DenGets() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.denGets)
+}
+
+// SetDeleteOnStop changes DeleteOnStop of a den, as another user can.
+func (h *Hub) SetDeleteOnStop(node, id string, on bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if b, _ := h.lookup(node, id); b != nil {
+		b.DeleteOnStop = on
+	}
+}
+
 // Execs returns the exec requests received so far.
 func (h *Hub) Execs() []model.ExecRequest {
 	h.mu.Lock()
@@ -265,6 +291,7 @@ func (h *Hub) handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/dens", h.listAll)
 	mux.HandleFunc("POST /api/v1/nodes/{node}/api/v1/dens", h.create)
 	mux.HandleFunc("GET /api/v1/nodes/{node}/api/v1/dens/{id}", h.withDen(func(w http.ResponseWriter, r *http.Request, b *model.Den) {
+		h.denGets = append(h.denGets, b.ID)
 		if left := h.pending[b.ID]; left > 0 {
 			h.pending[b.ID] = left - 1
 		} else if b.State == model.StateCreating {
@@ -560,7 +587,7 @@ func (h *Hub) withDen(f func(http.ResponseWriter, *http.Request, *model.Den)) ht
 
 // denCall is withDen for a call that DenCalls records and FailDen can fail.
 func (h *Hub) denCall(name string, f func(http.ResponseWriter, *http.Request, *model.Den)) http.HandlerFunc {
-	return h.withDen(func(w http.ResponseWriter, r *http.Request, b *model.Den) {
+	call := h.withDen(func(w http.ResponseWriter, r *http.Request, b *model.Den) {
 		h.denCalls = append(h.denCalls, name+" "+b.ID)
 		if msg := h.denFail[b.ID]; msg != "" {
 			writeError(w, 409, model.ErrConflict, msg)
@@ -568,6 +595,15 @@ func (h *Hub) denCall(name string, f func(http.ResponseWriter, *http.Request, *m
 		}
 		f(w, r, b)
 	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		hook := h.denHook
+		h.mu.Unlock()
+		if hook != nil {
+			hook(name + " " + r.PathValue("id"))
+		}
+		call(w, r)
+	}
 }
 
 // listAll is GET /api/v1/dens over the nodes the caller sees; offline nodes add an error.

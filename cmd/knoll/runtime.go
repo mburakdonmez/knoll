@@ -244,7 +244,7 @@ var interrupts = func() (<-chan os.Signal, func()) {
 
 // askCancel asks whether Ctrl-C cancels the action. Tests replace it.
 var askCancel = func(cmd *cobra.Command, question string) bool {
-	return inputIsTerminal(cmd) && confirm(cmd, false, question) == nil
+	return confirm(cmd, false, question) == nil
 }
 
 // waitInterruptible runs wait until it ends, times out or sees Ctrl-C. base outlives Ctrl-C for the cancel request;

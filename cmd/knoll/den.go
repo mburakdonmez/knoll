@@ -347,6 +347,8 @@ type denAction struct {
 	// question is what to ask before the first call; nil or "" asks nothing.
 	question func(dens []*model.Den) string
 	yes      bool // do not ask
+	// recheck runs directly before call when the command asked. An error is a failure of the den.
+	recheck func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) error
 
 	// rm prints no JSON, and names a failed den on stderr also when it gets only one name.
 	rm bool
@@ -357,14 +359,10 @@ type denAction struct {
 func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 	ctx, cancel := commandContext(cmd)
 	defer cancel()
-	c, err := newClient(ctx)
-	if err != nil {
-		return err
-	}
 	// The number of arguments picks the form of the output and of the errors.
 	one := len(refs) == 1
 	fail := func(m *apiclient.DenMatch) {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", m.Ref, m.Err)
+		fmt.Fprintln(cmd.ErrOrStderr(), visible(fmt.Sprintf("%s: %v", m.Ref, m.Err)))
 	}
 	done := []*model.Den{}
 	printDone := func() error {
@@ -378,6 +376,10 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 		return nil
 	}
 
+	c, err := newClient(ctx)
+	if err != nil {
+		return errors.Join(err, printDone())
+	}
 	found := c.FindDens(ctx, cli.node, refs)
 	type key struct{ node, den string }
 	seen := map[key]bool{}
@@ -398,42 +400,71 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 		case m.Err == nil:
 			dens = append(dens, m.Den)
 		case one && !a.rm:
-			return m.Err
+			return visibleError{m.Err}
 		default:
 			fail(m)
 		}
 	}
-	if len(dens) > 0 && a.question != nil {
+	asked := false
+	if len(dens) > 0 && a.question != nil && !a.yes {
 		if q := a.question(dens); q != "" {
-			if err := confirm(cmd, a.yes, q); err != nil {
+			if err := confirm(cmd, false, visible(q)); err != nil {
 				return errors.Join(err, printDone())
 			}
+			asked = true
 		}
 	}
 
 	var failed []string
 	for _, m := range todo {
 		if m.Err == nil {
-			var b *model.Den
-			if b, m.Err = a.call(c, ctx, apiclient.NodeRef(m.Node), m.Den); m.Err == nil {
+			node, b := apiclient.NodeRef(m.Node), m.Den
+			if asked && a.recheck != nil {
+				m.Err = a.recheck(c, ctx, node, b)
+			}
+			if m.Err == nil {
+				b, m.Err = a.call(c, ctx, node, b)
+			}
+			if m.Err == nil {
 				done = append(done, b)
 				if !cli.json {
-					fmt.Fprintln(cmd.OutOrStdout(), a.line(b))
+					fmt.Fprintln(cmd.OutOrStdout(), visible(a.line(b)))
 				}
 				continue
 			}
 			if one && !a.rm {
-				return m.Err
+				return visibleError{m.Err}
 			}
 			fail(m)
 		}
 		failed = append(failed, m.Ref)
 	}
 	if len(failed) > 0 {
-		err = fmt.Errorf("could not %s %s", a.verb, strings.Join(failed, ", "))
+		err = fmt.Errorf("could not %s %s", a.verb, visible(strings.Join(failed, ", ")))
 	}
 	return errors.Join(err, printDone())
 }
+
+// visible returns s with each control, format and line separator character as a
+// Go escape, for example \x1b. Text from a node goes through it to the terminal.
+func visible(s string) string {
+	var out strings.Builder
+	for _, r := range s {
+		if strconv.IsGraphic(r) {
+			out.WriteRune(r)
+			continue
+		}
+		q := strconv.QuoteRuneToASCII(r)
+		out.WriteString(q[1 : len(q)-1])
+	}
+	return out.String()
+}
+
+// visibleError is an error with visible text.
+type visibleError struct{ err error }
+
+func (e visibleError) Error() string { return visible(e.err.Error()) }
+func (e visibleError) Unwrap() error { return e.err }
 
 // denLabels lists dens as "dev (4f1c2a9b7d3e), desk (…)". Dens of two nodes can
 // have the same name, so the id is there too.
@@ -537,11 +568,28 @@ terminal, it needs --yes. If the answer is not yes, the command stops no den.`,
 				},
 				question: stopQuestion,
 				yes:      yes,
+				recheck:  stillKept,
 			})
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before a stop deletes a den (--rm)")
 	return cmd
+}
+
+// stillKept fails when a stop now deletes b and the question did not name b:
+// someone can turn on DeleteOnStop after the command read the dens.
+func stillKept(c *apiclient.Client, ctx context.Context, node string, b *model.Den) error {
+	if b.DeleteOnStop {
+		return nil // the question named it
+	}
+	now, err := c.Den(ctx, node, b.ID)
+	if err != nil {
+		return err
+	}
+	if now.DeleteOnStop {
+		return errors.New("not stopped: a stop now deletes this den (--rm), and the question did not name it. Run the command again")
+	}
+	return nil
 }
 
 // stopQuestion names the dens that a stop deletes; "" when there is none.
