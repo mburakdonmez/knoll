@@ -330,7 +330,7 @@ Measured wait between key presses, on one Linux node (linux-box, 31 Oct 2026), w
 
 Knoll had no extra wait before a rare symbol at the time of this measurement. So the `human` values do not include it.
 
-gVisor adds more spread than `runc`. The node subtracts the measured cost of a key (25 ms in gVisor, 7 ms in `runc`) from each wait, so the mean stays near the request. In every mode, `type_text` presses Return for a new line (`\n` or `\r\n`).
+gVisor adds more spread than `runc`. The node subtracts the measured cost of a key (25 ms in gVisor, 7 ms in `runc`) from each wait after a key, but not from the extra wait before a rare symbol, so the mean stays near the request. In every mode, `type_text` presses Return for a new line (`\n` or `\r\n`).
 
 ## Mouse motion
 

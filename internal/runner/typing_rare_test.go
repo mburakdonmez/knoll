@@ -121,6 +121,20 @@ func TestTypingRareWaitAndKeyCost(t *testing.T) {
 	}
 }
 
+// A key that takes longer than the normal wait does not use up the extra wait.
+func TestTypingRareWaitWithShortWaits(t *testing.T) {
+	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: 10, MaxMS: 10, PauseMS: new(0)}
+	got, keys, total, err := typingScript(model.InputRequest{Action: model.InputType, Text: "a&ü&b"}, o, 25*time.Millisecond, seeded())
+	want := "key --clearmodifiers --delay 0 a\ngetmouselocation\n" +
+		"sleep 0.005\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
+		"type --clearmodifiers --delay 24 -- ü\ngetmouselocation\n" +
+		"sleep 0.005\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
+		"key --clearmodifiers --delay 0 b\ngetmouselocation\n"
+	if err != nil || got != want || keys != 5 || total != 50*time.Millisecond {
+		t.Fatalf("%d keys, %s, %v, script\n%s\nwant\n%s", keys, total, err, got, want)
+	}
+}
+
 // Only the type action in mode human has the extra wait.
 func TestTypingRareWaitOnlyHumanType(t *testing.T) {
 	human := model.TypingOptions{Mode: model.TypingHuman, MinMS: 100, MaxMS: 100, PauseMS: new(0)}

@@ -91,17 +91,20 @@ func typingScript(req model.InputRequest, o model.TypingOptions, keyCost time.Du
 	var b strings.Builder
 	var total time.Duration
 	for i, k := range keys {
-		// The wait before k: the one after the previous key, less the time that key took, and the extra one of a rare symbol.
-		var wait, spent time.Duration
+		// The time of the previous key comes off the wait after it, never off the extra wait of a rare symbol.
+		var s time.Duration
 		if i > 0 {
 			prev := keys[i-1]
-			wait, spent = typingWait(o, prev.pause, rng), prev.hold+keyCost
+			wait := typingWait(o, prev.pause, rng)
+			total += wait
+			s = max(wait-prev.hold-keyCost, 0)
 		}
 		if k.rare {
-			wait += rareWait(o, rng)
+			extra := rareWait(o, rng)
+			total += extra
+			s += extra
 		}
-		total += wait
-		if s := wait - spent; s > 0 {
+		if s > 0 {
 			fmt.Fprintf(&b, "sleep %d.%03d\n", s/time.Second, (s%time.Second)/time.Millisecond)
 		}
 		b.WriteString(k.line)

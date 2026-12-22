@@ -143,6 +143,9 @@ func TestListTools(t *testing.T) {
 			!strings.Contains(props["mode"].Description, "immediate (default)") || len(props) != len(fields)+1 {
 			t.Errorf("%s typing schema: %s", tool, raw)
 		}
+		if got := strings.Contains(props["mode"].Description, "rare symbol"); got != (tool == "type_text") {
+			t.Errorf("only type_text waits longer before a rare symbol, %s says: %s", tool, props["mode"].Description)
+		}
 		for f, def := range fields {
 			if p := props[f]; !strings.Contains(p.Description, def) || p.Minimum == nil || p.Maximum == nil {
 				t.Errorf("%s typing.%s: %+v", tool, f, p)

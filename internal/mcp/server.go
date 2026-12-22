@@ -1205,7 +1205,11 @@ func typingSchema(props map[string]*jsonschema.Schema, text bool) {
 	t := props["typing"]
 	t.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
 	p := t.Properties
-	p["mode"].Description = "immediate (default): 12 ms per key. fixed: the same wait after each key. human: a random wait after each key, and a longer one before a rare symbol such as & or ^."
+	p["mode"].Description = "immediate (default): 12 ms per key. fixed: the same wait after each key. human: a random wait after each key"
+	if text {
+		p["mode"].Description += ", and a longer one before a rare symbol such as & or ^"
+	}
+	p["mode"].Description += "."
 	p["mode"].Enum = enum(model.TypingImmediate, model.TypingFixed, model.TypingHuman)
 	ms := func(name, desc string, lo, hi, def int) {
 		p[name].Description = fmt.Sprintf("%s Milliseconds, %d to %d, default %d.", desc, lo, hi, def)
