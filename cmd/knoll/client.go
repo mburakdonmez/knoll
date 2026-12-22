@@ -223,13 +223,21 @@ func readSecret(cmd *cobra.Command, env, prompt string) (string, error) {
 // lineReaders keeps one buffered reader per input so several prompts share it.
 var lineReaders = map[io.Reader]*bufio.Reader{}
 
-func readLine(cmd *cobra.Command) (string, error) {
+func lineReader(cmd *cobra.Command) *bufio.Reader {
 	in := cmd.InOrStdin()
 	r, ok := lineReaders[in]
 	if !ok {
 		r = bufio.NewReader(in)
 		lineReaders[in] = r
 	}
+	return r
+}
+
+func readLine(cmd *cobra.Command) (string, error) {
+	return readLineFrom(lineReader(cmd))
+}
+
+func readLineFrom(r *bufio.Reader) (string, error) {
 	line, err := r.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
@@ -249,16 +257,37 @@ func prompt(cmd *cobra.Command, question, flag string) (string, error) {
 	return readLine(cmd)
 }
 
+// readAnswer is readLine that also ends on Ctrl-C or SIGTERM: these signals
+// only end the context of the command, not a read of the terminal.
+func readAnswer(cmd *cobra.Command) (string, error) {
+	type answer struct {
+		line string
+		err  error
+	}
+	r, got := lineReader(cmd), make(chan answer, 1)
+	go func() {
+		line, err := readLineFrom(r)
+		got <- answer{line, err}
+	}()
+	select {
+	case a := <-got:
+		return a.line, a.err
+	case <-cmd.Context().Done():
+		fmt.Fprintln(cmd.ErrOrStderr())
+		return "", errors.New("canceled")
+	}
+}
+
 // confirm asks before a destructive action. --yes skips it; without a terminal it is required.
 func confirm(cmd *cobra.Command, yes bool, question string) error {
 	if yes {
 		return nil
 	}
-	if !inputIsTerminal(cmd) {
+	if !inputTTY(cmd) {
 		return errors.New("add --yes to confirm: " + question)
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "%s [y/N] ", question)
-	a, err := readLine(cmd)
+	a, err := readAnswer(cmd)
 	if err != nil {
 		return err
 	}

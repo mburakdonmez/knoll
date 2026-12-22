@@ -135,7 +135,7 @@ knoll den cp ./notes.txt demo:/tmp/      # copy a file in
 knoll den screenshot demo -o demo.png    # desktop dens only
 knoll den stop demo                      # files stay
 knoll den start demo
-knoll den rm demo                        # removes the den and its files
+knoll den rm demo                        # asks, then removes the den and its files
 ```
 
 Inside a den you are user `knoll` with passwordless `sudo`, in `/home/knoll`, on Ubuntu 24.04.

@@ -232,6 +232,33 @@ knoll den create --kind desktop --prepare --source release   # prepare a missing
 
 Or add `--prepare --source release` (or `build`) to the create command. Preparing needs `manage` on the node. Without it, ask a team manager.
 
+#### Start, stop, restart and remove
+
+```sh
+knoll den stop dev desk              # stop two dens; the files stay
+knoll den start dev desk
+knoll den restart dev desk
+knoll den rm dev desk                # asks once on a terminal, then removes both
+knoll den rm dev desk --yes          # does not ask
+```
+
+`start`, `stop`, `restart` and `rm` take one or more dens, each by name or id:
+
+- Knoll finds every den before it asks a question or changes a den. Then it handles the dens one at a time, in the order of the arguments.
+- Each den gets one line, for example `Stopped dev (4f1c2a9b7d3e): stopped`. When you give the same den two times, also by name and by id, Knoll handles it once.
+- A failure does not stop the command. It prints `<name>: <error>` on stderr, goes on with the next den, and ends with `could not stop <names>` and a non-zero exit code. With one name, `start`, `stop` and `restart` print only the error.
+
+`rm` asks once on a terminal and names every den that it removes. `--yes` (`-y`) skips the question. Without a terminal, `rm` removes the dens without a question, also without `--yes`, so that scripts from before this option keep working. `stop` asks only when it deletes a den: see [Temporary dens](#temporary-dens). If the answer is not `y` or `yes`, the command changes no den and the exit code is not zero.
+
+With `--json`, the number of names in the command picks the output:
+
+| Command | One name | Two or more names |
+|---|---|---|
+| `start`, `stop`, `restart` | The den object. No output on a failure. | One array of the den objects that succeeded, in the order of the arguments. `[]` when none did. |
+| `rm` | No output | No output |
+
+Failures are on stderr and in the exit code, not in the JSON.
+
 #### Temporary dens
 
 ```sh
@@ -249,7 +276,7 @@ knoll den set job --rm                           # delete it when it stops again
 - The runtime or the computer stops the den. The runtime does not start such a den again. The node deletes it when it sees the runtime again.
 - The creation fails, or the start of a restart fails. `GET` of the den then answers 404 with the reason, for 15 minutes, so `create` and the app show why.
 
-`restart` stops and starts the den as one action: the den stays. On a terminal `stop` asks first. Without a terminal it needs `--yes`. The list and the den page show the badge **Temporary**.
+`restart` stops and starts the den as one action: the den stays. On a terminal `stop` asks first. Without a terminal it needs `--yes`. With several dens, `stop` asks once, before it stops the first den, and names every den that it deletes. Without a yes it stops no den, also not the dens without `--rm`. The list and the den page show the badge **Temporary**.
 
 `set --rm=false` (**Keep this den** in the app) keeps the den when it stops. It needs `manage` on the den. `set --rm` turns the setting on again. It needs `manage` and `delete`, and a running den: a stopped den would be deleted at once. Recordings that ran end, and their files stay, as on a remove. The activity log stays 7 days, as on a remove.
 

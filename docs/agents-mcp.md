@@ -423,7 +423,7 @@ knoll den cp job-42:/tmp/report.txt ./report.txt
 knoll den screenshot demo -o - > screen.png
 knoll den input demo click 640 400 && knoll den input demo type "hello" --typing human
 knoll den record demo --max-duration 5m        # the node writes the video; prints the id and path
-knoll den rm job-42
+knoll den rm job-42 --yes
 ```
 
 - `knoll den exec` passes the exit code of the command through.
