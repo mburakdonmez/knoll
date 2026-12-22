@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -347,7 +348,9 @@ type denAction struct {
 	// question is what to ask before the first call; nil or "" asks nothing.
 	question func(dens []*model.Den) string
 	yes      bool // do not ask
-	// recheck runs directly before call when the command asked. An error is a failure of the den.
+	// recheck runs directly before call when time went by since the command read
+	// the den: it asked, or it handled another den. An error is a failure of the
+	// den. With yes it does not run.
 	recheck func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) error
 
 	// rm prints no JSON, and names a failed den on stderr also when it gets only one name.
@@ -405,13 +408,13 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 			fail(m)
 		}
 	}
-	asked := false
+	stale := false // time went by since the command read the dens
 	if len(dens) > 0 && a.question != nil && !a.yes {
 		if q := a.question(dens); q != "" {
 			if err := confirm(cmd, false, visible(q)); err != nil {
 				return errors.Join(err, printDone())
 			}
-			asked = true
+			stale = true
 		}
 	}
 
@@ -419,9 +422,10 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 	for _, m := range todo {
 		if m.Err == nil {
 			node, b := apiclient.NodeRef(m.Node), m.Den
-			if asked && a.recheck != nil {
+			if stale && a.recheck != nil && !a.yes {
 				m.Err = a.recheck(c, ctx, node, b)
 			}
+			stale = true
 			if m.Err == nil {
 				b, m.Err = a.call(c, ctx, node, b)
 			}
@@ -450,12 +454,34 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 func visible(s string) string {
 	var out strings.Builder
 	for _, r := range s {
-		if strconv.IsGraphic(r) {
-			out.WriteRune(r)
-			continue
+		out.WriteString(visibleRune(r))
+	}
+	return out.String()
+}
+
+func visibleRune(r rune) string {
+	if strconv.IsGraphic(r) {
+		return string(r)
+	}
+	q := strconv.QuoteRuneToASCII(r)
+	return q[1 : len(q)-1]
+}
+
+// maxLabel is the longest name or id of a den in a question or an output line,
+// in characters. A name that Knoll accepts has at most 40.
+const maxLabel = 64
+
+// label is visible for a name or an id of a den. It cuts a long one between two
+// characters or escapes, and shows … there.
+func label(s string) string {
+	var out strings.Builder
+	n := 0
+	for _, r := range s {
+		v := visibleRune(r)
+		if n += utf8.RuneCountInString(v); n > maxLabel {
+			return out.String() + "…"
 		}
-		q := strconv.QuoteRuneToASCII(r)
-		out.WriteString(q[1 : len(q)-1])
+		out.WriteString(v)
 	}
 	return out.String()
 }
@@ -466,12 +492,14 @@ type visibleError struct{ err error }
 func (e visibleError) Error() string { return visible(e.err.Error()) }
 func (e visibleError) Unwrap() error { return e.err }
 
-// denLabels lists dens as "dev (4f1c2a9b7d3e), desk (…)". Dens of two nodes can
-// have the same name, so the id is there too.
+// denLabel is "dev (4f1c2a9b7d3e)". Dens of two nodes can have the same name,
+// so the id is there too.
+func denLabel(b *model.Den) string { return label(b.Name) + " (" + label(b.ID) + ")" }
+
 func denLabels(dens []*model.Den) string {
 	labels := make([]string, len(dens))
 	for i, b := range dens {
-		labels[i] = fmt.Sprintf("%s (%s)", b.Name, b.ID)
+		labels[i] = denLabel(b)
 	}
 	return strings.Join(labels, ", ")
 }
@@ -495,7 +523,7 @@ Without a terminal, the command removes the dens without a question, also withou
 				call: func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error) {
 					return b, c.DeleteDen(ctx, node, b.ID)
 				},
-				line:     func(b *model.Den) string { return fmt.Sprintf("Removed %s (%s)", b.Name, b.ID) },
+				line:     func(b *model.Den) string { return "Removed " + denLabel(b) },
 				question: rmQuestion,
 				// v0.3.1 had no question: scripts without a terminal keep working without --yes.
 				yes: yes || !inputTTY(cmd),
@@ -522,7 +550,7 @@ func (f denCall) onDen(c *apiclient.Client, ctx context.Context, node string, b 
 }
 
 func stateLine(done string, b *model.Den) string {
-	return fmt.Sprintf("%s %s (%s): %s", done, b.Name, b.ID, b.State)
+	return fmt.Sprintf("%s %s: %s", done, denLabel(b), b.State)
 }
 
 func denStateCmd(verb, short, done string, call denCall) *cobra.Command {
@@ -562,7 +590,7 @@ terminal, it needs --yes. If the answer is not yes, the command stops no den.`,
 				call: denCall((*apiclient.Client).StopDen).onDen,
 				line: func(b *model.Den) string {
 					if b.Deleted {
-						return fmt.Sprintf("Stopped and deleted %s (%s)", b.Name, b.ID)
+						return "Stopped and deleted " + denLabel(b)
 					}
 					return stateLine("Stopped", b)
 				},
@@ -576,8 +604,8 @@ terminal, it needs --yes. If the answer is not yes, the command stops no den.`,
 	return cmd
 }
 
-// stillKept fails when a stop now deletes b and the question did not name b:
-// someone can turn on DeleteOnStop after the command read the dens.
+// stillKept fails when a stop now deletes b and no question named b: someone
+// can turn on DeleteOnStop after the command read the dens.
 func stillKept(c *apiclient.Client, ctx context.Context, node string, b *model.Den) error {
 	if b.DeleteOnStop {
 		return nil // the question named it
@@ -587,7 +615,7 @@ func stillKept(c *apiclient.Client, ctx context.Context, node string, b *model.D
 		return err
 	}
 	if now.DeleteOnStop {
-		return errors.New("not stopped: a stop now deletes this den (--rm), and the question did not name it. Run the command again")
+		return errors.New("not stopped: a stop now deletes this den (--rm), and no question named it. Run the command again")
 	}
 	return nil
 }
@@ -604,9 +632,9 @@ func stopQuestion(dens []*model.Den) string {
 	case len(temp) == 0:
 		return ""
 	case len(dens) == 1:
-		return fmt.Sprintf("Den %s is deleted when it stops (--rm), with its files. Stop and delete it?", temp[0].Name)
+		return fmt.Sprintf("Den %s is deleted when it stops (--rm), with its files. Stop and delete it?", label(temp[0].Name))
 	case len(temp) == 1:
-		return fmt.Sprintf("Den %s is deleted when it stops (--rm), with its files. Stop %d dens and delete 1 of them?", denLabels(temp), len(dens))
+		return fmt.Sprintf("Den %s is deleted when it stops (--rm), with its files. Stop %d dens and delete 1 of them?", denLabel(temp[0]), len(dens))
 	}
 	return fmt.Sprintf("Dens %s are deleted when they stop (--rm), with their files. Stop %d dens and delete %d of them?", denLabels(temp), len(dens), len(temp))
 }

@@ -19,9 +19,9 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `knoll link add` and **Share this machine with a team** with a profile refuse a second link to the same team at another relay URL, because it would stop the first link. Another spelling of the same URL renews the link (#2).
 - `knoll link rm` and **Stop sharing** show the number of dens that they delete, and say so when the number is not known (#2).
 - CLI: `knoll den rm` asks once on a terminal and names every den that it removes. Without a terminal it removes the dens without a question, as before. A script that a person starts in a terminal has that terminal as its input, so `den rm` now asks there: add `--yes` to such a script (#4).
-- CLI: `knoll den stop` with several dens asks once before it deletes the dens made with `--rm`. Without a yes it stops no den. If a den that the question did not name becomes a `--rm` den before its stop, the command does not stop it and reports a failure (#4).
+- CLI: `knoll den stop` with several dens asks once before it deletes the dens made with `--rm`. Without a yes it stops no den. If a den that no question named becomes a `--rm` den while the command waits for the answer or stops the dens before it, the command does not stop it and reports a failure (#4).
 - CLI: `start`, `stop`, `restart` and `rm` handle a den once when the arguments name it two times (#4).
-- CLI: `den start`, `stop`, `restart` and `rm` print control characters, Unicode format characters and line separators in names and errors as escapes, for example `\x1b`. JSON output has them as before (#4).
+- CLI: `den start`, `stop`, `restart` and `rm` print control characters, Unicode format characters and line separators in names and errors as escapes, for example `\x1b`. Their questions and output lines cut a name or an id after 64 characters and show `…` there. JSON output is as before (#4).
 - Docs and the tap README: run `brew trust mburakdonmez/knoll` once before `brew install`, because Homebrew asks you to trust third-party taps.
 - Releases: the messages about a published release say whether the release is immutable and whether immutable releases are on for the repository, instead of always saying that they are on.
 

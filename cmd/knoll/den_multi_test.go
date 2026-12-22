@@ -151,6 +151,28 @@ func TestDenActionsOneBadName(t *testing.T) {
 	}
 }
 
+// An empty name has its own error also when the node or the list is bad.
+func TestDenActionsEmptyName(t *testing.T) {
+	const want = "a den id or name is required (bad_request)"
+	for _, a := range denActions {
+		r := run(t, newHub(t), "", a.cmd, "", "--node", "ghost")
+		if a.cmd == "rm" {
+			if r.err == nil || r.stderr != ": "+want+"\n" {
+				t.Fatalf("%s: %+v", a.cmd, r)
+			}
+		} else if r.err == nil || r.err.Error() != want || r.stderr != "" {
+			t.Fatalf("%s: %+v", a.cmd, r)
+		}
+
+		hub := newHub(t)
+		r = run(t, hub, "", a.cmd, "dev", "", "desk")
+		if r.err == nil || r.stderr != ": "+want+"\n" || r.stdout != denLine(a.line, "dev", devID)+denLine(a.line, "desk", deskID) {
+			t.Fatalf("%s with an empty name among others: %+v", a.cmd, r)
+		}
+		wantCalls(t, hub, a.call+" "+devID, a.call+" "+deskID)
+	}
+}
+
 func TestRmAsksOnceOnATerminal(t *testing.T) {
 	onTerminal(t)
 
@@ -435,7 +457,79 @@ func TestDenActionsEscapeTheTextOfANode(t *testing.T) {
 	})
 }
 
-// A den that becomes a --rm den after the question did not get a yes.
+// A long name or id from a node leaves room for the other names.
+func TestDenActionsCutLongNames(t *testing.T) {
+	longID := strings.Repeat("e", 65)
+	nameHub := func(t *testing.T, id, name string, rm bool) *apiclienttest.Hub {
+		hub := apiclienttest.New(t, "tok")
+		hub.AddNode(model.NodeSummary{ID: "n1", Name: "studio", Local: true, Online: true})
+		hub.AddDen("n1", model.Den{ID: id, Name: name, Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: rm})
+		hub.AddDen("n1", model.Den{ID: deskID, Name: "desk", Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: rm})
+		return hub
+	}
+	x := func(n int) string { return strings.Repeat("x", n) }
+	for _, tc := range []struct{ title, name, want string }{
+		{"40 characters", x(40), x(40)},
+		{"64 characters", x(64), x(64)},
+		{"65 characters", x(65), x(64) + "…"},
+		{"very long", x(5000), x(64) + "…"},
+		{"characters, not bytes", strings.Repeat("開", 65), strings.Repeat("開", 64) + "…"},
+		{"an escape that fits", x(60) + "\x1b", x(60) + `\x1b`},
+		{"a cut after an escape", x(60) + "\x1bz", x(60) + `\x1b…`},
+		{"a cut before an escape", x(61) + "\x1bz", x(61) + "…"},
+		{"only escapes", strings.Repeat("\u202e", 5000), strings.Repeat(`\u202e`, 10) + "…"},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			for _, a := range denActions {
+				r := run(t, nameHub(t, devID, tc.name, false), "", a.cmd, devID, deskID)
+				if r.err != nil || r.stdout != denLine(a.line, tc.want, devID)+denLine(a.line, "desk", deskID) {
+					t.Fatalf("%s: %+v", a.cmd, r)
+				}
+			}
+			if r := run(t, nameHub(t, devID, tc.name, true), "", "stop", devID, "--yes"); r.stdout != "Stopped and deleted "+tc.want+" ("+devID+")\n" {
+				t.Fatalf("stop of a --rm den: %+v", r)
+			}
+		})
+	}
+	t.Run("id", func(t *testing.T) {
+		for _, a := range denActions {
+			r := run(t, nameHub(t, longID, "dev", false), "", a.cmd, "dev")
+			if r.err != nil || r.stdout != denLine(a.line, "dev", longID[:64]+"…") {
+				t.Fatalf("%s: %+v", a.cmd, r)
+			}
+		}
+	})
+	t.Run("questions", func(t *testing.T) {
+		onTerminal(t)
+		both := x(64) + "… (" + longID[:64] + "…), desk (" + deskID + ")"
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"rm", longID, deskID}, "in them: " + both + "? [y/N] "},
+			{[]string{"rm", longID}, "Remove den " + x(64) + "… (" + longID[:64] + "…) and"},
+			{[]string{"stop", longID, deskID}, "Dens " + both + " are"},
+			{[]string{"stop", longID}, "Den " + x(64) + "… is"},
+		} {
+			r := run(t, nameHub(t, longID, x(5000), true), "n\n", tc.args...)
+			if r.err == nil || !strings.Contains(r.stderr, tc.want) || questions(r) != 1 {
+				t.Fatalf("%v: %+v", tc.args, r)
+			}
+		}
+	})
+	t.Run("errors and arguments stay whole", func(t *testing.T) {
+		for _, a := range denActions {
+			hub := nameHub(t, devID, x(100), false)
+			hub.FailDen(devID, "den "+x(200)+" is busy")
+			r := run(t, hub, "", a.cmd, x(100), "desk")
+			if r.err == nil || r.err.Error() != "could not "+a.verb+" "+x(100) || !strings.HasPrefix(r.stderr, x(100)+": den "+x(200)+" is busy") {
+				t.Fatalf("%s: %+v", a.cmd, r)
+			}
+		}
+	})
+}
+
+// A den that becomes a --rm den after the command read it did not get a yes.
 func TestStopReadsAgainTheDensTheQuestionDidNotName(t *testing.T) {
 	onTerminal(t)
 	out := "Stopped and deleted job (" + jobID + ")\nStopped desk (" + deskID + "): stopped\n"
@@ -466,11 +560,48 @@ func TestStopReadsAgainTheDensTheQuestionDidNotName(t *testing.T) {
 		})
 		check(t, hub, run(t, hub, "y\n", "stop", "job", "dev", "desk"))
 	})
-	t.Run("no question, no extra request", func(t *testing.T) {
-		for _, args := range [][]string{{"stop", "dev", "desk"}, {"stop", "job", "dev", "--yes"}, {"start", "dev", "desk"}, {"restart", "dev", "job"}, {"rm", "dev", "desk", "--yes"}} {
+	t.Run("change while another den stops, no question", func(t *testing.T) {
+		for _, busy := range []bool{false, true} {
 			hub := rmHub(t)
-			if r := run(t, hub, "", args...); r.err != nil || len(hub.DenGets()) != 0 {
-				t.Fatalf("%v: dens read again %q, %+v", args, hub.DenGets(), r)
+			want, wantErr := "Stopped desk ("+deskID+"): stopped\n", "could not stop dev"
+			if busy { // the stop of the first den fails, but it took time too
+				hub.FailDen(deskID, "den desk is busy")
+				want, wantErr = "", "could not stop desk, dev"
+			}
+			hub.OnDenCall(func(call string) {
+				if call == "stop "+deskID {
+					hub.SetDeleteOnStop("n1", devID, true)
+				}
+			})
+			r := run(t, hub, "", "stop", "desk", "dev")
+			if r.err == nil || r.err.Error() != wantErr || r.stdout != want || questions(r) != 0 {
+				t.Fatalf("got %+v", r)
+			}
+			if !strings.Contains(r.stderr, "dev: not stopped: ") || !strings.Contains(r.stderr, "--rm") {
+				t.Fatalf("stderr %q", r.stderr)
+			}
+			wantCalls(t, hub, "stop "+deskID)
+		}
+	})
+	t.Run("which dens it reads again", func(t *testing.T) {
+		for _, tc := range []struct {
+			args []string
+			want []string
+		}{
+			{[]string{"stop", "dev"}, nil},
+			{[]string{"stop", "dev", "desk"}, []string{deskID}},
+			{[]string{"stop", "nope", "dev", "desk"}, []string{deskID}}, // dev is the first den that stop handles
+			{[]string{"stop", "dev", devID}, nil},
+			{[]string{"stop", "dev", "desk", "--yes"}, nil},
+			{[]string{"stop", "job", "dev", "--yes"}, nil},
+			{[]string{"start", "dev", "desk"}, nil},
+			{[]string{"restart", "dev", "job"}, nil},
+			{[]string{"rm", "dev", "desk", "--yes"}, nil},
+		} {
+			hub := rmHub(t)
+			run(t, hub, "", tc.args...)
+			if got := hub.DenGets(); !slices.Equal(got, tc.want) {
+				t.Fatalf("%v: dens read again %q, want %q", tc.args, got, tc.want)
 			}
 		}
 	})

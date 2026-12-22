@@ -147,13 +147,17 @@ type DenMatch struct {
 }
 
 // FindDens is FindDen for several refs with one den list. The answers are in
-// the order of refs.
+// the order of refs. An empty ref fails without the list.
 func (c *Client) FindDens(ctx context.Context, nodeRef string, refs []string) []DenMatch {
-	list, err := c.densOn(ctx, nodeRef)
+	var list model.DenList
+	var err error
+	if slices.ContainsFunc(refs, func(ref string) bool { return ref != "" }) {
+		list, err = c.densOn(ctx, nodeRef)
+	}
 	out := make([]DenMatch, len(refs))
 	for i, ref := range refs {
 		out[i] = DenMatch{Ref: ref, Err: err}
-		if err == nil {
+		if err == nil || ref == "" {
 			out[i].Node, out[i].Den, out[i].Err = selectEntry(list, ref)
 		}
 	}
