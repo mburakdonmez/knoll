@@ -217,7 +217,7 @@ func TestCheckRelayIdentity(t *testing.T) {
 		text   string
 	}{
 		{refuse(401, model.ErrUnauthorized, ""), 409, "does not know this link"},
-		{refuse(409, model.ErrConflict, model.DetailURLNotVouched), 409, "--public-url"},
+		{refuse(409, model.ErrConflict, model.DetailURLNotVouched), 409, "make sure that the URL is correct and that you control this host, because another server can also cause this error. Only then set --public-url"},
 		{refuse(429, model.ErrUnavailable, ""), 429, "Wait a minute"},
 		{refuse(500, model.ErrInternal, ""), 502, "HTTP 500"},
 	} {
@@ -232,7 +232,7 @@ func TestCheckRelayIdentity(t *testing.T) {
 // The node refuses a loopback URL with a path before it sends anything.
 func TestCheckRelayIdentityLoopbackPath(t *testing.T) {
 	s := newIdentityServer(t, []string{model.RelayFeatureIdentity}, func(http.ResponseWriter, model.RelayIdentityRequest) {})
-	wantCheckError(t, CheckRelayIdentity(context.Background(), s.URL+"/p/x", "t1", "n1", "wn_x"), 400, "loopback URL with a path")
+	wantCheckError(t, CheckRelayIdentity(context.Background(), s.URL+"/p/x", "t1", "n1", "wn_x"), 400, "the URL "+s.URL+"/p/x is a loopback URL with a path")
 	if got := s.seen(); got != "" {
 		t.Fatalf("the server got:\n%s", got)
 	}

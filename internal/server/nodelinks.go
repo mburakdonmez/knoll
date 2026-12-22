@@ -76,7 +76,7 @@ func linkOwner(home string, l StoredLink) string {
 		return ""
 	}
 	e, err := ps.Get(l.Profile)
-	if err != nil || strings.TrimRight(e.RelayURL, "/") != strings.TrimRight(l.RelayURL, "/") {
+	if err != nil || !sameRelayURL(e.RelayURL, l.RelayURL) {
 		return ""
 	}
 	return e.User.ID
@@ -96,7 +96,7 @@ func (s *Server) canRemove(c linkCaller, l StoredLink) bool {
 	case c.cur == nil:
 		return false
 	}
-	return l.RelayURL == c.cur.RelayURL && linkOwner(s.home, l) == c.user
+	return sameRelayURL(l.RelayURL, c.cur.RelayURL) && linkOwner(s.home, l) == c.user
 }
 
 // serveLinks is GET/POST/DELETE /api/v1/links of the Node API

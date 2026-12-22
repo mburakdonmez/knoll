@@ -151,7 +151,7 @@ Before the change, the node and the relay prove to each other that they know the
 | cannot reach the relay | Examine the URL, the DNS name, the certificate and the firewall. |
 | does not answer now | The relay or its proxy starts, or has a problem. Try again in one minute. |
 | does not know this link | The URL is another relay, or the relay removed this node. Use the URL of the relay of this link. |
-| does not confirm that … is its URL | Do step 2. The relay confirms only its `--public-url` and loopback URLs without a path. |
+| does not confirm that … is its URL | First make sure that the URL is correct and that you control this host, because another server can also cause this error. Only then do step 2. Or use the public URL that the relay has now. The relay confirms only its `--public-url` and loopback URLs without a path. |
 | is a loopback URL with a path | Use the loopback URL without the path, or the public URL of the relay. |
 | too old to prove | Upgrade the relay to Knoll v0.3.2 or newer. |
 | sends a redirect | Give the final URL of the relay. |

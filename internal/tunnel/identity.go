@@ -143,7 +143,7 @@ func identityErr(status int, format string, args ...any) error {
 // teamID. It never sends the token or its hash. It follows no redirect.
 func CheckRelayIdentity(ctx context.Context, relayURL, teamID, nodeID, token string) error {
 	if loopback, path := loopbackURL(relayURL); loopback && path {
-		return identityErr(http.StatusBadRequest, "%s is a loopback URL with a path, and a relay does not prove its identity for it. Use the loopback URL without the path, or the public URL of the relay", relayURL)
+		return identityErr(http.StatusBadRequest, "the URL %s is a loopback URL with a path, and a relay does not prove its identity for it. Use the loopback URL without the path, or the public URL of the relay", relayURL)
 	}
 	ctx, cancel := context.WithTimeout(ctx, identityTimeout)
 	defer cancel()
@@ -178,7 +178,7 @@ func CheckRelayIdentity(ctx context.Context, relayURL, teamID, nodeID, token str
 	case status == http.StatusUnauthorized:
 		return identityErr(http.StatusConflict, "the relay at %s does not know this link: it is another relay, or the team or the node token is not valid there", relayURL)
 	case status == http.StatusConflict && out.Error.Detail == model.DetailURLNotVouched:
-		return identityErr(http.StatusConflict, "the relay does not confirm that %s is its URL. Set --public-url (KNOLL_PUBLIC_URL) of the relay to this URL and restart the relay, or use the public URL that the relay has now", relayURL)
+		return identityErr(http.StatusConflict, "the relay does not confirm that %s is its URL. First make sure that the URL is correct and that you control this host, because another server can also cause this error. Only then set --public-url (KNOLL_PUBLIC_URL) of the relay to this URL and restart the relay. Or use the public URL that the relay has now", relayURL)
 	case status != http.StatusOK:
 		return identityErr(http.StatusBadGateway, "the relay at %s could not do the identity check (HTTP %d)", relayURL, status)
 	case !ok || !hmac.Equal(out.MAC, RelayIdentityMAC(key, rq)):

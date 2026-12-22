@@ -154,6 +154,23 @@ func TestSetLinkURLRunning(t *testing.T) {
 		return den
 	}
 	den := createDen(r.url)
+	// A refused check gives its status, and the tunnel at the old URL stays connected.
+	otherRelay, err := relay.New(relay.Config{Home: tempHome(t), Version: "test", SecretsStore: "file:plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { otherRelay.Close() })
+	other := &realRelay{t: t, rl: otherRelay}
+	tunnelBefore, _ := s.tunnels.Status(old.ID)
+	if code, body := doHdr(t, "PATCH", u+"/api/v1/links/"+old.ID, tok, nil, model.LinkPatch{RelayURL: other.at(nil).URL}, nil); code != 409 || !strings.Contains(body, "does not know this link") {
+		t.Fatalf("another relay = %d %s", code, body)
+	}
+	if after := storedLinks(t, cfg.Home); len(after) != 1 || !reflect.DeepEqual(after[0], before) {
+		t.Fatalf("the refused check changed the link: %+v", after)
+	}
+	if st, ok := s.tunnels.Status(old.ID); !ok || !st.Connected || !st.Since.Equal(tunnelBefore.Since) {
+		t.Fatalf("tunnel after the refused check = %+v, before %+v", st, tunnelBefore)
+	}
 
 	var tunnels atomic.Int32
 	moved := r.at(func(h http.Handler) http.Handler {
@@ -468,6 +485,35 @@ func TestLinkAddAfterMove(t *testing.T) {
 	}
 	if got, err := add(); err != nil || got.ID != l.ID || !works(storedLinks(t, home)[0]) {
 		t.Fatalf("repair = %+v, %v", got, err)
+	}
+}
+
+// A moved link has the normalized URL, and other links and profiles keep the spelling of the user.
+func TestLinkOwnerOtherSpelling(t *testing.T) {
+	home := tempHome(t)
+	(&realRelay{t: t}).profile(home, "p1", "https://Relay.example.com:443/")
+	s := &Server{home: home}
+	c := linkCaller{link: "a", cur: &StoredLink{ID: "a", RelayURL: "https://relay.example.com"}, user: "u-legacy", owner: true}
+	for _, tc := range []struct {
+		url  string
+		want bool
+	}{
+		{"https://relay.example.com", true},
+		{"https://Relay.example.com", true},
+		{"https://relay.example.com:443", true},
+		{"https://relay.example.com/", true},
+		{"https://relay.example.com:8443", false},
+		{"https://other.example.com", false},
+	} {
+		if got := s.canRemove(c, StoredLink{ID: "b", RelayURL: tc.url, OwnerID: "u-legacy"}); got != tc.want {
+			t.Errorf("canRemove for %s = %v, want %v", tc.url, got, tc.want)
+		}
+		if got := linkOwner(home, StoredLink{Profile: "p1", RelayURL: tc.url}) == "u-legacy"; got != tc.want {
+			t.Errorf("linkOwner for %s finds the owner: %v, want %v", tc.url, got, tc.want)
+		}
+	}
+	if s.canRemove(c, StoredLink{ID: "b", RelayURL: "https://Relay.example.com", OwnerID: "u-other"}) {
+		t.Error("canRemove for a link of another user = true")
 	}
 }
 
