@@ -341,6 +341,8 @@ knoll den export dev                                  # writes dev.den.tar.zst i
 knoll den export dev --live -o /backups/dev.den.tar.zst
 knoll den import dev.den.tar.zst                      # on the default node and runtime
 knoll den import dev.den.tar.zst --node linux-box --name dev-2 --runtime builtin
+knoll den import dev.den.tar.zst --team acme          # in a team
+knoll den import dev.den.tar.zst --local              # on this machine, in no team
 knoll den export dev --live -o - | ssh other-host knoll den import -
 ```
 
@@ -358,6 +360,48 @@ It holds no attached team secrets, forwards, entrances or routes. Attach the sec
 - The new den keeps the name of the archive. When a den has that name, it gets `<name>-copy`. `--name` sets the name.
 - `--runtime` picks the runtime (default: the default runtime of the node). The isolation is the default of that runtime, or `runsc` when the archive has `runsc`. `runc` never comes from an archive.
 - The files outside `/home/knoll` are built for one CPU architecture. An archive of an arm64 den does not import on an x86_64 runtime.
+
+#### Import into a team or as a local den
+
+A local den is in no team, and [team secrets](secrets.md) cannot attach to it. When the node has links to teams (`knoll link ls`) and you give no `--local`, `--node`, `--team` or `--profile` (or `KNOLL_PROFILE`), `import` makes sure that you know where the den goes:
+
+- On a terminal, it asks before it sends the archive. The list has the nodes that can create a den for you, this machine as a local den, and each linked team that you cannot use now, with the reason.
+- Without a terminal, with `--json` and with `-` as the file, it does not ask. It writes a warning to stderr before it makes a local den. To ask, `import` needs a terminal for stdin and for stderr, because the question goes to stderr.
+
+| Flag | Where the den goes |
+|---|---|
+| `--local` | This machine, in no team. No question and no warning. Do not use it with `--team`, `--profile` or `--node`. `KNOLL_PROFILE` has no effect. |
+| `--team TEAM` | A node of the team. When several nodes of the team can create, `import` asks. When it does not ask (no terminal, `--json` or `-`), this machine gets the den if it is linked to the team and can create there. If not, `import` stops: choose with `--node`. |
+| `--node NODE` | That node. |
+
+When `knoll serve` runs, `--team` takes the id, the slug or the name of a team, and there is no default team:
+
+- `import` looks at the teams of all your profiles and at the teams that this node is linked to. With `--profile` (or `KNOLL_PROFILE`), it looks only at the teams of that profile.
+- A link has no slug. When no profile gives the team, and this node only has a link to it, use its id or its name. The name of a linked team is its name from the time of the link, so the id is safer.
+- An id selects its team, also when another team has that id as its name.
+- If several teams have the value as slug or name, `import` stops and lists each team with its id, relay and profile. Uppercase and lowercase letters are the same. Use the id, or add `--profile`.
+
+A slug or name of a team outside the current profile is not clear in two cases:
+
+- A profile gives no teams, because its relay does not answer in 10 seconds, refuses the list or ended the session.
+- This node has a link to another team, and no profile is in that team. The slug of that team is not known.
+
+`import` then stops, lists these linked teams with their ids, and shows the command with the id of the team that it found. A team that is not usable now is also an error: `import` never goes on to another team. The line that starts the import names the node, the team and the relay.
+
+Directly on a relay (no `knoll serve`, or `--url` with a relay), `--team` takes the id or the slug, not the name. The default is the team of the profile.
+
+With `--url`, a profile has no effect: the hub at the URL uses the profiles of its own home.
+
+An import into a team goes through the relay, so it needs a signed-in profile that is in the team and has **create** on the node. If not, `import` makes no den and says what to do:
+
+- No profile is in the linked team: it prints the two commands to run, the sign-in and the same import with `--team`. If this node is also offline in that team, it says so: look at `knoll link ls`.
+- A saved profile is on the relay of the team, and the relay did not answer or the session ended: it is not known if the profile is in the team. Look at `knoll link ls` or `knoll profile ls --check`. Sign in again only if the session ended. `import` prints the sign-in and the same import with `--team`.
+- A saved profile is on the relay of the team, and the relay refused the list of teams: `import` prints the error of the relay, for example that you must confirm your email address.
+- Only profiles on other relays gave no teams: `import` prints the sign-in to the relay of the team, and says which profiles it does not know about.
+- The profile may not create: ask a team manager for the permission.
+- The relay did not list this node in the team: try again. If the relay still does not list it, look at `knoll link ls` or ask a team manager.
+
+The own node of a relay host is not in `knoll link ls`, so `import` gives no question and no warning there. Use `--team` with `--node`.
 
 #### Den archives are trusted input
 

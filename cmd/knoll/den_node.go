@@ -23,35 +23,56 @@ func createNode(ctx context.Context, cmd *cobra.Command, c *apiclient.Client) (*
 	if err != nil {
 		return nil, err
 	}
+	return chooseNode(ctx, cmd, nodes, !cli.json && inputTTY(cmd))
+}
+
+// chooseNode is createNode on a node list; ask allows the question.
+func chooseNode(ctx context.Context, cmd *cobra.Command, nodes []model.NodeSummary, ask bool) (*model.NodeSummary, error) {
 	n, err := apiclient.SelectCreateNode(nodes, cli.node)
-	if err == nil || cli.node != "" || cli.json || !inputTTY(cmd) {
+	if err == nil || cli.node != "" || !ask {
 		return n, err
 	}
 	can := apiclient.CreateNodes(nodes)
 	if len(can) < 2 {
 		return nil, err
 	}
-	return pickNode(cmd, can)
+	return pickNode(ctx, cmd, can)
 }
 
 // pickNode asks for one of nodes on stderr and reads its number.
-func pickNode(cmd *cobra.Command, nodes []model.NodeSummary) (*model.NodeSummary, error) {
-	w := cmd.ErrOrStderr()
-	fmt.Fprintln(w, "Create the den on which node?")
-	for i, n := range nodes {
-		fmt.Fprintf(w, "  %d) %s  %s\n", i+1, n.Name, nodeWhere(n))
+func pickNode(ctx context.Context, cmd *cobra.Command, nodes []model.NodeSummary) (*model.NodeSummary, error) {
+	lines := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		lines = append(lines, label(n.Name)+"  "+nodeWhere(n))
 	}
-	fmt.Fprintf(w, "Node [1-%d]: ", len(nodes))
-	line, err := readLine(cmd)
+	i, err := pickLine(ctx, cmd, lines)
 	if err != nil {
 		return nil, err
 	}
-	i, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || i < 1 || i > len(nodes) {
-		return nil, fmt.Errorf("%q is not a node number from 1 to %d", strings.TrimSpace(line), len(nodes))
-	}
-	return &nodes[i-1], nil
+	return &nodes[i], nil
 }
+
+// pickLine shows the node choices (terminal-safe lines) on stderr and returns the index of the chosen one.
+func pickLine(ctx context.Context, cmd *cobra.Command, lines []string) (int, error) {
+	w := cmd.ErrOrStderr()
+	fmt.Fprintln(w, "Create the den on which node?")
+	for i, l := range lines {
+		fmt.Fprintf(w, "  %d) %s\n", i+1, l)
+	}
+	fmt.Fprintf(w, "Node [1-%d]: ", len(lines))
+	line, err := readLineContext(ctx, cmd)
+	if err != nil {
+		return 0, err
+	}
+	i, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || i < 1 || i > len(lines) {
+		return 0, fmt.Errorf("%q is not a node number from 1 to %d", strings.TrimSpace(line), len(lines))
+	}
+	return i - 1, nil
+}
+
+// maxRef is the longest node ref in a question. A ref has the name of its profile: at most 200 characters.
+const maxRef = 300
 
 // nodeWhere is the place of a node in a choice: "this machine" or "team Acme (profile), ref …".
 func nodeWhere(n model.NodeSummary) string {
@@ -62,11 +83,11 @@ func nodeWhere(n model.NodeSummary) string {
 	if n.Local {
 		return "this machine · " + ready
 	}
-	where := "team " + dash(n.TeamName)
+	where := "team " + dash(label(n.TeamName))
 	if n.Profile != "" {
-		where += " (" + n.Profile + ")"
+		where += " (" + label(n.Profile) + ")"
 	}
-	return where + " · " + ready + " · " + apiclient.NodeRef(&n)
+	return where + " · " + ready + " · " + word(apiclient.NodeRef(&n), maxRef)
 }
 
 // nodePrepareLine is the exact command that prepares the image of kind on

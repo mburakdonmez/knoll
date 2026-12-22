@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/spf13/cobra"
 
@@ -119,7 +120,10 @@ Make a den from the file with: knoll den import FILE`,
 }
 
 func denImportCmd() *cobra.Command {
-	var req model.ImportDenRequest
+	var (
+		req   model.ImportDenRequest
+		local bool
+	)
 	cmd := &cobra.Command{
 		Use:   "import <file>",
 		Short: "Make a den from an archive file of knoll den export",
@@ -127,9 +131,28 @@ func denImportCmd() *cobra.Command {
 of each part of the archive and refuses an archive of an unknown format version. The den keeps the
 name of the archive; when a den has that name, it is <name>-copy. The isolation of the den is the
 default of the runtime, or runsc when the archive has runsc: runc never comes from an archive.
-Use - to read the archive from stdin.`,
+Use - to read the archive from stdin.
+
+A local den is in no team, and team secrets cannot attach to it. When this node has team links and
+you give no --local, --node, --team or --profile, the command asks where to make the den. It asks
+before it sends the archive. It does not ask with --json, with -, or when stdin or stderr is not a
+terminal: it writes a warning to stderr before it makes a local den.
+
+--team selects the team of the den. When knoll serve runs, it takes the id, the slug or the name of
+a team, and there is no default team. It finds a team that this node only has a link to by its id or
+name, not by its slug. If several teams have that value, or it is not clear which team has it, the
+command stops and lists the teams: use the id, or add --profile to look only at the teams of one
+profile. Directly on a relay, it takes the id or the slug, and the default is the team of the
+profile.
+
+When several nodes of the team can create, the command asks. When it does not ask, this machine gets
+the den if it can create in the team, else choose with --node. A team that is not usable now is an
+error. A team needs a signed-in profile: when there is none, the command makes no den and shows the
+commands to run.`,
 		Example: `  knoll den import dev.den.tar.zst
-  knoll den import dev.den.tar.zst --node linux-box --name dev-2 --runtime builtin`,
+  knoll den import dev.den.tar.zst --node linux-box --name dev-2 --runtime builtin
+  knoll den import dev.den.tar.zst --team acme
+  knoll den import dev.den.tar.zst --local`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkEngine(req.Engine); err != nil {
@@ -142,7 +165,7 @@ Use - to read the archive from stdin.`,
 			if args[0] != "-" {
 				f, err := os.Open(args[0])
 				if err != nil {
-					return err
+					return visibleError{err}
 				}
 				defer f.Close()
 				st, err := f.Stat()
@@ -151,33 +174,38 @@ Use - to read the archive from stdin.`,
 				}
 				in, size = f, st.Size()
 			}
-			c, err := newClient(ctx)
+			t, err := importTarget(ctx, local)
 			if err != nil {
-				return err
+				return visibleError{err}
 			}
-			n, err := createNode(ctx, cmd, c)
+			im := &importer{cmd: cmd, t: t, goos: runtime.GOOS, file: args[0], req: req}
+			n, err := im.node(ctx, local)
+			if _, safe := err.(importText); err != nil && !safe {
+				err = visibleError{err}
+			}
 			if err != nil {
 				return err
 			}
 			pr := &progressReader{r: in, total: size}
 			if !cli.json {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Importing %s into node %s...\n", args[0], n.Name)
+				fmt.Fprintf(cmd.ErrOrStderr(), "Importing %s into %s...\n", visible(args[0]), im.into(n))
 				pr.report = downloadProgress(cmd.ErrOrStderr())
 			}
-			b, err := c.ImportDen(ctx, apiclient.NodeRef(n), pr, size, req)
+			b, err := t.Client.ImportDen(ctx, apiclient.NodeRef(n), pr, size, req)
 			if err != nil {
-				return err
+				return visibleError{err}
 			}
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), b)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Den %s (%s) on node %s is %s: runtime %s, isolation %s. It has no forwards, entrances, routes or secrets.\n",
-				b.Name, b.ID, n.Name, b.State, b.Engine, b.Isolation)
+			fmt.Fprintf(cmd.OutOrStdout(), "Den %s on node %s is %s: runtime %s, isolation %s. It has no forwards, entrances, routes or secrets.\n",
+				denLabel(b), label(n.Name), label(string(b.State)), label(b.Engine), label(b.Isolation))
 			return nil
 		},
 	}
 	f := cmd.Flags()
 	f.StringVar(&req.Name, "name", "", "name of the den (default: the name in the archive, or <name>-copy when it is taken)")
 	f.StringVar(&req.Engine, "runtime", "", "docker or builtin (default: the default runtime of the node)")
+	f.BoolVar(&local, "local", false, "make the den on this machine with no team: team secrets cannot attach to it")
 	return cmd
 }

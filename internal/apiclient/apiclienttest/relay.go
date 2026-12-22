@@ -108,10 +108,9 @@ func (h *Hub) addUserLocked(email, password string) *fakeUser {
 }
 
 func (h *Hub) addTeamLocked(slug, owner string) *fakeTeam {
-	h.nextID++
 	t := &fakeTeam{
 		Team: model.Team{
-			ID: fmt.Sprintf("t%d", h.nextID), Slug: slug, Name: slug,
+			ID: token("")[:16], Slug: slug, Name: slug, // 16 random hex characters, as on a real relay
 			Plan:     model.TeamPlan{Name: "free", MaxMembers: 2, MaxNodes: 3, MaxDens: 5, BillingStatus: "none"},
 			Settings: model.TeamSettings{MemberNodeActions: []string{"view", "create"}, MemberDenActions: []string{"view"}},
 		},
@@ -127,6 +126,13 @@ func (h *Hub) AddTeam(slug, ownerEmail string) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.addTeamLocked(slug, h.userByEmail(ownerEmail).ID).ID
+}
+
+// SetTeamID gives a team another id, as only a modified relay does.
+func (h *Hub) SetTeamID(team, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.teamByRef(team).ID = id
 }
 
 // SetPlansOff makes the relay act like one with --plans off: every team is unlimited.

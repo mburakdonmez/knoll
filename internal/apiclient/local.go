@@ -36,6 +36,12 @@ func (c *Client) DeleteProfile(ctx context.Context, name string) error {
 	return c.del(ctx, "/api/v1/profiles/"+url.PathEscape(name))
 }
 
+// ProfileTeams lists the teams of a profile, from its relay (local hub only). The team of c is not for
+// that relay.
+func (c *Client) ProfileTeams(ctx context.Context, profile string) ([]model.Team, error) {
+	return list[model.Team](ctx, c.WithTeam(""), "/api/v1/profiles/"+url.PathEscape(profile)+"/relay/api/v1/teams")
+}
+
 // Links lists the node links of this node (local hub only).
 func (c *Client) Links(ctx context.Context) ([]model.NodeLink, error) {
 	return list[model.NodeLink](ctx, c, "/api/v1/links")

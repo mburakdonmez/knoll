@@ -224,6 +224,8 @@ knoll den export dev                       # dev.den.tar.zst: files inside and o
 knoll den import dev.den.tar.zst --node other-node
 ```
 
+On a node with links to teams, `knoll den import` asks if the den goes into a team or is local. `--team` and `--local` give the answer in the command. Team secrets cannot attach to a local den. See [Import into a team or as a local den](cli.md#import-into-a-team-or-as-a-local-den).
+
 The archive has no attached secrets, forwards, entrances or routes, but it has the environment variables and the files of `/home/knoll`. Knoll checks each part of the archive before it uses it, but the archive is not signed: import only archives from people that you trust. See [Export and import a den](cli.md#export-and-import-a-den) and [Den archives are trusted input](cli.md#den-archives-are-trusted-input).
 
 In the UI, select **Export…** on the den page, and **New den**, **Import an archive** on the Dens page:

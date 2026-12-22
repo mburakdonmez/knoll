@@ -569,6 +569,22 @@ func TestLostLinksEndpoints(t *testing.T) {
 	}
 }
 
+// The name of a profile is one segment of the path, also when it is "relay" or has characters to escape.
+func TestProfileRelayPathNames(t *testing.T) {
+	e := newEnv(t)
+	fr := newFakeRelay(t, "s1", map[string][]string{"t1": {"n1"}})
+	for _, name := range []string{"relay", "relay%2Frelay", "é?#%:ann@example.com"} {
+		e.addProfile(name, fr, "s1")
+		var me model.Me
+		if code, body := e.do("GET", "/api/v1/profiles/"+url.PathEscape(name)+"/relay/api/v1/me", nil, &me); code != 200 || me.Context != "relay" {
+			t.Errorf("profile %q: %d %s", name, code, body)
+		}
+		if code, _ := e.do("GET", "/api/v1/profiles/"+url.PathEscape(name)+"/relay/healthz", nil, nil); code != 404 {
+			t.Errorf("profile %q: a path outside /api/v1/ gives %d", name, code)
+		}
+	}
+}
+
 func TestLinksEndpoints(t *testing.T) {
 	e := newEnv(t)
 	var links []model.NodeLink
