@@ -65,7 +65,9 @@ class FakeSocket {
     sockets.push(this)
   }
   send() {}
-  close() {}
+  close() {
+    this.readyState = 3
+  }
 }
 /** The connections of the terminals open: later than the render, as on a real network. */
 const connect = () =>
@@ -398,6 +400,24 @@ describe('the tab of the den page is in the address', () => {
     expect(path()).toBe('/dens/n1/b1/terminal')
     expect(screen.getByRole('dialog', { name: 'Delete den' })).toBe(dialog)
     expect(live).toEqual({ mounts: ['display', 'terminal'], unmounts: [] })
+  })
+
+  it('keeps the terminal of a relay address with a plain "@" and ":" across tab changes', async () => {
+    const typed = `/dens/${REMOTE_REF}/b1/terminal`
+    open(typed, {}, REMOTE_REF)
+    await terminal()
+    connect()
+    expect(path()).toBe(typed)
+    fireEvent.click(tab('Logs'))
+    await waitSelected('Logs')
+    // The tab link has the encoded form of the same node ref.
+    expect(path()).toBe('/dens/me%40relay.test%3At1%3An9/b1/logs')
+    expect(live).toEqual({ mounts: ['terminal'], unmounts: [] })
+    back()
+    await waitSelected('Terminal')
+    expect(path()).toBe(typed)
+    expect(live).toEqual({ mounts: ['terminal'], unmounts: [] })
+    expect(sockets.map((s) => s.readyState)).toEqual([FakeSocket.OPEN])
   })
 
   it('opens the secret picker with ?use= on a tab address', async () => {

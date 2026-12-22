@@ -219,8 +219,8 @@ function sharedRoutes() {
     <Route key="den" path="/dens/:node/:id/:tab?">
       {(p) => (
         <Suspense fallback={<p className="muted">Loading…</p>}>
-          {/* The key has no tab: another den is a new page, another tab is not. */}
-          <DenPage key={`${p.node}/${p.id}`} nodeRef={dec(p.node)} denId={dec(p.id)} tab={dec(p.tab)} />
+          {/* The key has no tab: another den is a new page, another tab is not. Decoded: a typed ":" and "%3A" are one den. */}
+          <DenPage key={`${dec(p.node)}/${dec(p.id)}`} nodeRef={dec(p.node)} denId={dec(p.id)} tab={dec(p.tab)} />
         </Suspense>
       )}
     </Route>,
