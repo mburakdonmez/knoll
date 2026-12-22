@@ -99,8 +99,8 @@ func TestMotionEndsOnTargetInBounds(t *testing.T) {
 	rng := rand.New(rand.NewChaCha8([32]byte{9}))
 	modes := []model.MotionOptions{
 		{Mode: model.MotionLinear}, {Mode: model.MotionLinearEase},
-		{Mode: model.MotionRealistic},
-		{Mode: model.MotionRealistic, Curvature: new(1.0), JitterPX: new(10.0), Precision: new(0.0), SpeedVariance: new(1.0)},
+		{Mode: model.MotionHuman},
+		{Mode: model.MotionHuman, Curvature: new(1.0), JitterPX: new(10.0), Precision: new(0.0), SpeedVariance: new(1.0)},
 	}
 	edge := func() int {
 		if rng.IntN(3) == 0 {
@@ -132,8 +132,8 @@ func TestMotionEndsOnTargetInBounds(t *testing.T) {
 	}
 }
 
-func TestMotionRealisticVaries(t *testing.T) {
-	o := resolved(t, model.MotionOptions{Mode: model.MotionRealistic, Precision: new(0.5)})
+func TestMotionHumanVaries(t *testing.T) {
+	o := resolved(t, model.MotionOptions{Mode: model.MotionHuman, Precision: new(0.5)})
 	rng := seeded()
 	from, to := model.Position{X: 100, Y: 600}, model.Position{X: 600, Y: 300}
 	dist := math.Hypot(500, 300)
@@ -163,7 +163,7 @@ func TestMotionOvershootFollowsPrecision(t *testing.T) {
 	rng := seeded()
 	from, to := model.Position{X: 100, Y: 400}, model.Position{X: 1100, Y: 400}
 	count := func(precision float64) (n int, maxSize, maxPast float64) {
-		o := resolved(t, model.MotionOptions{Mode: model.MotionRealistic, Precision: new(precision), JitterPX: new(0.0)})
+		o := resolved(t, model.MotionOptions{Mode: model.MotionHuman, Precision: new(precision), JitterPX: new(0.0)})
 		for range 200 {
 			leg := motionPath(o, from, to, screen, 120, rng)
 			if leg.overshoot > 0 {
@@ -190,7 +190,7 @@ func TestMotionOvershootFollowsPrecision(t *testing.T) {
 }
 
 func TestMotionTimeFollowsDistance(t *testing.T) {
-	o := resolved(t, model.MotionOptions{Mode: model.MotionRealistic, SpeedVariance: new(0.0), Precision: new(1.0)})
+	o := resolved(t, model.MotionOptions{Mode: model.MotionHuman, SpeedVariance: new(0.0), Precision: new(1.0)})
 	from := model.Position{X: 10, Y: 400}
 	prev := time.Duration(0)
 	for _, d := range []int{40, 100, 400, 1200} {
@@ -206,7 +206,7 @@ func TestMotionTimeFollowsDistance(t *testing.T) {
 }
 
 func TestMotionScriptStructure(t *testing.T) {
-	o := resolved(t, model.MotionOptions{Mode: model.MotionRealistic, Precision: new(0.0)})
+	o := resolved(t, model.MotionOptions{Mode: model.MotionHuman, Precision: new(0.0)})
 	req := model.InputRequest{Action: model.InputDrag, X: 300, Y: 300, ToX: 700, ToY: 500}
 	p, err := planMotion(req, o, model.Position{X: 1000, Y: 100}, screen, 120, stepCostRunsc, seeded())
 	if err != nil {
@@ -251,9 +251,9 @@ func TestMotionHelpers(t *testing.T) {
 	if p.stepsBy(0) != 0 || p.stepsBy(55*time.Millisecond) != 5 || p.stepsBy(time.Second) != 10 {
 		t.Fatalf("stepsBy %d %d %d", p.stepsBy(0), p.stepsBy(55*time.Millisecond), p.stepsBy(time.Second))
 	}
-	res := model.InputResult{Mode: "realistic", DurationMS: 640, Steps: 70, StepsPerSec: 277}
-	if got := res.MotionNote(&model.MotionOptions{Mode: "realistic", StepsPerSec: 500}); got !=
-		"in 0.6 s (motion realistic, 70 steps; rate lowered from 500 to 277 steps a second, the most this den follows)" {
+	res := model.InputResult{Mode: "human", DurationMS: 640, Steps: 70, StepsPerSec: 277}
+	if got := res.MotionNote(&model.MotionOptions{Mode: "human", StepsPerSec: 500}); got !=
+		"in 0.6 s (motion human, 70 steps; rate lowered from 500 to 277 steps a second, the most this den follows)" {
 		t.Fatal(got)
 	}
 }
@@ -313,7 +313,7 @@ func TestMotionInputExec(t *testing.T) {
 	if len(cmds) != 1 || strings.Join(cmds[0], " ") != "xdotool -" {
 		t.Fatalf("one exec: %q", cmds)
 	}
-	res, err = r.Input(ctx, id, model.InputRequest{Action: model.InputClick, X: 500, Y: 300, Motion: &model.MotionOptions{Mode: "realistic", DurationMS: 100}})
+	res, err = r.Input(ctx, id, model.InputRequest{Action: model.InputClick, X: 500, Y: 300, Motion: &model.MotionOptions{Mode: "human", DurationMS: 100}})
 	if err != nil || res.Final == nil || *res.Final != (model.Position{X: 500, Y: 300}) || res.DurationMS < 50 {
 		t.Fatalf("click: %+v %v", res, err)
 	}

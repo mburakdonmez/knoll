@@ -168,6 +168,11 @@ func (c *Client) needsNodeFeature(ctx context.Context, node, feature, what strin
 	if err != nil {
 		return err
 	}
+	return checkNodeFeature(info, node, feature, what)
+}
+
+// checkNodeFeature is needsNodeFeature for a node whose info is known.
+func checkNodeFeature(info *model.NodeInfo, node, feature, what string) error {
 	if model.HasFeature(info.Version, info.APIFeatures, feature) {
 		return nil
 	}
@@ -227,6 +232,7 @@ func (c *Client) Screenshot(ctx context.Context, node, id string) ([]byte, error
 
 // Input sends one mouse or keyboard action to the desktop of a den. It
 // checks the typing and motion options first. A node before 0.2.4 returns an empty result.
+// A node without feature human_input gets the old name of the mode human. The result always has the new name.
 func (c *Client) Input(ctx context.Context, node, id string, req model.InputRequest) (model.InputResult, error) {
 	var out model.InputResult
 	typing, err := req.ResolveTyping()
@@ -237,15 +243,33 @@ func (c *Client) Input(ctx context.Context, node, id string, req model.InputRequ
 	if err != nil {
 		return out, &Error{Status: http.StatusBadRequest, Code: model.ErrBadRequest, Message: err.Error()}
 	}
-	needs := func(feature, what string) error { return c.needsNodeFeature(ctx, node, feature, what) }
-	if typing.Mode != model.TypingImmediate {
-		if err := needs(model.FeatureTyping, "typing mode "+typing.Mode); err != nil {
+	if typing.Mode != model.TypingImmediate || motion.Mode != model.MotionInstant {
+		info, err := c.NodeInfo(ctx, node)
+		if err != nil {
 			return out, err
 		}
-	}
-	if motion.Mode != model.MotionInstant {
-		if err := needs(model.FeatureMotion, "motion mode "+motion.Mode); err != nil {
-			return out, err
+		if typing.Mode != model.TypingImmediate {
+			if err := checkNodeFeature(info, node, model.FeatureTyping, "typing mode "+typing.Mode); err != nil {
+				return out, err
+			}
+		}
+		if motion.Mode != model.MotionInstant {
+			if err := checkNodeFeature(info, node, model.FeatureMotion, "motion mode "+motion.Mode); err != nil {
+				return out, err
+			}
+		}
+		typingName, motionName := model.TypingHuman, model.MotionHuman
+		if !model.HasFeature(info.Version, info.APIFeatures, model.FeatureHumanInput) {
+			typingName, motionName = model.LegacyTypingHuman, model.LegacyMotionHuman
+		}
+		// Copies: the caller keeps its options.
+		if typing.Mode == model.TypingHuman {
+			o := *req.Typing
+			o.Mode, req.Typing = typingName, &o
+		}
+		if motion.Mode == model.MotionHuman {
+			o := *req.Motion
+			o.Mode, req.Motion = motionName, &o
 		}
 	}
 	b, err := json.Marshal(req)
@@ -258,6 +282,9 @@ func (c *Client) Input(ctx context.Context, node, id string, req model.InputRequ
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return out, fmt.Errorf("decode input response: %w", err)
+	}
+	if out.Mode == model.LegacyTypingHuman || out.Mode == model.LegacyMotionHuman {
+		out.Mode = model.TypingHuman
 	}
 	return out, nil
 }

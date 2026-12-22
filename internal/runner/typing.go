@@ -12,7 +12,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// typingRand gives the random waits of fuzzy typing. Tests replace it with a seeded source.
+// typingRand gives the random waits of human typing. Tests replace it with a seeded source.
 var typingRand = func() *rand.Rand {
 	var seed [32]byte
 	_, _ = crand.Read(seed[:])
@@ -38,13 +38,13 @@ var asciiKeysyms = map[rune]string{
 	'}': "braceright", '~': "asciitilde", '\n': "Return", '\t': "Tab",
 }
 
-// typingScript is the "xdotool -" script of a fixed or fuzzy action, the key count and the sum of the waits.
+// typingScript is the "xdotool -" script of a fixed or human action, the key count and the sum of the waits.
 // getmouselocation after each key prints one line: the output counts the keys sent.
 func typingScript(req model.InputRequest, o model.TypingOptions, keyCost time.Duration, rng *rand.Rand) (string, int, time.Duration, error) {
 	type key struct {
-		line  string
-		hold  time.Duration
-		pause bool
+		line        string
+		hold        time.Duration
+		pause, rare bool
 	}
 	var keys []key
 	switch req.Action {
@@ -59,7 +59,7 @@ func typingScript(req model.InputRequest, o model.TypingOptions, keyCost time.Du
 			case c < 0x20 && c != '\n' && c != '\t', c >= 0x7f && c < 0xa0:
 				return "", 0, 0, badRequest("text has the control character U+%04X at character %d; send it with the key action", c, i+1)
 			}
-			k := key{pause: model.TypingPauseAfter(c)}
+			k := key{pause: model.TypingPauseAfter(c), rare: o.Mode == model.TypingHuman && model.TypingRare(c)}
 			if name, ok := asciiKeysyms[c]; ok {
 				k.line = "key --clearmodifiers --delay 0 " + name
 			} else if c < 0x80 {
@@ -91,16 +91,21 @@ func typingScript(req model.InputRequest, o model.TypingOptions, keyCost time.Du
 	var b strings.Builder
 	var total time.Duration
 	for i, k := range keys {
-		b.WriteString(k.line)
-		b.WriteString("\ngetmouselocation\n")
-		if i == len(keys)-1 {
-			break
+		// The wait before k: the one after the previous key, less the time that key took, and the extra one of a rare symbol.
+		var wait, spent time.Duration
+		if i > 0 {
+			prev := keys[i-1]
+			wait, spent = typingWait(o, prev.pause, rng), prev.hold+keyCost
 		}
-		wait := typingWait(o, k.pause, rng)
+		if k.rare {
+			wait += rareWait(o, rng)
+		}
 		total += wait
-		if s := wait - k.hold - keyCost; s > 0 {
+		if s := wait - spent; s > 0 {
 			fmt.Fprintf(&b, "sleep %d.%03d\n", s/time.Second, (s%time.Second)/time.Millisecond)
 		}
+		b.WriteString(k.line)
+		b.WriteString("\ngetmouselocation\n")
 	}
 	return b.String(), len(keys), total, nil
 }
@@ -108,13 +113,19 @@ func typingScript(req model.InputRequest, o model.TypingOptions, keyCost time.Du
 // typingWait is the wait after one key.
 func typingWait(o model.TypingOptions, pause bool, rng *rand.Rand) time.Duration {
 	ms := o.DelayMS
-	if o.Mode == model.TypingFuzzy {
+	if o.Mode == model.TypingHuman {
 		ms = o.MinMS + rng.IntN(o.MaxMS-o.MinMS+1)
 		if pause && o.PauseMS != nil && *o.PauseMS > 0 {
 			ms += rng.IntN(*o.PauseMS + 1)
 		}
 	}
 	return time.Duration(ms) * time.Millisecond
+}
+
+// rareWait is the extra wait before a rare symbol.
+func rareWait(o model.TypingOptions, rng *rand.Rand) time.Duration {
+	lo, hi := o.RareWait()
+	return time.Duration(lo+rng.IntN(hi-lo+1)) * time.Millisecond
 }
 
 // stopInputScript kills the processes of an input exec: those with KNOLL_INPUT=$0 in their environment.

@@ -15,17 +15,19 @@ const (
 	MotionLinear = "linear"
 	// MotionLinearEase moves on a straight line. It speeds up, then slows down (cubic ease-in-out).
 	MotionLinearEase = "linear-ease"
-	// MotionRealistic moves like a hand: a curved path, a bell-shaped speed,
+	// MotionHuman moves like a hand: a curved path, a bell-shaped speed,
 	// a small tremor, sometimes a small overshoot and a correction. Each move
 	// draws new random values for its time, curve, tremor and overshoot.
-	MotionRealistic = "realistic"
+	MotionHuman = "human"
+	// LegacyMotionHuman is the name of MotionHuman before FeatureHumanInput. It is valid only as input.
+	LegacyMotionHuman = "realistic"
 )
 
 // Motion defaults and limits.
 const (
 	DefaultLinearDurationMS     = 300
 	DefaultLinearEaseDurationMS = 400
-	DefaultRealisticDurationMS  = 600
+	DefaultHumanDurationMS      = 600
 	MinMotionDurationMS         = 20
 	MaxMotionDurationMS         = 10000
 	DefaultMotionStepsPerSec    = 120
@@ -36,10 +38,10 @@ const (
 	MaxMotionJitterPX           = 10
 	DefaultMotionSpeedVariance  = 0.3
 	DefaultMotionPrecision      = 0.8
-	// MotionMinFactor and MotionMaxFactor bound the time of a realistic move: duration_ms times this factor.
+	// MotionMinFactor and MotionMaxFactor bound the time of a human move: duration_ms times this factor.
 	MotionMinFactor = 0.6
 	MotionMaxFactor = 1.4
-	// MotionMaxDwell is the longest wait of a realistic move between the arrival and the press.
+	// MotionMaxDwell is the longest wait of a human move between the arrival and the press.
 	MotionMaxDwell = 120 * time.Millisecond
 )
 
@@ -47,12 +49,12 @@ const (
 // double_click or drag. Zero fields get the mode defaults. The float fields
 // are pointers: 0 is a valid value that is not the default.
 type MotionOptions struct {
-	Mode string `json:"mode,omitempty"` // instant (default), linear, linear-ease or realistic
-	// DurationMS is the time of the move. Realistic: the mean time of a move
+	Mode string `json:"mode,omitempty"` // instant (default), linear, linear-ease or human
+	// DurationMS is the time of the move. Mode human: the mean time of a move
 	// of about 400 px. Each move takes 0.6 to 1.4 times this.
 	DurationMS  int `json:"duration_ms,omitempty"`
 	StepsPerSec int `json:"steps_per_sec,omitempty"` // pointer positions a second, default 120
-	// Realistic only. Each move varies each value at random around the given one.
+	// Mode human only. Each move varies each value at random around the given one.
 	Curvature     *float64 `json:"curvature,omitempty"`      // bend of the path, 0 to 1, default 0.3
 	JitterPX      *float64 `json:"jitter_px,omitempty"`      // hand tremor in pixels, 0 to 10, default 1.5
 	SpeedVariance *float64 `json:"speed_variance,omitempty"` // 0 to 1, default 0.3: how much the time changes between moves
@@ -67,8 +69,11 @@ func (m *MotionOptions) Resolve() (MotionOptions, error) {
 	}
 	o := *m
 	o.Mode = strings.ToLower(strings.TrimSpace(o.Mode))
-	if o.Mode == "" {
+	switch o.Mode {
+	case "":
 		o.Mode = MotionInstant
+	case LegacyMotionHuman:
+		o.Mode = MotionHuman
 	}
 	var def int
 	switch o.Mode {
@@ -77,10 +82,10 @@ func (m *MotionOptions) Resolve() (MotionOptions, error) {
 		def = DefaultLinearDurationMS
 	case MotionLinearEase:
 		def = DefaultLinearEaseDurationMS
-	case MotionRealistic:
-		def = DefaultRealisticDurationMS
+	case MotionHuman:
+		def = DefaultHumanDurationMS
 	default:
-		return o, fmt.Errorf("motion.mode must be instant, linear, linear-ease or realistic (got %q)", m.Mode)
+		return o, fmt.Errorf("motion.mode must be instant, linear, linear-ease or human (got %q)", m.Mode)
 	}
 	moving := o.Mode != MotionInstant
 	only := func(ok, set bool, field, modes string) error {
@@ -89,14 +94,14 @@ func (m *MotionOptions) Resolve() (MotionOptions, error) {
 		}
 		return nil
 	}
-	realistic := o.Mode == MotionRealistic
+	human := o.Mode == MotionHuman
 	if err := errors.Join(
-		only(moving, o.DurationMS != 0, "duration_ms", "linear, linear-ease or realistic"),
-		only(moving, o.StepsPerSec != 0, "steps_per_sec", "linear, linear-ease or realistic"),
-		only(realistic, o.Curvature != nil, "curvature", MotionRealistic),
-		only(realistic, o.JitterPX != nil, "jitter_px", MotionRealistic),
-		only(realistic, o.SpeedVariance != nil, "speed_variance", MotionRealistic),
-		only(realistic, o.Precision != nil, "precision", MotionRealistic)); err != nil {
+		only(moving, o.DurationMS != 0, "duration_ms", "linear, linear-ease or human"),
+		only(moving, o.StepsPerSec != 0, "steps_per_sec", "linear, linear-ease or human"),
+		only(human, o.Curvature != nil, "curvature", MotionHuman),
+		only(human, o.JitterPX != nil, "jitter_px", MotionHuman),
+		only(human, o.SpeedVariance != nil, "speed_variance", MotionHuman),
+		only(human, o.Precision != nil, "precision", MotionHuman)); err != nil {
 		return o, err
 	}
 	if !moving {
@@ -116,7 +121,7 @@ func (m *MotionOptions) Resolve() (MotionOptions, error) {
 	}
 	err := errors.Join(inRange("duration_ms", o.DurationMS, MinMotionDurationMS, MaxMotionDurationMS),
 		inRange("steps_per_sec", o.StepsPerSec, MinMotionStepsPerSec, MaxMotionStepsPerSec))
-	if !realistic {
+	if !human {
 		return o, err
 	}
 	// The resolved options get their own copies: the caller keeps its pointers.
@@ -140,10 +145,10 @@ func (m *MotionOptions) Resolve() (MotionOptions, error) {
 }
 
 // MotionLongest is the longest time of one move with resolved options:
-// MotionMaxFactor times duration_ms for realistic, else duration_ms.
+// MotionMaxFactor times duration_ms for human, else duration_ms.
 func (m MotionOptions) MotionLongest() time.Duration {
 	d := time.Duration(m.DurationMS) * time.Millisecond
-	if m.Mode == MotionRealistic {
+	if m.Mode == MotionHuman {
 		d = time.Duration(float64(d)*MotionMaxFactor) + MotionMaxDwell
 	}
 	return d
@@ -168,7 +173,7 @@ func (r InputRequest) ResolveMotion() (MotionOptions, error) {
 }
 
 // MotionNote describes the result of a motion for people, for example
-// "in 0.6 s (motion realistic, 74 steps)". req is the motion of the request:
+// "in 0.6 s (motion human, 74 steps)". req is the motion of the request:
 // the note says when the node lowered the rate.
 func (r InputResult) MotionNote(req *MotionOptions) string {
 	s := fmt.Sprintf("in %.1f s (motion %s, %d steps", float64(r.DurationMS)/1000, r.Mode, r.Steps)

@@ -60,6 +60,7 @@ func Static(c *apiclient.Client) ClientSource {
 func New(src ClientSource) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "knoll", Title: "Knoll", Version: buildinfo.Version}, &sdk.ServerOptions{Instructions: instructions})
 	register(s, asAgent(src))
+	s.AddReceivingMiddleware(renameOldModes)
 	s.AddReceivingMiddleware(withAgent) // outermost: tool calls and hideReveal see the agent
 	return s
 }
@@ -313,7 +314,7 @@ func register(s *sdk.Server, src ClientSource) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "click",
 		Description: "Move the mouse to (x, y) in screenshot pixels and click once. Default button is left. " +
-			"`motion` sets how the pointer moves there first: instant (default) for speed; realistic for sites that watch the pointer. " +
+			"`motion` sets how the pointer moves there first: instant (default) for speed; human for sites that watch the pointer. " +
 			"The click is always exactly on (x, y).",
 		Annotations: acts,
 		InputSchema: schema[clickInput](func(p map[string]*jsonschema.Schema) {
@@ -326,7 +327,7 @@ func register(s *sdk.Server, src ClientSource) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "double_click",
 		Description: "Move the mouse to (x, y) in screenshot pixels and double-click with the left button, for example to open a desktop icon or select a word. " +
-			"`motion` sets how the pointer moves there first: instant (default) for speed; realistic for sites that watch the pointer.",
+			"`motion` sets how the pointer moves there first: instant (default) for speed; human for sites that watch the pointer.",
 		Annotations: acts,
 		InputSchema: schema[pointInput](func(p map[string]*jsonschema.Schema) {
 			coordinates(p, "x", "y")
@@ -338,7 +339,7 @@ func register(s *sdk.Server, src ClientSource) {
 		Name: "move_mouse",
 		Description: "Move the mouse to (x, y) in screenshot pixels without clicking, for example to show a tooltip or open a hover menu. " +
 			"`motion` sets the path and the time: instant (default) for speed; linear or linear-ease for a steady move; " +
-			"realistic for sites that watch the pointer. The call returns when the pointer is on (x, y).",
+			"human for sites that watch the pointer. The call returns when the pointer is on (x, y).",
 		Annotations: acts,
 		InputSchema: schema[pointInput](func(p map[string]*jsonschema.Schema) {
 			coordinates(p, "x", "y")
@@ -349,7 +350,7 @@ func register(s *sdk.Server, src ClientSource) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "drag",
 		Description: "Press a mouse button at (from_x, from_y), move to (to_x, to_y) and release, all in screenshot pixels. Use it to move windows, select text or drag files. " +
-			"`motion` sets how the pointer moves to the start and then drags: instant (default) for speed; realistic for sites that watch the pointer.",
+			"`motion` sets how the pointer moves to the start and then drags: instant (default) for speed; human for sites that watch the pointer.",
 		Annotations: acts,
 		InputSchema: schema[dragInput](func(p map[string]*jsonschema.Schema) {
 			coordinates(p, "from_x", "from_y", "to_x", "to_y")
@@ -362,7 +363,7 @@ func register(s *sdk.Server, src ClientSource) {
 		Name: "type_text",
 		Description: "Type text with the keyboard into the focused window, as if typed by a person. Click the target field first. Use press_keys for Enter, Tab and shortcuts. " +
 			"`typing` sets the wait between keys: immediate (default) for terminals, editors and long text; fixed for apps that drop fast keys; " +
-			"fuzzy for sites that watch the typing rhythm. The call returns when the typing ends; it may take at most 5 minutes.",
+			"human for sites that watch the typing rhythm. The call returns when the typing ends; it may take at most 5 minutes.",
 		Annotations: acts,
 		InputSchema: schema[typeInput](func(p map[string]*jsonschema.Schema) { typingSchema(p, true) }),
 	}, bind(src, typeText))
@@ -372,7 +373,7 @@ func register(s *sdk.Server, src ClientSource) {
 		Description: "Press a key or a key combination in the focused window. Use xdotool key names joined with \"+\": " +
 			"\"Return\", \"Tab\", \"Escape\", \"Delete\", \"Up\", \"Down\", \"Left\", \"Right\", \"Home\", \"End\", \"Page_Up\", \"F5\", \"ctrl+c\", \"ctrl+shift+t\", \"alt+F4\", \"super\". " +
 			"To press several in a row, put them in one string with a blank between them, for example \"ctrl+a Delete\". " +
-			"`typing` (fixed or fuzzy) sets the wait between the keys of such a sequence.",
+			"`typing` (fixed or human) sets the wait between the keys of such a sequence.",
 		Annotations: acts,
 		InputSchema: schema[keysInput](func(p map[string]*jsonschema.Schema) { typingSchema(p, false) }),
 	}, bind(src, pressKeys))
@@ -1204,17 +1205,17 @@ func typingSchema(props map[string]*jsonschema.Schema, text bool) {
 	t := props["typing"]
 	t.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
 	p := t.Properties
-	p["mode"].Description = "immediate (default): 12 ms per key. fixed: the same wait after each key. fuzzy: a random wait after each key."
-	p["mode"].Enum = enum(model.TypingImmediate, model.TypingFixed, model.TypingFuzzy)
+	p["mode"].Description = "immediate (default): 12 ms per key. fixed: the same wait after each key. human: a random wait after each key, and a longer one before a rare symbol such as & or ^."
+	p["mode"].Enum = enum(model.TypingImmediate, model.TypingFixed, model.TypingHuman)
 	ms := func(name, desc string, lo, hi, def int) {
 		p[name].Description = fmt.Sprintf("%s Milliseconds, %d to %d, default %d.", desc, lo, hi, def)
 		p[name].Minimum, p[name].Maximum = new(float64(lo)), new(float64(hi))
 	}
 	ms("delay_ms", "fixed: the wait after each key.", 1, model.MaxTypingDelayMS, model.DefaultTypingDelayMS)
-	ms("min_ms", "fuzzy: the shortest wait after a key.", 1, model.MaxTypingDelayMS, model.DefaultTypingMinMS)
-	ms("max_ms", "fuzzy: the longest wait after a key.", 1, model.MaxTypingDelayMS, model.DefaultTypingMaxMS)
+	ms("min_ms", "human: the shortest wait after a key.", 1, model.MaxTypingDelayMS, model.DefaultTypingMinMS)
+	ms("max_ms", "human: the longest wait after a key.", 1, model.MaxTypingDelayMS, model.DefaultTypingMaxMS)
 	if text {
-		ms("pause_ms", "fuzzy: the longest extra pause after a blank or a punctuation character. 0: no pauses.", 0, model.MaxTypingPauseMS, model.DefaultTypingPauseMS)
+		ms("pause_ms", "human: the longest extra pause after a blank or a punctuation character. 0: no pauses.", 0, model.MaxTypingPauseMS, model.DefaultTypingPauseMS)
 	} else {
 		delete(p, "pause_ms")
 	}
@@ -1227,23 +1228,23 @@ func motionSchema(props map[string]*jsonschema.Schema) {
 	m.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
 	p := m.Properties
 	p["mode"].Description = "instant (default): one jump. linear: a straight line at a constant speed. linear-ease: a straight line that speeds up, then slows down. " +
-		"realistic: a curved path with a bell-shaped speed, a small tremor and sometimes a small overshoot and correction, like a hand; each move varies."
-	p["mode"].Enum = enum(model.MotionInstant, model.MotionLinear, model.MotionLinearEase, model.MotionRealistic)
-	p["duration_ms"].Description = fmt.Sprintf("Time of the move in milliseconds, %d to %d. Default: linear %d, linear-ease %d, realistic %d. "+
-		"realistic: the mean time of a move of about 400 px; each move takes 0.6 to 1.4 times it.", model.MinMotionDurationMS, model.MaxMotionDurationMS,
-		model.DefaultLinearDurationMS, model.DefaultLinearEaseDurationMS, model.DefaultRealisticDurationMS)
+		"human: a curved path with a bell-shaped speed, a small tremor and sometimes a small overshoot and correction, like a hand; each move varies."
+	p["mode"].Enum = enum(model.MotionInstant, model.MotionLinear, model.MotionLinearEase, model.MotionHuman)
+	p["duration_ms"].Description = fmt.Sprintf("Time of the move in milliseconds, %d to %d. Default: linear %d, linear-ease %d, human %d. "+
+		"human: the mean time of a move of about 400 px; each move takes 0.6 to 1.4 times it.", model.MinMotionDurationMS, model.MaxMotionDurationMS,
+		model.DefaultLinearDurationMS, model.DefaultLinearEaseDurationMS, model.DefaultHumanDurationMS)
 	p["duration_ms"].Minimum, p["duration_ms"].Maximum = new(float64(model.MinMotionDurationMS)), new(float64(model.MaxMotionDurationMS))
 	p["steps_per_sec"].Description = fmt.Sprintf("Pointer positions a second, %d to %d, default %d. The node lowers it when the den cannot follow.",
 		model.MinMotionStepsPerSec, model.MaxMotionStepsPerSec, model.DefaultMotionStepsPerSec)
 	p["steps_per_sec"].Minimum, p["steps_per_sec"].Maximum = new(float64(model.MinMotionStepsPerSec)), new(float64(model.MaxMotionStepsPerSec))
-	realistic := func(name, desc string, hi, def float64) {
-		p[name].Description = fmt.Sprintf("realistic: %s 0 to %g, default %g. Each move varies it at random.", desc, hi, def)
+	human := func(name, desc string, hi, def float64) {
+		p[name].Description = fmt.Sprintf("human: %s 0 to %g, default %g. Each move varies it at random.", desc, hi, def)
 		p[name].Minimum, p[name].Maximum = new(0.0), new(hi)
 	}
-	realistic("curvature", "the bend of the path.", 1, model.DefaultMotionCurvature)
-	realistic("jitter_px", "the hand tremor in pixels.", model.MaxMotionJitterPX, model.DefaultMotionJitterPX)
-	realistic("speed_variance", "how much the time changes from move to move.", 1, model.DefaultMotionSpeedVariance)
-	realistic("precision", "1 never overshoots; lower values overshoot more often and further, then correct. The click is always exactly on the target.", 1, model.DefaultMotionPrecision)
+	human("curvature", "the bend of the path.", 1, model.DefaultMotionCurvature)
+	human("jitter_px", "the hand tremor in pixels.", model.MaxMotionJitterPX, model.DefaultMotionJitterPX)
+	human("speed_variance", "how much the time changes from move to move.", 1, model.DefaultMotionSpeedVariance)
+	human("precision", "1 never overshoots; lower values overshoot more often and further, then correct. The click is always exactly on the target.", 1, model.DefaultMotionPrecision)
 }
 
 func scroll(ctx context.Context, c *apiclient.Client, in scrollInput) (*sdk.CallToolResult, any, error) {

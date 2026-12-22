@@ -38,9 +38,9 @@ func TestTypingScriptFixed(t *testing.T) {
 	}
 }
 
-func TestTypingScriptFuzzy(t *testing.T) {
+func TestTypingScriptHuman(t *testing.T) {
 	pause := 250
-	o := model.TypingOptions{Mode: model.TypingFuzzy, MinMS: 40, MaxMS: 160, PauseMS: &pause}
+	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: 40, MaxMS: 160, PauseMS: &pause}
 	text := strings.Repeat("ab, cd. ", 50)
 	got, keys, total, err := typingScript(model.InputRequest{Action: model.InputType, Text: text}, o, 0, seeded())
 	if err != nil {

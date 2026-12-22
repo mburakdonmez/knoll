@@ -17,9 +17,12 @@ const (
 	TypingImmediate = "immediate"
 	// TypingFixed waits DelayMS after each key.
 	TypingFixed = "fixed"
-	// TypingFuzzy waits a random MinMS..MaxMS after each key, plus a random
-	// 0..PauseMS after a blank or a punctuation character of a text.
-	TypingFuzzy = "fuzzy"
+	// TypingHuman waits a random MinMS..MaxMS after each key, plus a random
+	// 0..PauseMS after a blank or a punctuation character of a text, and a
+	// random RareWait before a rare symbol of a text.
+	TypingHuman = "human"
+	// LegacyTypingHuman is the name of TypingHuman before FeatureHumanInput. It is valid only as input.
+	LegacyTypingHuman = "fuzzy"
 )
 
 // Typing defaults and limits.
@@ -38,11 +41,11 @@ const (
 // TypingOptions set the wait between the keys of a type or key action. Zero
 // fields get the mode defaults. PauseMS is a pointer: 0 (no pauses) is not the default.
 type TypingOptions struct {
-	Mode    string `json:"mode,omitempty"`     // immediate (default), fixed or fuzzy
+	Mode    string `json:"mode,omitempty"`     // immediate (default), fixed or human
 	DelayMS int    `json:"delay_ms,omitempty"` // fixed: wait after each key, default 60
-	MinMS   int    `json:"min_ms,omitempty"`   // fuzzy: shortest wait, default 40
-	MaxMS   int    `json:"max_ms,omitempty"`   // fuzzy: longest wait, default 160
-	PauseMS *int   `json:"pause_ms,omitempty"` // fuzzy: longest extra pause after a blank or punctuation, default 250
+	MinMS   int    `json:"min_ms,omitempty"`   // human: shortest wait, default 40
+	MaxMS   int    `json:"max_ms,omitempty"`   // human: longest wait, default 160
+	PauseMS *int   `json:"pause_ms,omitempty"` // human: longest extra pause after a blank or punctuation, default 250
 }
 
 // Resolve returns the options with the defaults of the mode filled in, or a
@@ -53,8 +56,11 @@ func (t *TypingOptions) Resolve() (TypingOptions, error) {
 	}
 	o := *t
 	o.Mode = strings.ToLower(strings.TrimSpace(o.Mode))
-	if o.Mode == "" {
+	switch o.Mode {
+	case "":
 		o.Mode = TypingImmediate
+	case LegacyTypingHuman:
+		o.Mode = TypingHuman
 	}
 	only := func(mode string, set bool, field string) error {
 		if set && o.Mode != mode {
@@ -62,8 +68,8 @@ func (t *TypingOptions) Resolve() (TypingOptions, error) {
 		}
 		return nil
 	}
-	if err := errors.Join(only(TypingFixed, o.DelayMS != 0, "delay_ms"), only(TypingFuzzy, o.MinMS != 0, "min_ms"),
-		only(TypingFuzzy, o.MaxMS != 0, "max_ms"), only(TypingFuzzy, o.PauseMS != nil, "pause_ms")); err != nil {
+	if err := errors.Join(only(TypingFixed, o.DelayMS != 0, "delay_ms"), only(TypingHuman, o.MinMS != 0, "min_ms"),
+		only(TypingHuman, o.MaxMS != 0, "max_ms"), only(TypingHuman, o.PauseMS != nil, "pause_ms")); err != nil {
 		return o, err
 	}
 	inRange := func(field string, v, lo, hi int) error {
@@ -80,7 +86,7 @@ func (t *TypingOptions) Resolve() (TypingOptions, error) {
 			o.DelayMS = DefaultTypingDelayMS
 		}
 		return o, inRange("delay_ms", o.DelayMS, 1, MaxTypingDelayMS)
-	case TypingFuzzy:
+	case TypingHuman:
 		if o.MinMS == 0 {
 			o.MinMS = DefaultTypingMinMS
 		}
@@ -101,29 +107,41 @@ func (t *TypingOptions) Resolve() (TypingOptions, error) {
 		}
 		return o, nil
 	}
-	return o, fmt.Errorf("typing.mode must be immediate, fixed or fuzzy (got %q)", t.Mode)
+	return o, fmt.Errorf("typing.mode must be immediate, fixed or human (got %q)", t.Mode)
 }
 
-// TypingPauseAfter reports whether fuzzy typing can pause after r: a blank
+// TypingPauseAfter reports whether human typing can pause after r: a blank
 // or a punctuation character.
 func TypingPauseAfter(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) }
 
+// rareSymbols are operators and signs that plain text seldom has, and "!" and "?", far less frequent than . , ' " and -.
+// The other ASCII symbols are common: the punctuation, quotes and brackets of text and code.
+const rareSymbols = "!#$%&*+<=>?@\\^_`|~"
+
+// TypingRare reports whether human typing waits longer before r. A
+// character outside ASCII is never rare: its place depends on the keyboard.
+func TypingRare(r rune) bool { return strings.ContainsRune(rareSymbols, r) }
+
+// RareWait returns the bounds in ms of the extra random wait of human
+// typing before a rare symbol: half of MinMS and MaxMS, rounded up.
+func (t TypingOptions) RareWait() (minMS, maxMS int) { return (t.MinMS + 1) / 2, (t.MaxMS + 1) / 2 }
+
 // TypingEstimate is the mean time to type keys (resolved options). pauses
-// is the number of keys after which fuzzy typing can pause.
-func (t TypingOptions) TypingEstimate(keys, pauses int) time.Duration {
-	if keys <= 1 {
-		return 0
-	}
-	gaps := float64(keys - 1)
+// is the number of keys after which human typing can pause, rare the
+// number of keys before which it waits longer.
+func (t TypingOptions) TypingEstimate(keys, pauses, rare int) time.Duration {
+	gaps := float64(max(keys-1, 0))
 	var ms float64
 	switch t.Mode {
 	case TypingFixed:
 		ms = gaps * float64(t.DelayMS)
-	case TypingFuzzy:
+	case TypingHuman:
 		ms = gaps * float64(t.MinMS+t.MaxMS) / 2
-		if t.PauseMS != nil {
+		if t.PauseMS != nil && keys > 1 {
 			ms += float64(pauses) * float64(*t.PauseMS) / 2
 		}
+		lo, hi := t.RareWait()
+		ms += float64(rare) * float64(lo+hi) / 2
 	default:
 		ms = gaps * TypingImmediateDelayMS
 	}
@@ -138,13 +156,16 @@ func (r InputRequest) ResolveTyping() (TypingOptions, error) {
 	if err != nil {
 		return o, err
 	}
-	var keys, pauses int
+	var keys, pauses, rare int
 	switch r.Action {
 	case InputType:
 		keys = utf8.RuneCountInString(r.Text)
 		for _, c := range r.Text {
 			if TypingPauseAfter(c) {
 				pauses++
+			}
+			if TypingRare(c) {
+				rare++
 			}
 		}
 	case InputKey:
@@ -158,7 +179,7 @@ func (r InputRequest) ResolveTyping() (TypingOptions, error) {
 		}
 		return o, nil
 	}
-	if d := o.TypingEstimate(keys, pauses); d > MaxTypingDuration {
+	if d := o.TypingEstimate(keys, pauses, rare); d > MaxTypingDuration {
 		return o, fmt.Errorf("typing %d keys in mode %s takes about %s, the limit is %s: split the text or choose a faster mode",
 			keys, o.Mode, d.Round(time.Second), MaxTypingDuration)
 	}

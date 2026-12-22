@@ -322,8 +322,15 @@ func (h *Hub) handler() http.Handler {
 		}
 		h.inputs = append(h.inputs, in)
 		node, _ := h.nodeID(r.PathValue("node"))
-		if _, old := h.rec.versions[node]; old {
+		v, old := h.rec.versions[node]
+		if old && !model.HasFeature(v, nil, model.FeatureTyping) {
 			w.WriteHeader(204)
+			return
+		}
+		// A node before human_input knows and answers only the old mode names.
+		oldNames := old && !model.HasFeature(v, nil, model.FeatureHumanInput)
+		if oldNames && (in.Typing != nil && in.Typing.Mode == model.TypingHuman || in.Motion != nil && in.Motion.Mode == model.MotionHuman) {
+			writeError(w, 400, model.ErrBadRequest, "unknown mode human")
 			return
 		}
 		var res model.InputResult
@@ -337,6 +344,12 @@ func (h *Hub) handler() http.Handler {
 			}
 			res.Mode, res.Steps, res.StepsPerSec = motion.Mode, motion.DurationMS*motion.StepsPerSec/1000, motion.StepsPerSec
 			res.DurationMS, res.Final = int64(motion.DurationMS), &model.Position{X: x, Y: y}
+		}
+		if oldNames && res.Mode == model.TypingHuman {
+			res.Mode = model.LegacyTypingHuman
+			if in.Motion != nil {
+				res.Mode = model.LegacyMotionHuman
+			}
 		}
 		writeJSON(w, 200, res)
 	}))
