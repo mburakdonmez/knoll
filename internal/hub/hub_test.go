@@ -274,6 +274,17 @@ func (f *fakeBackend) CreateLink(_ context.Context, req model.LinkRequest) (mode
 	f.mu.Unlock()
 	return l, nil
 }
+func (f *fakeBackend) SetLinkURL(_ context.Context, id, relayURL string) (model.NodeLink, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.links {
+		if f.links[i].ID == id {
+			f.links[i].RelayURL = relayURL
+			return f.links[i], nil
+		}
+	}
+	return model.NodeLink{}, NotFound("no link %q", id)
+}
 func (f *fakeBackend) DeleteLink(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

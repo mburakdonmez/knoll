@@ -26,6 +26,7 @@ func (rl *Relay) Handler() http.Handler {
 	h := mux.HandleFunc
 	h("GET /api/v1/relay/info", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, rl.infoFor(r)) })
 	h("GET /api/v1/relay/route-host", rl.handleRouteHost)
+	h("POST /api/v1/relay/identity", rl.limited(rl.handleIdentity))
 	h("GET /api/v1/relay/install", rl.auth(accountOnly, rl.handleInstallInfo))
 	h("GET /install.sh", rl.handleInstallScript)
 	h("GET /install.ps1", rl.handleInstallScript)

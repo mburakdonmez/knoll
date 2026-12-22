@@ -576,10 +576,15 @@ knoll link add --profile work --team build
 knoll pair                                       # on a signed-in machine: print a pairing code
 knoll link add --relay https://relay.example.com --code ABCD-EFGH   # on a node without an account
 knoll link ls
-knoll link rm 3f9c2a1b7d4e
+knoll link set-url 3f9c2a1b7d4e https://relay.example.com   # the relay has a new URL: keep the link and its dens
+knoll link rm 3f9c2a1b7d4e                                  # leave the team and DELETE the dens of the link
 ```
 
 When `knoll serve` runs, link changes apply at once. Else the next `knoll serve` connects the links.
+
+- `set-url` changes only the relay URL of a link. The link keeps its id, node token and dens. Knoll first makes sure that the new URL is the same relay and team. If the check fails, nothing changes. See [Move a relay to a new URL](relay.md#move-a-relay-to-a-new-url).
+- `set-url` and `add` refuse an `http://` URL that is not loopback, unless you set `--insecure-relay`.
+- `rm` deletes all dens of the link, with all files in them. It shows the number of dens and asks first. `--yes` skips the question. When no `knoll serve` runs, the next start deletes the dens.
 
 Tags and names of nodes and dens are kept on the relay, per team:
 

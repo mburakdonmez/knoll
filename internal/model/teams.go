@@ -373,6 +373,27 @@ type LinkRequest struct {
 	Code     string `json:"code,omitempty"`
 }
 
+// LinkPatch is PATCH /api/v1/links/{id}: move a link to a new URL of the
+// same relay.
+type LinkPatch struct {
+	RelayURL string `json:"relay_url"`
+}
+
+// RelayIdentityRequest is POST /api/v1/relay/identity. It holds no credential:
+// MAC proves the node token (docs/ARCHITECTURE.md, "Relay identity check").
+type RelayIdentityRequest struct {
+	TeamID string `json:"team_id"`
+	NodeID string `json:"node_id"`
+	Nonce  []byte `json:"nonce"`
+	URL    string `json:"url"` // the normalized URL that the node dials
+	MAC    []byte `json:"mac"`
+}
+
+// RelayIdentityResponse is the proof of the relay over the same fields.
+type RelayIdentityResponse struct {
+	MAC []byte `json:"mac"`
+}
+
 // Scopes of NodeLinks.
 const (
 	LinksFull = "full" // the local machine, or the owner of the link: every link, may add and remove

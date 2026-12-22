@@ -78,6 +78,8 @@ knoll link add
 
 - `knoll pair` prints a pairing code. On the new node, the user runs `knoll link add --relay URL --code CODE`.
 - `knoll link add` (with `--profile` and `--team`) links this machine to a team.
+- `knoll link set-url LINK URL` changes the relay URL of a link after the relay moved. The dens stay. Never use `knoll link rm` for this.
+- `knoll link rm LINK` leaves the team and deletes all dens of the link. Ask first.
 - `knoll node rm` removes a node from the team, and deletes its dens in that team. Ask first.
 
 ## Upgrades

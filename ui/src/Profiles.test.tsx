@@ -155,21 +155,65 @@ describe('add profile', () => {
 })
 
 describe('links', () => {
+  const link: NodeLink = {
+    id: 'l1',
+    relay_url: 'https://relay.example.org',
+    team_id: 't1',
+    team_name: 'Acme',
+    node_id: 'n1',
+    profile: 'a@x.org@relay.example.org',
+    connected: true,
+    created_at: new Date().toISOString(),
+  }
+
+  it('Change URL sends the new relay URL, shows a refusal and stays open, then closes', async () => {
+    let relayUrl = link.relay_url
+    let refuse = true
+    const calls = localApp('/settings', {
+      'GET /api/v1/profiles': () => json(200, []),
+      'GET /api/v1/links': () => json(200, [{ ...link, relay_url: relayUrl }]),
+      'PATCH /api/v1/links/l1': () => {
+        if (refuse) return json(409, { error: { code: 'conflict', message: 'the relay does not know this link' } })
+        relayUrl = 'https://new.example.org'
+        return json(200, { ...link, relay_url: relayUrl })
+      },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Change the relay URL of Acme' }))
+    const dialog = screen.getByRole('dialog', { name: 'Change relay URL' })
+    const save = within(dialog).getByRole('button', { name: 'Change URL' }) as HTMLButtonElement
+    expect(save.disabled).toBe(true) // the URL is still the old one
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: ' https://new.example.org ' } })
+    fireEvent.click(save)
+    expect(await within(dialog).findByText(/relay does not know this link/)).toBeTruthy()
+    refuse = false
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Change URL' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Change relay URL' })).toBeNull())
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+      { relay_url: 'https://new.example.org' },
+      { relay_url: 'https://new.example.org' },
+    ])
+    expect(await screen.findByText(/new\.example\.org/)).toBeTruthy()
+  })
+
+  it('Stop sharing still warns when the number of dens is not known', async () => {
+    localApp('/settings', {
+      'GET /api/v1/profiles': () => json(200, []),
+      'GET /api/v1/links': () => json(200, [link]),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => json(503, { error: { code: 'unavailable', message: 'the runner is off on this node' } }),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing with Acme' }))
+    const dialog = screen.getByRole('dialog', { name: 'Stop sharing' })
+    expect(await within(dialog).findByText(/The number of dens is not known/)).toBeTruthy()
+    expect(within(dialog).getByText('This deletes all dens that this team created here')).toBeTruthy()
+  })
+
   it('Settings lists the teams this machine is shared with; removing one needs the typed team name', async () => {
-    const link: NodeLink = {
-      id: 'l1',
-      relay_url: 'https://relay.example.org',
-      team_id: 't1',
-      team_name: 'Acme',
-      node_id: 'n1',
-      profile: 'a@x.org@relay.example.org',
-      connected: true,
-      created_at: new Date().toISOString(),
-    }
     const calls = localApp('/links', {
       'GET /api/v1/profiles': () => json(200, []),
       'GET /api/v1/links': () => json(200, [link]),
       'DELETE /api/v1/links/l1': () => new Response(null, { status: 204 }),
+      'GET /api/v1/nodes/n1/api/v1/dens': () =>
+        json(200, [{ id: 'a', labels: { 'knoll.link': 'l1' } }, { id: 'b', labels: { 'knoll.link': 'l2' } }, { id: 'c', labels: { 'knoll.link': 'l1' } }, { id: 'd' }]),
     })
     // The old Links page redirects to Settings → This machine → Shared with.
     const section = await screen.findByRole('region', { name: 'Shared with' })
@@ -181,7 +225,7 @@ describe('links', () => {
     expect(within(section).getByRole('button', { name: 'Share this machine with a team' })).toBeTruthy()
     fireEvent.click(within(section).getByRole('button', { name: 'Stop sharing with Acme' }))
     const dialog = screen.getByRole('dialog', { name: 'Stop sharing' })
-    expect(within(dialog).getByText(/dens that this team created here are deleted/)).toBeTruthy()
+    expect(await within(dialog).findByText('This deletes 2 dens that this team created here')).toBeTruthy()
     const confirm = within(dialog).getByRole('button', { name: 'Stop sharing and delete its dens' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true)
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Acme' } })

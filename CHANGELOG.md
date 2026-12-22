@@ -8,11 +8,13 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 - UI: a click on the ports badge of a den in a dens list opens the **Ports** tab of that den (#13).
 - UI: the address of the den page has the selected tab, for example `/dens/<node>/<den>/ports`. A reload keeps the tab, and **Back** returns to the tab before. On a narrow screen the tab strip scrolls to the selected tab.
+- `knoll link set-url <id> <url>`, and **Change URL** in **Settings** → **This machine** → **Shared with**: change the relay URL of a link and keep its dens. The node first makes sure that the new URL is the same relay and team, and it does not send its node token before that. The relay needs this version too, and the new URL must be its `--public-url` (#2).
 
 ### Changed
 
 - The human-like mode of the keyboard and the mouse has one name, `human`, in the CLI, MCP, the API, the skills and the docs: `--typing human` and `--motion human`. The old names `fuzzy` (typing) and `realistic` (motion) still work as input. Nodes of older versions also work (#6).
 - Typing mode `human` waits a little longer before a rare symbol such as `&`, `^` or `+`: a random 20 to 80 ms with the defaults. Letters, digits, common symbols and the pauses keep their timing. The extra wait counts for the limit of 5 minutes (#6).
+- `knoll link rm` and **Stop sharing** show the number of dens that they delete, and say so when the number is not known (#2).
 - Docs and the tap README: run `brew trust mburakdonmez/knoll` once before `brew install`, because Homebrew asks you to trust third-party taps.
 - Releases: the messages about a published release say whether the release is immutable and whether immutable releases are on for the repository, instead of always saying that they are on.
 

@@ -498,6 +498,10 @@ describe('node page tabs', () => {
     expect(within(rows[0]).getByText('This team')).toBeTruthy()
     expect(within(section).getByRole('button', { name: 'Stop sharing with Acme' })).toBeTruthy()
     expect(within(section).queryByRole('button', { name: 'Stop sharing with Other' })).toBeNull()
+    fireEvent.click(within(section).getByRole('button', { name: 'Stop sharing with Acme' }))
+    const stop = screen.getByRole('dialog', { name: 'Stop sharing' })
+    expect(within(stop).getByText('This deletes 1 den that this team created on gpu-box')).toBeTruthy()
+    fireEvent.click(within(stop).getByRole('button', { name: 'Cancel' }))
 
     fireEvent.click(within(section).getByRole('button', { name: 'Share with another team' }))
     const dialog = screen.getByRole('dialog', { name: 'Share gpu-box' })

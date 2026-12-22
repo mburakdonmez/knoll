@@ -67,6 +67,8 @@ export const RELAY_FEATURE_SINCE: Record<string, string> = {
   update_token: '0.2.25',
   /** The relay grants POST dens/{id}/clone of a node and carries clones between nodes. */
   clone: '0.2.29',
+  /** POST relay/identity: a node moves its link to a new URL of the relay. */
+  relay_identity: '0.3.2',
 }
 
 /** First Knoll version of each local hub feature (api_features of GET /api/v1/me). */
@@ -81,6 +83,8 @@ export const HUB_FEATURE_SINCE: Record<string, string> = {
   udp: '0.2.21',
   /** /api/v1/updates/all...: upgrade every node, relay host and this machine. */
   upgrade_all: '0.2.31',
+  /** PATCH /api/v1/links/{id}: change the relay URL of a link. */
+  link_url: '0.3.2',
 }
 
 /** The newest version that did not report api_features; a development build without the list gets its features. */

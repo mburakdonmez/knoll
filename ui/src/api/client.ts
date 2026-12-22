@@ -307,6 +307,10 @@ export class ApiClient {
   createLink(req: LinkRequest) {
     return this.request<NodeLink>('POST', '/api/v1/links', { body: req, timeoutMs: 60_000 })
   }
+  /** Moves a link to a new URL of the same relay; it keeps its dens. */
+  setLinkUrl(id: string, relayUrl: string) {
+    return this.request<NodeLink>('PATCH', `/api/v1/links/${seg(id)}`, { body: { relay_url: relayUrl }, timeoutMs: 60_000 })
+  }
   removeLink(id: string) {
     return this.request<void>('DELETE', `/api/v1/links/${seg(id)}`, { timeoutMs: 60_000 })
   }
@@ -390,6 +394,9 @@ export class ApiClient {
 
   node(nodeId: string, signal?: AbortSignal) {
     return this.request<NodeInfo>('GET', `${nodePath(nodeId)}/node`, { signal })
+  }
+  nodeDens(nodeId: string, signal?: AbortSignal) {
+    return this.request<Den[]>('GET', `${nodePath(nodeId)}/dens`, { signal })
   }
   den(nodeId: string, id: string, signal?: AbortSignal) {
     return this.request<Den>('GET', denPath(nodeId, id), { signal })

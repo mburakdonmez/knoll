@@ -1,0 +1,183 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/model"
+	relayhost "github.com/mburakdonmez/knoll/internal/relay"
+	"github.com/mburakdonmez/knoll/internal/server"
+	"github.com/mburakdonmez/knoll/internal/store"
+)
+
+// linkedHome is a home with one link to a real relay, and one more URL of that relay.
+func linkedHome(t *testing.T) (home string, link model.NodeLink, newURL string) {
+	t.Helper()
+	rl, err := relayhost.New(relayhost.Config{Home: tempDir(t), Version: "test", SecretsStore: "file:plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := httptest.NewServer(rl.Handler()), httptest.NewServer(rl.Handler())
+	t.Cleanup(func() { rl.Close(); first.Close(); second.Close() })
+	home = tempDir(t)
+	t.Setenv("KNOLL_PASSWORD", "")
+	must(t, runCLI(t, home, "password1\n", "login", "--relay", first.URL, "--password", "--email", "ann@example.com", "--signup", "--setup-code", rl.SetupCode()))
+	r := must(t, runCLI(t, home, "", "link", "add", "--json"))
+	if err := json.Unmarshal([]byte(r.stdout), &link); err != nil {
+		t.Fatal(err)
+	}
+	return home, link, second.URL
+}
+
+// One home for both ways, because the signup of linkedHome is slow with -race.
+func TestLinkSetURL(t *testing.T) {
+	home, link, newURL := linkedHome(t)
+	firstURL := link.RelayURL
+	for _, c := range []struct{ id, url, want string }{
+		{"nope", newURL, `no link "nope"`},
+		{link.ID, "http://relay.example.com", "--insecure-relay"},
+		{link.ID, "http://127.0.0.1:1", "cannot reach the relay at http://127.0.0.1:1"},
+	} {
+		if r := runCLI(t, home, "", "link", "set-url", c.id, c.url); r.err == nil || !strings.Contains(r.err.Error(), c.want) || r.stdout != "" {
+			t.Fatalf("set-url %s %s = %q, %v; want %q", c.id, c.url, r.stdout, r.err, c.want)
+		}
+	}
+	r := must(t, runCLI(t, home, "", "link", "set-url", link.ID, newURL+"/"))
+	if want := "Link " + link.ID + " uses " + newURL + " now. It keeps its dens.\n"; r.stdout != want || !strings.Contains(r.stderr, "Start `knoll serve`") {
+		t.Fatalf("set-url = %q %q", r.stdout, r.stderr)
+	}
+	if ls, err := server.ReadLinks(home); err != nil || len(ls) != 1 || ls[0].ID != link.ID || ls[0].RelayURL != newURL {
+		t.Fatalf("saved links = %+v, %v", ls, err)
+	}
+
+	// With a server: back to the first URL.
+	cfg := server.Defaults(home)
+	cfg.Listen, cfg.NoRunner = "127.0.0.1:0", true
+	s, err := server.Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	listen := strings.TrimPrefix(s.LocalURL(), "http://")
+	r = must(t, runCLIAt(t, home, listen, "", "link", "set-url", link.ID, firstURL, "--json"))
+	var got model.NodeLink
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || got.ID != link.ID || got.RelayURL != firstURL || strings.Contains(r.stderr, "Start `knoll serve`") {
+		t.Fatalf("set-url = %q %q", r.stdout, r.stderr)
+	}
+	if ls := s.Links(); len(ls) != 1 || ls[0].RelayURL != firstURL {
+		t.Fatalf("links of the server = %+v", ls)
+	}
+}
+
+// rm asks with the number of dens, also when no server runs. A count that it cannot get is not 0.
+func TestLinkRmWarnsWithoutServer(t *testing.T) {
+	home := tempDir(t)
+	if err := server.UpdateFileConfig(home, func(fc *server.FileConfig) error {
+		fc.Links = []server.StoredLink{{ID: "l1", RelayURL: "http://127.0.0.1:1", TeamID: "t1", TeamName: "Ops", NodeID: "n1", NodeToken: "wn_x"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(id string, want ...string) {
+		t.Helper()
+		r := runCLI(t, home, "", "link", "rm", id)
+		for _, w := range want {
+			if r.err == nil || !strings.Contains(r.err.Error(), w) {
+				t.Fatalf("rm %s = %v, want %q", id, r.err, w)
+			}
+		}
+		if ls, _ := server.ReadLinks(home); len(ls) != 1 {
+			t.Fatal("rm without --yes removed the link")
+		}
+	}
+	refused("nope", `no link "nope"`)
+	refused("l1", "The number of dens of link l1 (team Ops on http://127.0.0.1:1) is not known", "DELETES all dens of the link", "add --yes")
+
+	st, err := store.Open(filepath.Join(home, "knoll.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	refused("l1", "There are no dens of link l1")
+	for i, link := range []string{"l1", "l1", "other"} {
+		id := strings.Repeat(string(rune('a'+i)), 12)
+		if err := st.Insert(context.Background(), store.Record{Den: model.Den{ID: id, Name: id, Kind: model.KindShell, CreatedAt: time.Now()}, LinkID: link}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			refused("l1", "There is 1 den of link l1", "DELETES it")
+		}
+	}
+	refused("l1", "There are 2 dens of link l1", "DELETES them", "knoll link set-url")
+
+	r := must(t, runCLI(t, home, "", "link", "rm", "l1", "--yes"))
+	if ls, _ := server.ReadLinks(home); len(ls) != 0 || !strings.Contains(r.stderr, "next `knoll serve` deletes the dens") {
+		t.Fatalf("rm --yes = %q %q, links %+v", r.stdout, r.stderr, ls)
+	}
+}
+
+// localHubStub is a running local hub with one link. dens nil: the runner is off.
+func localHubStub(t *testing.T, home string, features []string, dens []model.Den) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(home, "local-token"), []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := func(w http.ResponseWriter, status int, v any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	fail := func(status int, code, msg string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			j(w, status, model.ErrorBody{Error: model.ErrorDetail{Code: code, Message: msg}})
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("GET /api/v1/me", func(w http.ResponseWriter, _ *http.Request) {
+		j(w, 200, model.Me{Context: "local", Version: "0.3.1", APIFeatures: features})
+	})
+	mux.HandleFunc("GET /api/v1/links", func(w http.ResponseWriter, _ *http.Request) {
+		j(w, 200, []model.NodeLink{{ID: "l1", RelayURL: "https://relay.example.com", TeamName: "Ops", NodeID: "n1"}})
+	})
+	if dens != nil {
+		mux.HandleFunc("GET /api/v1/nodes/n1/api/v1/dens", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, dens) })
+	}
+	mux.HandleFunc("/api/", fail(404, model.ErrNotFound, "no such endpoint"))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://")
+}
+
+func TestLinkRmWarnsWithServer(t *testing.T) {
+	home := tempDir(t)
+	of := func(link string) model.Den { return model.Den{Labels: map[string]string{backend.LabelLink: link}} }
+	listen := localHubStub(t, home, nil, []model.Den{of("l1"), of("l2"), of("l1"), {}})
+	if r := runCLIAt(t, home, listen, "", "link", "rm", "l1"); r.err == nil || !strings.Contains(r.err.Error(), "There are 2 dens of link l1 (team Ops on https://relay.example.com)") {
+		t.Fatalf("rm = %v", r.err)
+	}
+	listen = localHubStub(t, home, nil, nil)
+	if r := runCLIAt(t, home, listen, "", "link", "rm", "l1"); r.err == nil || !strings.Contains(r.err.Error(), "is not known") {
+		t.Fatalf("rm with the runner off = %v", r.err)
+	}
+}
+
+// A running Knoll 0.3.1 has no such endpoint: the error says to update it.
+func TestLinkSetURLOldServer(t *testing.T) {
+	home := tempDir(t)
+	listen := localHubStub(t, home, []string{model.HubFeatureEntrances}, nil)
+	if r := runCLIAt(t, home, listen, "", "link", "set-url", "l1", "https://relay.example.com"); r.err == nil || !strings.Contains(r.err.Error(), "Run: knoll update") {
+		t.Fatalf("set-url on an old hub = %v", r.err)
+	}
+	listen = localHubStub(t, home, model.HubFeatures(), nil)
+	if r := runCLIAt(t, home, listen, "", "link", "set-url", "l1", "https://relay.example.com"); r.err == nil || strings.Contains(r.err.Error(), "knoll update") {
+		t.Fatalf("404 of a new hub = %v", r.err)
+	}
+}

@@ -78,6 +78,9 @@ type Server struct {
 
 	opMu   sync.Mutex // serializes reconfiguration
 	linkMu sync.Mutex // serializes link changes
+	// tunnelMu orders reads of the links with the tunnels that they start: an
+	// older read must not win. Lock it after linkMu and before mu.
+	tunnelMu sync.Mutex
 
 	mu         sync.Mutex
 	cfg        Config
@@ -560,8 +563,16 @@ func (s *Server) stopHost(ctx context.Context) {
 	<-h.done
 }
 
-// applyTunnels runs one tunnel per link while the runner is on.
+// applyTunnels runs one tunnel per link while the runner is on. A link with
+// a new relay URL or token reconnects (tunnel.Manager.Set).
 func (s *Server) applyTunnels() {
+	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
+	s.setTunnels()
+}
+
+// setTunnels is applyTunnels for a caller that holds tunnelMu.
+func (s *Server) setTunnels() {
 	s.mu.Lock()
 	var want []tunnel.Link
 	if s.node != nil && !s.closed {
@@ -723,15 +734,20 @@ func (s *Server) Links() []model.NodeLink {
 	return out
 }
 
+// loadFileConfig reads config.json for reloadLinks. Tests replace it.
+var loadFileConfig = ReadFileConfig
+
 func (s *Server) reloadLinks() error {
-	fc, err := ReadFileConfig(s.home)
+	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
+	fc, err := loadFileConfig(s.home)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.links = fc.Links
 	s.mu.Unlock()
-	s.applyTunnels()
+	s.setTunnels()
 	return nil
 }
 
@@ -757,7 +773,11 @@ func (s *Server) CreateLink(ctx context.Context, req model.LinkRequest) (model.N
 	if err := s.reloadLinks(); err != nil {
 		return model.NodeLink{}, err
 	}
-	// Answer with the tunnel up when it comes up quickly.
+	return s.awaitLink(ctx, l), nil
+}
+
+// awaitLink gives the state of l, with the tunnel up when it comes up quickly.
+func (s *Server) awaitLink(ctx context.Context, l StoredLink) model.NodeLink {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		nl := l.public()
@@ -766,11 +786,35 @@ func (s *Server) CreateLink(ctx context.Context, req model.LinkRequest) (model.N
 				nl = cur
 			}
 		}
-		if nl.Connected || time.Now().After(deadline) || ctx.Err() != nil {
-			return nl, nil
+		if _, h := s.LocalNode(); h == nil || nl.Connected || time.Now().After(deadline) || ctx.Err() != nil {
+			return nl
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// SetLinkURL implements hub.Backend: move a link to a new URL of its relay
+// and reconnect its tunnel. The link keeps its id, token, owner and dens.
+func (s *Server) SetLinkURL(ctx context.Context, id, relayURL string) (model.NodeLink, error) {
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
+	s.mu.Lock()
+	insecure := s.cfg.InsecureRelay
+	s.mu.Unlock()
+	l, moved, err := moveLink(ctx, s.home, insecure, id, relayURL)
+	if err != nil {
+		return model.NodeLink{}, err
+	}
+	if err := s.reloadLinks(); err != nil {
+		return model.NodeLink{}, err
+	}
+	if !moved {
+		ctx, cancel := context.WithCancel(ctx)
+		cancel() // no reconnect to wait for
+		return s.awaitLink(ctx, l), nil
+	}
+	s.log.Info("link moved to a new relay URL", "link", id, "relay", l.RelayURL)
+	return s.awaitLink(ctx, l), nil
 }
 
 // DeleteLink implements hub.Backend: unregister the node from the link's

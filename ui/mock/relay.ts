@@ -239,6 +239,7 @@ export class MockRelay {
         'entrance_dial',
         'entrance_limits',
         'manage',
+        'relay_identity',
         'relay_ports',
         'routes',
         'secret_use',
@@ -289,7 +290,7 @@ export class MockRelay {
   }
 
   linkId(teamId: string): string {
-    return `${this.host}/${teamId}`
+    return `l-${teamId}`
   }
 
   /** Records relay metadata of a den created in a team. */
