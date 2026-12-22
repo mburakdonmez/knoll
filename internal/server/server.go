@@ -300,6 +300,18 @@ func (s *Server) Close() error {
 	return err
 }
 
+// Quit is Close for the quit of the desktop app: it also installs an update that auto mode downloaded. The check for
+// running jobs comes first, because Close cancels them.
+func (s *Server) Quit() error {
+	install := func() {}
+	if s.updates != nil {
+		install = s.updates.AtQuit()
+	}
+	err := s.Close()
+	install()
+	return err
+}
+
 func healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 	io.WriteString(w, "ok\n")
@@ -644,17 +656,15 @@ func (s *Server) Releases() hub.Releases {
 // Updates is the update manager; nil without Config.Updates.
 func (s *Server) Updates() *update.Manager { return s.updates }
 
-// engineBusy is why an update must wait: an engine install or start runs, or a runtime job is queued or running.
+// engineBusy is why an update must wait although no job blocks it: a runtime that installs or starts without a job
+// (the start with Knoll). A runtime with a job waits by the rule of the jobs (jobs.BlocksRestart), with its limit.
 func (s *Server) engineBusy(ctx context.Context) string {
-	if s.jobs.Busy(model.JobRuntime) {
-		return "A runtime is being set up"
-	}
 	var engines []model.Engine
 	if err := s.nodeCall(ctx, http.MethodGet, "/api/v1/engines", &engines); err != nil {
 		return ""
 	}
 	for _, e := range engines {
-		if e.Status == model.EngineInstalling || e.Status == model.EngineStarting {
+		if e.JobID == "" && (e.Status == model.EngineInstalling || e.Status == model.EngineStarting) {
 			return "The runtime " + e.Name + " is being set up"
 		}
 	}

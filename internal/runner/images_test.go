@@ -831,7 +831,7 @@ func endedImageJob(t *testing.T, r *Runner, engine, kind, target, state string) 
 	if state == model.JobCanceled {
 		run = func(ctx context.Context, _ func(*model.Progress)) error { <-ctx.Done(); return ctx.Err() }
 	}
-	j := r.Jobs().Enqueue(jobs.Spec{Kind: kind, Engine: engine, Target: target, Run: run})
+	j, _ := r.Jobs().Enqueue(jobs.Spec{Kind: kind, Engine: engine, Target: target, Run: run})
 	if state == model.JobCanceled {
 		waitJobState(t, r, j.ID, model.JobRunning)
 		if _, err := r.Jobs().Cancel(context.Background(), j.ID); err != nil {
@@ -851,7 +851,7 @@ func TestRemoveImageDismissesEndedJobs(t *testing.T) {
 	shell := endedImageJob(t, r, engine, model.JobImageDownload, "shell", model.JobFailed)
 	release := make(chan struct{})
 	defer close(release)
-	running := r.Jobs().Enqueue(jobs.Spec{Kind: model.JobImageBuild, Engine: engine, Target: "shell", Run: func(context.Context, func(*model.Progress)) error {
+	running, _ := r.Jobs().Enqueue(jobs.Spec{Kind: model.JobImageBuild, Engine: engine, Target: "shell", Run: func(context.Context, func(*model.Progress)) error {
 		<-release
 		return nil
 	}})

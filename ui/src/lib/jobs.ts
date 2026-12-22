@@ -67,6 +67,20 @@ export function isActive(j: Pick<Job, 'state'>): boolean {
   return ACTIVE.includes(j.state)
 }
 
+/** How long an update waits for one job (RestartLimit in internal/jobs/restart.go). */
+const RESTART_LIMIT_HOURS = 6
+
+/**
+ * The jobs that a restart of Knoll cancels, by the rule of the node (internal/jobs/restart.go): every running or
+ * waiting job except the update itself and a recording, which continues in a new part. An update waits for them, but
+ * not for the stuck ones: they run, or wait, for longer than the limit.
+ */
+export function restartJobs(jobs: Job[], now = Date.now()): { waits: Job[]; stuck: Job[] } {
+  const lost = jobs.filter((j) => isActive(j) && j.kind !== 'app_update' && j.kind !== 'recording')
+  const blocks = (j: Job) => now - Date.parse(j.started_at ?? j.queued_at ?? j.created_at) < RESTART_LIMIT_HOURS * 3_600_000
+  return { waits: lost.filter(blocks), stuck: lost.filter((j) => !blocks(j)) }
+}
+
 /** Poll every second while a job runs or waits, else every 5 s. */
 export function jobsInterval(lists: Iterable<Job[]>): number {
   for (const list of lists) if (list.some(isActive)) return 1000

@@ -233,7 +233,7 @@ func TestJobRoutes(t *testing.T) {
 
 	block := make(chan struct{})
 	defer close(block)
-	run := q.Enqueue(jobs.Spec{Kind: model.JobImageBuild, Title: "Build Desktop image", Engine: "e", Heavy: true,
+	run, _ := q.Enqueue(jobs.Spec{Kind: model.JobImageBuild, Title: "Build Desktop image", Engine: "e", Heavy: true,
 		Run: func(ctx context.Context, _ func(*model.Progress)) error {
 			select {
 			case <-block:
@@ -242,7 +242,7 @@ func TestJobRoutes(t *testing.T) {
 				return ctx.Err()
 			}
 		}})
-	queued := q.Enqueue(jobs.Spec{Kind: model.JobImageBuild, Title: "Build Shell image", Engine: "e", Heavy: true,
+	queued, _ := q.Enqueue(jobs.Spec{Kind: model.JobImageBuild, Title: "Build Shell image", Engine: "e", Heavy: true,
 		Run: func(context.Context, func(*model.Progress)) error { return nil }})
 
 	var list []model.Job

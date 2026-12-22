@@ -19,6 +19,17 @@ const (
 	PolkitAction  = "org.knoll.update"
 )
 
+const systemctlPath = "/usr/bin/systemctl"
+
+// UserServiceActive reports whether knoll.service of this user runs: an install of the .deb restarts it
+// (DebHelper.restartUserService). run nil is ExecRunner.
+func UserServiceActive(ctx context.Context, run Runner) bool {
+	if run == nil {
+		run = ExecRunner
+	}
+	return run(ctx, Command{Path: systemctlPath, Args: []string{"--user", "is-active", "--quiet", "knoll.service"}}, nil) == nil
+}
+
 // DebSystem is what the root step of a .deb update can use on this machine.
 type DebSystem struct {
 	Helper      string // DebHelperPath when it is installed, else ""

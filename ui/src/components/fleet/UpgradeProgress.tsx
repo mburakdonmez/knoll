@@ -117,11 +117,13 @@ function RelayProgress({ name, to, api, jobId }: { name: string; to?: string; ap
   const run = mine ? live?.run : undefined
   const phase: UpgradePhase = run
     ? runPhase(run)
-    : live?.progress
-      ? { kind: 'running', progress: live.progress }
-      : status.data && !live
-        ? { kind: 'restarting', progress: seen }
-        : { kind: 'waiting' }
+    : live && installWaits(live)
+      ? { kind: 'failed', text: live.error! }
+      : live?.progress
+        ? { kind: 'running', progress: live.progress }
+        : status.data && !live
+          ? { kind: 'restarting', progress: seen }
+          : { kind: 'waiting' }
   const progress = phase.kind === 'waiting' ? undefined : phase.progress
   if (progress?.steps?.length && progress !== seen) setSeen(progress)
   if (!ended && ENDED.includes(phase.kind)) setEnded(true)
@@ -141,12 +143,16 @@ function LocalProgress({ to }: { to?: string }) {
   return <UpgradeProgressBody name="Knoll" to={to ?? st?.latest} phase={phase} />
 }
 
+/** The update is downloaded, but a job that started during the download stopped the install: the error names it. */
+const installWaits = (st: UpdateStatus) => st.state === 'ready' && !!st.error
+
 /** The phase of the update of this app from its status; down: the status does not answer (Knoll restarts). */
 function localPhase(st: UpdateStatus | undefined, down: boolean, to: string | undefined): UpgradePhase {
   const run = st?.run
   if (!st || down) return { kind: 'restarting', progress: run?.progress }
   if (st.state === 'downloading') return { kind: 'running', progress: st.progress }
   if (st.state === 'installing' || run?.state === 'running') return { kind: 'running', progress: run?.progress ?? st.progress }
+  if (installWaits(st)) return { kind: 'failed', text: st.error! }
   if (run && (!to || versionLabel(run.to) === versionLabel(to))) return runPhase(run)
   if (st.installed) return { kind: 'done', text: st.detail || `Installed ${versionLabel(st.latest ?? '')}` }
   if (st.state === 'error') return { kind: 'failed', text: st.error || 'The update failed.' }

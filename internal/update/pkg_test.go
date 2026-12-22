@@ -722,7 +722,7 @@ func TestDesktopCaskRunsTheUpdaterAndQuits(t *testing.T) {
 	if len(ListRuns(s.home)) != 0 {
 		t.Fatal("the updater started before quit")
 	}
-	m.InstallAtQuit()
+	m.AtQuit()()
 	f = s.waitRun(t)
 	if f.Request.Relaunch || f.Run.State != model.UpdateRunSucceeded || f.Run.Result != "Installed v0.2.91: it starts the next time you open Knoll" {
 		t.Fatalf("at quit: %+v %+v", f.Request, f.Run)
@@ -907,7 +907,7 @@ func TestOffModeRunsNoCommand(t *testing.T) {
 		go m.Run(ctx)
 		time.Sleep(200 * time.Millisecond)
 		st := m.Status()
-		m.InstallAtQuit()
+		m.AtQuit()()
 		cancel()
 		m.Close()
 		if n := s.repo.requests.Load(); n != 0 || len(s.run.commands()) != 0 {

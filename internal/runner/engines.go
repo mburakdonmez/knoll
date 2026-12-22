@@ -655,7 +655,8 @@ func (r *Runner) builtinAction(ctx context.Context, req model.EngineActionReques
 			return "", conflict("the built-in engine cannot run here: %s", info.Detail)
 		}
 		if info.Status != model.EngineRunning {
-			return r.enqueueRuntime(model.EngineBuiltin, req.Action, req.Resources, nil).ID, nil
+			j, err := r.enqueueRuntime(model.EngineBuiltin, req.Action, req.Resources, nil)
+			return j.ID, err
 		}
 		if err := m.Do(ctx, model.EngineActionRequest{Action: model.EngineActionSetDefault, Resources: req.Resources}); err != nil {
 			return "", engineErr(err)
@@ -670,7 +671,8 @@ func (r *Runner) builtinAction(ctx context.Context, req model.EngineActionReques
 		if info := m.Info(ctx); !slices.Contains(info.Actions, req.Action) {
 			return "", conflict("The Built-in runtime cannot %s now (%s)", req.Action, info.Status)
 		}
-		return r.enqueueRuntime(model.EngineBuiltin, req.Action, req.Resources, nil).ID, nil
+		j, err := r.enqueueRuntime(model.EngineBuiltin, req.Action, req.Resources, nil)
+		return j.ID, err
 	case model.EngineActionCancel:
 		if r.cancelRuntimeJobs(ctx, model.EngineBuiltin) {
 			return "", nil

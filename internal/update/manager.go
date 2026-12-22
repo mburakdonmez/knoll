@@ -32,8 +32,9 @@ type Config struct {
 	// checks for updates but installs one only when its operator asks
 	// (Upgrade with relay set).
 	RelayHost func() bool
-	Busy      func(ctx context.Context) string // why an install must wait now ("" when it may run)
-	// Jobs runs the update as an app_update job (cancel and progress through the job queue). Nil: no job.
+	Busy      func(ctx context.Context) string // why an install must wait now, apart from the jobs ("" when it may run)
+	// Jobs runs the update as an app_update job (cancel and progress through the job queue), and an install
+	// waits for its jobs that a restart loses (jobs.BlocksRestart). Nil: no job.
 	Jobs *jobs.Queue
 	// Restart (server) ends this process so that l (the new version) takes over: exec, or an exit for
 	// the service manager. Nil: the new version runs from the next start.
@@ -500,7 +501,7 @@ func (m *Manager) upgrade(ctx context.Context, by Caller) (model.UpgradeResponse
 	case state == model.UpdateDownloading || state == model.UpdateInstalling || state == model.UpdateChecking:
 		return fail(conflict("An update of Knoll runs already"))
 	case installed:
-		return fail(m.restart())
+		return fail(m.restart(ctx))
 	}
 	if !hasRel {
 		m.opMu.Lock()
@@ -516,10 +517,8 @@ func (m *Manager) upgrade(ctx context.Context, by Caller) (model.UpgradeResponse
 			return fail(conflict("Knoll v%s is the newest version", m.current))
 		}
 	}
-	if m.cfg.Busy != nil {
-		if why := m.cfg.Busy(ctx); why != "" {
-			return fail(conflict("%s: upgrade when it is done", why))
-		}
+	if err := m.waits(ctx); err != nil {
+		return fail(err)
 	}
 	m.setState(model.UpdateDownloading)
 	mode := m.mode(true, ask)
@@ -530,6 +529,42 @@ func (m *Manager) upgrade(ctx context.Context, by Caller) (model.UpgradeResponse
 		res.Job = &j
 	}
 	return res, nil
+}
+
+// waits is why no update may start now, or nil: the check at the click. The install checks again (hold).
+func (m *Manager) waits(ctx context.Context) error {
+	if m.cfg.Jobs != nil {
+		if j, ok := m.cfg.Jobs.RestartBlocker(); ok {
+			return conflict("%s", jobs.WaitReason(j))
+		}
+	}
+	return m.busy(ctx)
+}
+
+func (m *Manager) busy(ctx context.Context) error {
+	if m.cfg.Busy != nil {
+		if why := m.cfg.Busy(ctx); why != "" {
+			return conflict("%s: upgrade when it is done", why)
+		}
+	}
+	return nil
+}
+
+// hold is the last check before every install and every restart: the same rule as waits. From this check on, the job
+// queue refuses the jobs that the restart would lose, until release. A process that ends does not need release.
+func (m *Manager) hold(ctx context.Context) (release func(), err error) {
+	if m.cfg.Jobs == nil {
+		return func() {}, m.busy(ctx)
+	}
+	release, j, ok := m.cfg.Jobs.Hold()
+	if !ok {
+		return nil, conflict("%s", jobs.WaitReason(j))
+	}
+	if err := m.busy(ctx); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // checkRefusal is the answer to an upgrade whose check failed. A release source that needs a GitHub token
@@ -640,7 +675,7 @@ func (m *Manager) download(ctx context.Context, title string, install installFun
 		v = m.rel.Version.String()
 	}
 	m.mu.Unlock()
-	return m.cfg.Jobs.Enqueue(jobs.Spec{
+	j, _ := m.cfg.Jobs.Enqueue(jobs.Spec{ // a hold of the queue does not refuse an app_update job
 		ID: id, Kind: model.JobAppUpdate, Title: title + v, Target: v,
 		Run: func(jctx context.Context, report func(*model.Progress)) error {
 			jctx, stop := context.WithCancel(jctx)
@@ -655,6 +690,7 @@ func (m *Manager) download(ctx context.Context, title string, install installFun
 			finish(context.Canceled)
 		},
 	})
+	return j
 }
 
 // stopped puts a download that was stopped back to available, without an error.
@@ -852,7 +888,7 @@ func (m *Manager) report(report func(*model.Progress)) {
 }
 
 // restart restarts into a version that is installed already.
-func (m *Manager) restart() error {
+func (m *Manager) restart(ctx context.Context) error {
 	p := m.cfg.Plan
 	if m.cfg.Restart == nil {
 		if p.Method == model.UpdateMethodService || p.restart != "" {
@@ -867,32 +903,42 @@ func (m *Manager) restart() error {
 	if m.cfg.Desktop {
 		return conflict("The app restarts into the new version at its next start")
 	}
+	if _, err := m.hold(ctx); err != nil { // Restart ends this process: no release
+		return err
+	}
 	m.setState(model.UpdateInstalling)
 	m.cfg.Restart(m.serverLaunch())
 	return nil
 }
 
-// InstallAtQuit installs an update that auto mode downloaded. The desktop app calls it
-// when it quits: the updater waits until the app has quit, and does not start it.
-func (m *Manager) InstallAtQuit() {
-	if m.settings().Mode != model.UpdateModeAuto || m.unsupported() != "" {
-		return
+// AtQuit prepares the install of an update that auto mode downloaded, when the desktop app quits. Call it while the
+// jobs of this process still run: a job that the quit would hide makes the update wait for the next quit. Then stop
+// the server and call install: the updater waits until the app has quit, and does not start it.
+func (m *Manager) AtQuit() (install func()) {
+	none := func() {}
+	if m.settings().Mode != model.UpdateModeAuto || m.unsupported() != "" || !m.readyAtQuit() {
+		return none
 	}
-	m.mu.Lock()
-	ready := m.state == model.UpdateReady && !m.installed && (m.staged != nil || m.verified || m.file != "")
-	m.mu.Unlock()
-	if !ready {
-		return
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // a runtime that does not answer must not delay the quit
+	defer cancel()
+	if _, err := m.hold(ctx); err != nil { // the app quits: no release
+		m.log.Info("update waits for the next quit", "reason", err)
+		return none
 	}
-	if m.cfg.Busy != nil {
-		if why := m.cfg.Busy(context.Background()); why != "" {
-			m.log.Info("update waits for the next quit", "reason", why)
-			return
+	return func() {
+		if !m.readyAtQuit() {
+			return // a check that ran during the quit found another version
+		}
+		if err := m.startRun(NewRunID(), runMode{start: StartApp}, nil); err != nil {
+			m.log.Warn("install at quit", "err", err)
 		}
 	}
-	if err := m.startRun(NewRunID(), runMode{start: StartApp}, nil); err != nil {
-		m.log.Warn("install at quit", "err", err)
-	}
+}
+
+func (m *Manager) readyAtQuit() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state == model.UpdateReady && !m.installed && (m.staged != nil || m.verified || m.file != "")
 }
 
 // Run checks at FirstCheck and then every Interval, in auto and ask mode,
@@ -940,7 +986,7 @@ func (m *Manager) auto(ctx context.Context) {
 	m.mu.Lock()
 	// Auto mode never prompts: a system install needs the root helper, its silent setup, or a sudo rule.
 	noRoot := m.cfg.Plan.Method == model.UpdateMethodSystem && (m.root == nil || m.root.Way == RootManual || m.root.Way == RootSetup && m.root.Prompt)
-	// A desktop update that is ready waits for the quit: preparing it again would hide it from InstallAtQuit.
+	// A desktop update that is ready waits for the quit: preparing it again would hide it from AtQuit.
 	waits := m.cfg.Desktop && m.state == model.UpdateReady
 	if (m.state != model.UpdateAvailable && m.state != model.UpdateReady) || waits || m.installed || m.failedBefore(m.rel) || noRoot {
 		m.mu.Unlock()
@@ -954,13 +1000,5 @@ func (m *Manager) auto(ctx context.Context) {
 	}
 	mode := m.mode(false, false)
 	m.setPlanned(mode)
-	m.download(ctx, "Update Knoll to ", func(jctx context.Context, id string, report func(*model.Progress)) error {
-		if m.cfg.Busy != nil {
-			if why := m.cfg.Busy(jctx); why != "" {
-				m.setState(model.UpdateReady)
-				return fmt.Errorf("%s: the next check installs the update", why)
-			}
-		}
-		return m.installWith(mode)(jctx, id, report)
-	}, nil)
+	m.download(ctx, "Update Knoll to ", m.installWith(mode), nil)
 }

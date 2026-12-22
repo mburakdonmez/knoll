@@ -31,6 +31,7 @@ function nodeTarget(client: ApiClient, jobs: JobsState | null, node: NodeSummary
     to: next,
     notes: nodeNotes(node),
     confirmLabel: 'Upgrade',
+    jobsRef: ref,
     blocked: upgradeBlocked(node),
     start: async () => {
       const res = await client.upgradeNode(ref, next)
@@ -57,6 +58,7 @@ function hostNodeTarget(api: RelayApi, jobs: JobsState | null, node: NodeSummary
     ],
     confirmLabel: 'Upgrade',
     danger: true,
+    jobsRef: ref,
     blocked: upgradeBlocked(node),
     running: job ? { kind: 'relay', api, jobId: job.id } : runs ? { kind: 'relay', api, jobId: st?.run?.state === 'running' ? st.run.id : undefined } : undefined,
     start: async (): Promise<UpgradeStarted> => {
@@ -141,6 +143,8 @@ export function useRelayUpgrade(view: RelayView, onStarted?: () => void): Upgrad
   if (!next && !runs) return null
   const v = versionLabel(info.version)
   const files = relayHasFeature(info, 'update_token')
+  // The node of the relay process, when it runs dens too: the restart of the relay cancels its jobs.
+  const own = jobs?.nodes.find((n) => n.node.update?.relay_host && view.accounts.some((a) => a.profile === n.node.profile))?.node
   return {
     kind: 'relay',
     name: host,
@@ -149,6 +153,7 @@ export function useRelayUpgrade(view: RelayView, onStarted?: () => void): Upgrad
     notes: [`The relay restarts. ${drop}`],
     confirmLabel: 'Upgrade relay',
     danger: true,
+    jobsRef: own && (own.ref || own.id),
     blocked: relayBlocked(info, st, v, files),
     running: runs ? { kind: 'relay', api: view.api, jobId: st.run?.state === 'running' ? st.run.id : undefined } : undefined,
     start: async (): Promise<UpgradeStarted> => {
@@ -179,6 +184,7 @@ const CONFIRM_NOTE: Partial<Record<UpdateStatus['method'], string>> = {
 export function useLocalUpgrade(): UpgradeTarget | null {
   const { client } = useApp()
   const updates = useUpdates()
+  const node = useJobs()?.nodes.find((n) => n.node.local)?.node
   const st = updates?.status
   if (!updates || !st) return null
   const runs = st.state === 'downloading' || st.state === 'installing'
@@ -190,6 +196,7 @@ export function useLocalUpgrade(): UpgradeTarget | null {
     to: st.latest,
     notes: [CONFIRM_NOTE[st.method] ?? 'Knoll installs the new version.'],
     confirmLabel: restart ? 'Restart to update' : st.method === 'service' ? 'Install' : 'Update now',
+    jobsRef: node && (node.ref || node.id),
     running: runs ? { kind: 'local' } : undefined,
     start: async () => {
       const res = await client.applyUpdate()

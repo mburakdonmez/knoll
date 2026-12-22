@@ -769,7 +769,12 @@ func (r *Runner) startCloneJob(ctx context.Context, clone store.Record, ports []
 		}
 		closeDone()
 	}
-	j := r.enqueue(spec)
+	j, err := r.enqueue(spec)
+	if err != nil {
+		spec.OnCancel() // nothing was copied: the record and the journal row go
+		pcancel()
+		return model.Job{}, err
+	}
 	r.mu.Lock()
 	run.job = j.ID // fillClones reads it: run is in cloneRuns already
 	r.mu.Unlock()

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { upgradeRefusal, type UpgradeRefusal } from '../../api/client'
+import type { Job } from '../../api/types'
+import { openJobsPanel, restartJobs, useJobs } from '../../lib/jobs'
 import { onUpgradeOpen, type UpgradeOpen, type UpgradeTarget, type UpgradeView } from '../../lib/upgrade'
 import { versionLabel } from '../../lib/updates'
 import { Dialog } from '../Dialog'
@@ -58,7 +60,15 @@ export function UpgradeDialog({ open, onClose }: { open: UpgradeOpen; onClose: (
         ) : target && refusal ? (
           <Refusal target={target} refusal={refusal} busy={busy} onRemedy={run} />
         ) : (
-          target && <Confirm target={target} />
+          target && (
+            <Confirm
+              target={target}
+              onShowJobs={() => {
+                onClose()
+                openJobsPanel()
+              }}
+            />
+          )
         )}
         <ErrorNote error={error} />
         <div className="actions">
@@ -81,7 +91,7 @@ export function UpgradeDialog({ open, onClose }: { open: UpgradeOpen; onClose: (
   )
 }
 
-function Confirm({ target }: { target: UpgradeTarget }) {
+function Confirm({ target, onShowJobs }: { target: UpgradeTarget; onShowJobs: () => void }) {
   return (
     <div className="stack tight">
       <p>
@@ -90,8 +100,43 @@ function Confirm({ target }: { target: UpgradeTarget }) {
       {target.notes.map((n) => (
         <p key={n}>{n}</p>
       ))}
+      {target.jobsRef && <RestartJobs nodeRef={target.jobsRef} onShowJobs={onShowJobs} />}
     </div>
   )
+}
+
+/** The jobs of the target that its restart cancels, and what to do. Nothing without such a job. */
+function RestartJobs({ nodeRef, onShowJobs }: { nodeRef: string; onShowJobs: () => void }) {
+  const jobs = useJobs()
+  const { waits, stuck } = restartJobs(jobs?.forNode(nodeRef) ?? [])
+  if (waits.length + stuck.length === 0) return null
+  return (
+    <div className="callout warn small" role="status" data-testid="upgrade-jobs">
+      <div className="stack tight">
+        {waits.length > 0 && (
+          <span>
+            <strong>The restart cancels {jobNames(waits)}.</strong> Wait until {waits.length === 1 ? 'the job ends' : 'the jobs end'}, or cancel{' '}
+            {waits.length === 1 ? 'it' : 'them'} in the Jobs panel, then upgrade.
+          </span>
+        )}
+        {stuck.length > 0 && (
+          <span>
+            The upgrade does not wait for {jobNames(stuck)}: more than 6 hours passed. The restart cancels {stuck.length === 1 ? 'this job' : 'these jobs'}.
+          </span>
+        )}
+        <div className="actions start">
+          <button type="button" className="btn small" onClick={onShowJobs}>
+            Show jobs
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** “Build Desktop image” and “Load Shell image” (waiting) */
+function jobNames(jobs: Job[]): string {
+  return jobs.map((j) => `“${j.title}”${j.state === 'queued' ? ' (waiting)' : ''}`).join(' and ')
 }
 
 /** Why the target refuses, and what removes the reason, when there is something. */

@@ -539,6 +539,11 @@ function UpdateOffer({ status }: { status: UpdateStatus }) {
         <span className="spacer" />
         <UpdateAction status={status} />
       </div>
+      {status.state === 'ready' && status.error && (
+        <div className="callout warn small" role="alert" data-testid="update-waits">
+          <span>{status.error}</span>
+        </div>
+      )}
       {status.notes_md && (
         <div className="update-more">
           <details className="update-notes">

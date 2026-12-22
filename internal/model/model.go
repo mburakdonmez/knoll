@@ -753,6 +753,7 @@ type Job struct {
 	State      string     `json:"state"`
 	Progress   *Progress  `json:"progress,omitempty"` // while running; the last one after the end
 	CreatedAt  time.Time  `json:"created_at"`
+	QueuedAt   *time.Time `json:"queued_at,omitempty"` // when a retry put the job back in the queue
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	Error      string     `json:"error,omitempty"`

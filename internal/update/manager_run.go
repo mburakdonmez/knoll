@@ -22,6 +22,9 @@ const HealthTimeoutEnv = "KNOLL_UPDATE_HEALTH_TIMEOUT"
 // updaterStartWait is how long the updater has to write its pid into the run file.
 const updaterStartWait = 20 * time.Second
 
+// followPoll is how often the manager reads the run file of a running updater.
+const followPoll = 250 * time.Millisecond
+
 func (m *Manager) runner() Runner {
 	if m.cfg.Run != nil {
 		return m.cfg.Run
@@ -83,9 +86,9 @@ func (m *Manager) mode(relaunch, ask bool) runMode {
 // (or this process ends: the new process shows the result then).
 func (m *Manager) installWith(mode runMode) installFunc {
 	return func(ctx context.Context, id string, report func(*model.Progress)) error {
-		waitRoot := func(err error) error {
+		waitReady := func(err error) error {
 			m.mu.Lock()
-			m.state, m.progress, m.planned = model.UpdateReady, nil, nil // Status shows Set up root access
+			m.state, m.progress, m.planned = model.UpdateReady, nil, nil // the download stays; Status shows the reason or Set up root access
 			m.mu.Unlock()
 			return err
 		}
@@ -93,7 +96,7 @@ func (m *Manager) installWith(mode runMode) installFunc {
 			a := ChooseDebAccess(ctx, m.runner(), m.debSystem(), mode.ask)
 			if a.Way == DebSetup {
 				if err := m.rootHelper().Run(ctx, nil, a.Prompt, false); err != nil {
-					return waitRoot(m.fail(err))
+					return waitReady(m.fail(err))
 				}
 				a = DebAccess{Way: DebRootHelper}
 			}
@@ -101,7 +104,7 @@ func (m *Manager) installWith(mode runMode) installFunc {
 			m.debAccess = &a
 			m.mu.Unlock()
 			if a.Way == DebManual {
-				return waitRoot(&ManualError{Msg: ErrManual.Error(), Command: ManualCommand, RootSetup: true})
+				return waitReady(&ManualError{Msg: ErrManual.Error(), Command: ManualCommand, RootSetup: true})
 			}
 		}
 		var root *RootStep
@@ -109,18 +112,53 @@ func (m *Manager) installWith(mode runMode) installFunc {
 			root = m.systemRoot(ctx, mode.ask)
 			if root.Way == RootSetup {
 				if err := m.rootHelper().Run(ctx, m.setupBinaries(), root.Prompt, false); err != nil {
-					return waitRoot(m.fail(err))
+					return waitReady(m.fail(err))
 				}
 				root.Way, root.Prompt = RootHelper, false
 			}
 			if root.Way == RootManual {
-				return waitRoot(&ManualError{Msg: systemDetail(root, RootManual), Command: ManualCommand, RootSetup: true})
+				return waitReady(&ManualError{Msg: systemDetail(root, RootManual), Command: ManualCommand, RootSetup: true})
 			}
 		}
+		release, err := m.hold(ctx)
+		if err != nil {
+			next := "The update is downloaded and ready to install"
+			if m.settings().Mode == model.UpdateModeAuto && !m.cfg.Desktop {
+				next = "The next check installs the update"
+			}
+			return waitReady(m.fail(fmt.Errorf("%w. %s", err, next)))
+		}
 		if err := m.startRun(id, mode, root); err != nil {
+			release()
 			return err
 		}
-		return m.follow(ctx, id, mode, report)
+		err = m.follow(ctx, id, mode, report)
+		if ctx.Err() != nil {
+			go m.releaseAfter(id, release) // a cancel of the job does not stop the updater
+		} else {
+			release()
+		}
+		return err
+	}
+}
+
+// releaseAfter calls release when the updater of run id ended, or never when this process ends first.
+func (m *Manager) releaseAfter(id string, release func()) {
+	begun := time.Now()
+	t := time.NewTicker(followPoll)
+	defer t.Stop()
+	for {
+		f, err := ReadRun(m.cfg.Home, id)
+		if err != nil || f.Run.State != model.UpdateRunRunning || f.UpdaterPID > 0 && !ProcessAlive(f.UpdaterPID) ||
+			f.UpdaterPID == 0 && time.Since(begun) > updaterStartWait {
+			release()
+			return
+		}
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-t.C:
+		}
 	}
 }
 
@@ -331,7 +369,7 @@ func (m *Manager) serverLaunch() Launch {
 func (m *Manager) follow(ctx context.Context, id string, mode runMode, report func(*model.Progress)) error {
 	begun := time.Now()
 	quit, restarted := false, false
-	t := time.NewTicker(250 * time.Millisecond)
+	t := time.NewTicker(followPoll)
 	defer t.Stop()
 	for {
 		if f, err := ReadRun(m.cfg.Home, id); err == nil {
@@ -510,6 +548,7 @@ func (m *Manager) adopt() {
 		if !f.Request.JobStarted.IsZero() {
 			started = f.Request.JobStarted
 		}
+		// No hold of the queue: this process is the result of the restart, and no second one comes.
 		m.cfg.Jobs.Enqueue(jobs.Spec{
 			ID: id, Kind: model.JobAppUpdate, Title: "Update Knoll to " + f.Run.To, Target: f.Run.To, NoRetry: true,
 			Started: started, Run: follow,

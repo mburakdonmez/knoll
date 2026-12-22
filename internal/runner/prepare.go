@@ -121,13 +121,20 @@ func (r *Runner) Prepare(ctx context.Context, req model.PrepareRequest) (model.P
 			actions = []string{model.EngineActionStart}
 		}
 		for _, a := range actions {
-			j := r.enqueueRuntime(id, a, res, after)
+			j, err := r.enqueueRuntime(id, a, res, after)
+			if err != nil {
+				return out, err
+			}
 			out.Jobs = append(out.Jobs, j)
 			after = []string{j.ID}
 		}
 	}
 	for _, k := range needed {
-		out.Jobs = append(out.Jobs, r.img.enqueue(id, k, source, rel, ims[k], after)...)
+		js, err := r.img.enqueue(id, k, source, rel, ims[k], after)
+		if err != nil {
+			return out, err
+		}
+		out.Jobs = append(out.Jobs, js...)
 	}
 	r.log.Info("prepare queued", "engine", id, "images", needed, "source", source, "jobs", len(out.Jobs))
 	return out, nil
@@ -174,7 +181,7 @@ func (r *Runner) runtimeJob(id string) (model.Job, bool) {
 }
 
 // enqueueRuntime queues an install, start or set_default of the built-in engine.
-func (r *Runner) enqueueRuntime(id, action string, res *model.EngineResources, after []string) model.Job {
+func (r *Runner) enqueueRuntime(id, action string, res *model.EngineResources, after []string) (model.Job, error) {
 	return r.enqueue(jobs.Spec{
 		Kind: model.JobRuntime, Title: runtimeTitle(id, action), Engine: id, Target: action, Heavy: true,
 		After: after, Key: "runtime/" + id + "/" + action,

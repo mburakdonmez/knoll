@@ -394,7 +394,7 @@ func (r *Runner) prepareImage(ctx context.Context, id string, be backend.Backend
 			return nil, releaseMissing(err)
 		}
 	}
-	return r.img.enqueue(id, kind, source, rel, im, nil), nil
+	return r.img.enqueue(id, kind, source, rel, im, nil)
 }
 
 func (m *imageManager) clearFailed(engine string, kind model.DenKind) {
@@ -416,9 +416,9 @@ func (m *imageManager) tarballPath(im releaseImage) string {
 
 // enqueue queues the jobs that prepare kind on engine id, after the jobs in
 // after: download + load (release) or build. It returns them in run order.
-func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel *releaseInfo, im releaseImage, after []string) []model.Job {
+func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel *releaseInfo, im releaseImage, after []string) ([]model.Job, error) {
 	if active := m.activeJobs(id, kind); len(active) > 0 {
-		return active
+		return active, nil
 	}
 	m.clearFailed(id, kind)
 	r := m.r
@@ -426,17 +426,20 @@ func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel
 	label := imageLabel(kind)
 	m.r.log.Info("image prepare queued", "engine", id, "kind", kind, "source", source)
 	if source == model.ImageSourceBuild {
-		j := r.enqueue(jobs.Spec{
+		j, err := r.enqueue(jobs.Spec{
 			Kind: model.JobImageBuild, Title: "Build " + label, Engine: id, Target: string(kind), Heavy: true,
 			After: after, Key: key + "/build",
 			Run: r.jobRun(func(ctx context.Context, report func(*model.Progress)) error {
 				return m.track(id, kind, source, m.runBuild(ctx, id, kind, report))
 			}),
 		})
-		return []model.Job{j}
+		if err != nil {
+			return nil, err
+		}
+		return []model.Job{j}, nil
 	}
 	dst := m.tarballPath(im)
-	dl := r.enqueue(jobs.Spec{
+	dl, err := r.enqueue(jobs.Spec{
 		Kind: model.JobImageDownload, Title: "Download " + label, Engine: id, Target: string(kind),
 		After: after, Key: key + "/download",
 		Run: r.jobRun(func(ctx context.Context, report func(*model.Progress)) error {
@@ -445,7 +448,10 @@ func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel
 		// A canceled download leaves nothing; a failed one keeps its .part for a retry.
 		OnCancel: func() { removeFile(r, dst+".part") },
 	})
-	ld := r.enqueue(jobs.Spec{
+	if err != nil {
+		return nil, err
+	}
+	ld, err := r.enqueue(jobs.Spec{
 		Kind: model.JobImageLoad, Title: "Load " + label, Engine: id, Target: string(kind), Heavy: true,
 		After: append(slices.Clone(after), dl.ID), Key: key + "/load",
 		Run: r.jobRun(func(ctx context.Context, report func(*model.Progress)) error {
@@ -453,7 +459,10 @@ func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel
 		}),
 		OnCancel: func() { removeFile(r, dst) },
 	})
-	return []model.Job{dl, ld}
+	if err != nil {
+		return nil, err
+	}
+	return []model.Job{dl, ld}, nil
 }
 
 // track records the end of an image job for the image row: a failure shows

@@ -3,6 +3,8 @@ package hub
 import (
 	"strings"
 	"testing"
+
+	"github.com/mburakdonmez/knoll/internal/model"
 )
 
 // TestNoTokenShare: the hub has no route that sends its GitHub token to a node or a relay host. An old
@@ -19,5 +21,18 @@ func TestNoTokenShare(t *testing.T) {
 		if code, body := e.do("POST", path, nil, nil); code != 404 || !strings.Contains(body, "no such endpoint") {
 			t.Errorf("POST %s = %d %s", path, code, body)
 		}
+	}
+}
+
+// A target whose install waits for a job stays ready with the reason: an upgrade of all ends it as failed.
+func TestStatusDoneReadyWithError(t *testing.T) {
+	target := model.UpgradeAllTarget{To: "0.3.2"}
+	st := model.UpdateStatus{Current: "0.3.1", State: model.UpdateReady}
+	if done, err := statusDone(st, target, "", func(*model.Progress) {}); done || err != nil {
+		t.Fatalf("ready without an error: %v %v", done, err)
+	}
+	st.Error = `The job "Build Desktop image" runs`
+	if done, err := statusDone(st, target, "", func(*model.Progress) {}); done || err == nil || err.Error() != st.Error {
+		t.Fatalf("ready with an error: %v %v", done, err)
 	}
 }

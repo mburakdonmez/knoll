@@ -56,6 +56,8 @@ export interface UpgradeTarget {
   notes: string[]
   confirmLabel: string
   danger?: boolean
+  /** The node whose jobs the restart cancels: the confirm names them. */
+  jobsRef?: string
   /** Why it cannot upgrade from here at all (an old Knoll): the button stays, disabled, with this tooltip. */
   blocked?: string | null
   /** The upgrade that runs now: the button shows its progress. */

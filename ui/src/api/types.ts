@@ -1066,6 +1066,8 @@ export interface Job {
   /** While running; the last one after the end. */
   progress?: Progress
   created_at: string
+  /** When a retry put the job back in the queue. */
+  queued_at?: string
   started_at?: string
   finished_at?: string
   error?: string

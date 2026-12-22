@@ -134,6 +134,19 @@ describe('version skew', () => {
     expect(view.textContent).toContain('Upgrading wsl-box to v0.2.4')
   })
 
+  // A v0.3.1 node does not refuse during an image job, so the dialog tells it before the click.
+  it('the confirm names the job of an older node that the restart cancels', async () => {
+    const node = summary({ version: '0.3.1', api_features: ['jobs', 'upgrade'], update: { latest: '0.3.2' } as never })
+    const now = new Date().toISOString()
+    app('/nodes/' + encodeURIComponent(REF) + '/runtimes', node, {
+      [`GET ${API}/jobs`]: () => json(200, [job({ state: 'queued', created_at: now })]),
+    })
+    const section = await screen.findByRole('region', { name: 'Preparation' })
+    fireEvent.click(within(section).getByRole('button', { name: /Upgrade/ }))
+    const jobs = await within(await screen.findByRole('dialog')).findByTestId('upgrade-jobs')
+    expect(jobs.textContent).toContain('The restart cancels “Build Desktop image” (waiting).')
+  })
+
   it('a refusal shows its reason in the dialog, never a command, and nothing in the row', async () => {
     const node = summary({ version: '0.2.3', update: { latest: '0.2.4' } as never, ready: true, engines: [nodeEngine()] })
     app('/nodes', node, {

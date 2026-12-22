@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/profiles"
 )
@@ -40,8 +41,9 @@ type remote struct {
 	files   string // PUT <files><name>?version=: a release file for its upgrade job
 	// call sends one request to it with the session of the profile and records the answer.
 	call func(r *http.Request, method, path string, body []byte) *recorder
-	// status is its update status (nil when it does not answer).
-	status func(r *http.Request) *model.UpdateStatus
+	// status is its update status (nil when it does not answer). oldJobs are the jobs of a node that restarts
+	// without a check of all its jobs (no feature update_waits).
+	status func(r *http.Request) (st *model.UpdateStatus, oldJobs []model.Job)
 }
 
 // nodeRemote is the relay node with the unescaped ref <profile>:<team>:<node>.
@@ -54,14 +56,21 @@ func (h *Hub) nodeRemote(e profiles.Entry, team, node, ref string) remote {
 				h.proxyRelay(w, r, e, team, "/api/v1/nodes/"+url.PathEscape(node)+path)
 			})
 		},
-		status: func(r *http.Request) *model.UpdateStatus {
-			var info model.NodeInfo
-			if !h.getJSON(r, func(w http.ResponseWriter, r *http.Request) {
-				h.proxyRelay(w, r, e, team, "/api/v1/nodes/"+url.PathEscape(node)+"/api/v1/node")
-			}, &info) {
-				return nil
+		status: func(r *http.Request) (*model.UpdateStatus, []model.Job) {
+			get := func(path string, v any) bool {
+				return h.getJSON(r, func(w http.ResponseWriter, r *http.Request) {
+					h.proxyRelay(w, r, e, team, "/api/v1/nodes/"+url.PathEscape(node)+path)
+				}, v)
 			}
-			return info.Update
+			var info model.NodeInfo
+			if !get("/api/v1/node", &info) {
+				return nil, nil
+			}
+			var js []model.Job
+			if !model.HasFeature(info.Version, info.APIFeatures, model.FeatureUpdateWaits) {
+				get("/api/v1/jobs", &js) // no answer: the upgrade goes on, as before
+			}
+			return info.Update, js
 		},
 	}
 }
@@ -77,19 +86,20 @@ func (h *Hub) relayRemote(e profiles.Entry) remote {
 		call: func(r *http.Request, method, path string, body []byte) *recorder {
 			return h.record(r, method, body, proxy(path))
 		},
-		status: func(r *http.Request) *model.UpdateStatus {
+		status: func(r *http.Request) (*model.UpdateStatus, []model.Job) {
 			var st model.UpdateStatus
 			if !h.getJSON(r, proxy("/api/v1/admin/update"), &st) {
-				return nil
+				return nil, nil
 			}
-			return &st
+			return &st, nil
 		},
 	}
 }
 
-// upgradeRemote is the upgrade request of a relay node or a relay host. The hub offers the newest
-// release of its channel. When it cannot read the releases itself, it asks for the files, and the hub
-// sends them in the background. Its answers, a refusal with needs_token too, pass through.
+// upgradeRemote is the upgrade request of a relay node or a relay host. An older node with a job that its restart
+// loses gets the refusal of a newer node from the hub. The hub offers the newest release of its channel. When the
+// target cannot read the releases itself, it asks for the files, and the hub sends them in the background. Its
+// answers, a refusal with needs_token too, pass through.
 func (h *Hub) upgradeRemote(w http.ResponseWriter, r *http.Request, rel Releases, t remote) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil {
@@ -101,7 +111,12 @@ func (h *Hub) upgradeRemote(w http.ResponseWriter, r *http.Request, rel Releases
 	// A body that is not JSON goes to the target as it is: it answers it.
 	if len(bytes.TrimSpace(body)) == 0 || json.Unmarshal(body, &req) == nil {
 		if !req.FromHub {
-			if files, req.Version = h.offer(r, rel, t); files != nil {
+			st, oldJobs := t.status(r)
+			if j, ok := jobs.RestartBlocker(oldJobs, time.Now()); ok {
+				writeError(w, http.StatusConflict, model.ErrConflict, jobs.WaitReason(j))
+				return
+			}
+			if files, req.Version = h.offer(r, rel, st); files != nil {
 				req.FromHub = true
 				body, _ = json.Marshal(req)
 			}
@@ -146,10 +161,9 @@ func (h *Hub) getJSON(r *http.Request, serve http.HandlerFunc, v any) bool {
 	return rec.status == http.StatusOK && json.Unmarshal(rec.body.Bytes(), v) == nil
 }
 
-// offer is the release that the hub offers t: the newest of its channel, with its signed SHA256SUMS.
-// nil when t checks for itself, runs that version, or the hub cannot read it either.
-func (h *Hub) offer(r *http.Request, rel Releases, t remote) (ReleaseFiles, string) {
-	u := t.status(r)
+// offer is the release that the hub offers a target with the update status u: the newest of its channel, with its
+// signed SHA256SUMS. nil when the target checks for itself, runs that version, or the hub cannot read it either.
+func (h *Hub) offer(r *http.Request, rel Releases, u *model.UpdateStatus) (ReleaseFiles, string) {
 	if u == nil {
 		return nil, ""
 	}

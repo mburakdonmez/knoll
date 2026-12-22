@@ -156,14 +156,14 @@ func (r *Runner) enqueueGVisor(ctx context.Context, action string) (string, erro
 	if d == nil {
 		return "", conflict("Docker changed: check the Docker runtime again")
 	}
-	j := r.enqueue(jobs.Spec{
+	j, err := r.enqueue(jobs.Spec{
 		Kind: model.JobRuntime, Title: gvisorTitle(action), Engine: model.EngineDocker, Target: action, Heavy: true,
 		Key: "runtime/" + model.EngineDocker + "/" + action,
 		Run: r.jobRun(func(ctx context.Context, report func(*model.Progress)) error {
 			return r.runGVisor(ctx, d, action, report)
 		}),
 	})
-	return j.ID, nil
+	return j.ID, err
 }
 
 func gvisorTitle(action string) string {

@@ -121,12 +121,12 @@ func TestJobQueue(t *testing.T) {
 		t.Fatal("the runner did not get the server's queue")
 	}
 	ctx := context.Background()
-	if why := s.engineBusy(ctx); why != "" {
-		t.Fatalf("busy without jobs: %q", why)
+	if by, ok := s.jobs.RestartBlocker(); ok || s.engineBusy(ctx) != "" {
+		t.Fatalf("busy without jobs: %+v", by)
 	}
-	j := q.Enqueue(jobs.Spec{Kind: model.JobRuntime, Engine: "builtin", Target: "install", Heavy: true,
+	j, _ := q.Enqueue(jobs.Spec{Kind: model.JobRuntime, Engine: "builtin", Target: "install", Heavy: true,
 		Run: func(ctx context.Context, _ func(*model.Progress)) error { <-ctx.Done(); return ctx.Err() }})
-	if why := s.engineBusy(ctx); why == "" {
+	if by, ok := s.jobs.RestartBlocker(); !ok || by.ID != j.ID {
 		t.Fatal("a runtime job does not make updates wait")
 	}
 	s.Close()

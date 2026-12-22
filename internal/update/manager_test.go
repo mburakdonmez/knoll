@@ -422,7 +422,7 @@ func TestAutoModeOnDesktopInstallsAtQuit(t *testing.T) {
 		t.Fatalf("auto mode installed before quit: %s", v)
 	}
 	cancel()
-	m.InstallAtQuit()
+	m.AtQuit()()
 	f := ListRuns(s.home)[0]
 	if f.Request.Start != StartApp || f.Request.Relaunch || f.Request.PID != os.Getpid() {
 		t.Fatalf("request %+v", f.Request)

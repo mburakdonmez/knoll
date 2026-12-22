@@ -84,7 +84,11 @@ func (r *Runner) checkImageUpdates(ctx context.Context, id string) ([]model.Job,
 	}
 	var out []model.Job
 	for _, k := range outdated {
-		out = append(out, m.enqueue(id, k, source, rel, ims[k], nil)...)
+		js, err := m.enqueue(id, k, source, rel, ims[k], nil)
+		if err != nil {
+			return out, err // an update restarts Knoll: the next connect queues the images
+		}
+		out = append(out, js...)
 	}
 	if len(outdated) > 0 {
 		r.markAuto(out, id)

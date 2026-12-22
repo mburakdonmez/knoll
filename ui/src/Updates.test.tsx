@@ -5,7 +5,7 @@ import { LOCAL_TOKEN_KEY, SESSION_TOKEN_KEY } from './api/token'
 import type { NodeSummary, Settings, UpdateStatus } from './api/types'
 import type * as SlotModule from './components/FleetVersionsSlot'
 import { FleetUpdates } from './components/fleet/FleetUpdates'
-import { json, mockFetch, nodeEngine, type Routes } from './test/helpers'
+import { job, json, mockFetch, nodeEngine, type Routes } from './test/helpers'
 
 // The slot holds FleetUpdates (tested in Fleet.test.tsx); here it marks where the card renders it.
 vi.mock('./components/FleetVersionsSlot', () => ({ FleetVersionsSlot: () => <div data-testid="fleet-slot" /> }))
@@ -48,6 +48,24 @@ function localApp(path: string, routes: Routes, settings: Settings = SETTINGS) {
   return calls
 }
 
+const LOCAL_NODE: NodeSummary = {
+  id: 'n1',
+  ref: 'n1',
+  name: 'studio',
+  os: 'linux',
+  arch: 'amd64',
+  online: true,
+  local: true,
+  via: 'local',
+  dens: { running: 0, total: 0 },
+  default_engine: 'docker',
+  engines: [nodeEngine()],
+  ready: true,
+  images: [],
+  version: '0.2.2',
+  api_features: ['jobs'],
+}
+
 async function card() {
   const heading = await screen.findByRole('heading', { name: 'Updates' })
   return heading.closest('section') as HTMLElement
@@ -82,6 +100,69 @@ describe('updates card', () => {
     await waitFor(() => expect(calls.some((x) => x.method === 'POST' && x.path === '/api/v1/updates/apply')).toBe(true))
     expect(await within(c).findByTestId('update-progress')).toBeTruthy()
     expect(await within(dialog).findByTestId('upgrade-progress')).toBeTruthy()
+  })
+
+  // A build runs on this machine: the dialog names it before the click, a new hub refuses, and the reason shows.
+  it('names the jobs that the restart cancels, and shows the refusal', async () => {
+    const now = new Date().toISOString()
+    const build = job({ started_at: now, created_at: now })
+    const recording = job({ id: 'j2', kind: 'recording', title: 'Record dev' })
+    const stuck = job({ id: 'j3', kind: 'den_clone', title: 'Clone dev to dev-copy', started_at: '2026-01-01T10:00:00Z' })
+    const reason = 'The job "Build Desktop image" runs, and a restart of Knoll cancels it.'
+    localApp('/settings', {
+      'GET /api/v1/nodes': () => json(200, [LOCAL_NODE]),
+      'GET /api/v1/nodes/n1/api/v1/jobs': () => json(200, [build, recording, stuck]),
+      'GET /api/v1/updates': () => json(200, status()),
+      'POST /api/v1/updates/apply': () => json(409, { error: { code: 'conflict', message: reason } }),
+    })
+    const c = await card()
+    await screen.findByLabelText(/^Jobs.*3/)
+    fireEvent.click(within(c).getByRole('button', { name: 'Update now' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Upgrade Knoll' })
+    const jobs = await within(dialog).findByTestId('upgrade-jobs')
+    expect(jobs.textContent).toContain('The restart cancels “Build Desktop image”. Wait until the job ends, or cancel it in the Jobs panel')
+    expect(jobs.textContent).toContain('does not wait for “Clone dev to dev-copy”: more than 6 hours passed')
+    expect(jobs.textContent).not.toContain('Record dev')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Update now' }))
+    expect(await within(dialog).findByText(reason)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show jobs' }))
+    const panel = await screen.findByRole('complementary', { name: 'Jobs' })
+    expect(within(panel).getByText('Build Desktop image')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Upgrade Knoll' })).toBeNull()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close jobs' }))
+  })
+
+  it('shows no jobs in the dialog when none blocks', async () => {
+    localApp('/settings', {
+      'GET /api/v1/nodes': () => json(200, [LOCAL_NODE]),
+      'GET /api/v1/nodes/n1/api/v1/jobs': () => json(200, [job({ kind: 'recording', title: 'Record dev' }), job({ id: 'j2', state: 'done' })]),
+      'GET /api/v1/updates': () => json(200, status()),
+    })
+    const c = await card()
+    fireEvent.click(within(c).getByRole('button', { name: 'Update now' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Upgrade Knoll' })
+    expect(within(dialog).queryByTestId('upgrade-jobs')).toBeNull()
+  })
+
+  // A job started during the download: the update stays ready, and the progress view and the card end with the reason.
+  it('shows why a downloaded update waits', async () => {
+    const reason = 'The job "Build Desktop image" runs. The update is downloaded and ready to install'
+    let st = status()
+    localApp('/settings', {
+      'GET /api/v1/updates': () => json(200, st),
+      'POST /api/v1/updates/apply': () => {
+        st = status({ state: 'ready', error: reason })
+        return json(200, status({ state: 'downloading', progress: { step: '', percent: 1 } }))
+      },
+    })
+    const c = await card()
+    fireEvent.click(within(c).getByRole('button', { name: 'Update now' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Upgrade Knoll' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Update now' }))
+    await waitFor(() => expect(within(dialog).getByTestId('upgrade-progress').dataset.phase).toBe('failed'), { timeout: 4000 })
+    expect(within(dialog).getByTestId('upgrade-progress').textContent).toContain(reason)
+    expect(within(c).getByTestId('update-waits').textContent).toContain(reason)
+    expect(within(c).getByRole('button', { name: 'Restart to update' })).toBeTruthy()
   })
 
   it('updates Homebrew with the same button, and shows no command to copy', async () => {

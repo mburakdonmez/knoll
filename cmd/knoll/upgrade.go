@@ -56,7 +56,11 @@ update itself (Homebrew, the .deb package, a container) prints the command to
 run on that machine. A node that cannot read the releases gets the release
 files of this machine; the GitHub token of this machine stays here. A node
 that also runs the relay (knoll serve --relay-host) upgrades as the relay:
-the same upgrade as ` + "`knoll relay upgrade`" + `, for the relay operator only.`,
+the same upgrade as ` + "`knoll relay upgrade`" + `, for the relay operator only.
+
+The node refuses while it has a job that the restart cancels, for example a build
+of a den image. Wait until the job ends, or cancel it with
+` + "`knoll job cancel`" + `. An update waits at most 6 hours for a job.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)

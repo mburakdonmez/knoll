@@ -431,7 +431,7 @@ func (r *Runner) launchRecording(rc model.Recording, rec store.Record, sess *enc
 	r.recMu.Lock()
 	r.recs[rc.ID] = l
 	r.recMu.Unlock()
-	j := r.enqueue(jobs.Spec{
+	j, err := r.enqueue(jobs.Spec{
 		Kind: model.JobRecording, Title: "Record " + rec.Name, Engine: rec.Engine, Target: rc.ID, DenID: rec.ID,
 		NoRetry: true, OnCancel: cleanup,
 		Run: func(ctx context.Context, report func(*model.Progress)) error {
@@ -444,6 +444,10 @@ func (r *Runner) launchRecording(rc model.Recording, rec store.Record, sess *enc
 			return err
 		},
 	})
+	if err != nil {
+		cleanup()
+		return model.Recording{}, err
+	}
 	l.mu.Lock()
 	l.rec.JobID = j.ID
 	rc = l.rec
