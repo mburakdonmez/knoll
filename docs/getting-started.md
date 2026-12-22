@@ -123,6 +123,8 @@ In the UI, a den page has these tabs:
 | Logs | The container logs |
 | Run command | Run one command and see its output and exit code |
 
+The address of the page has the selected tab, for example `/dens/<node>/<den>/logs`. So a reload keeps the tab, **Back** returns to the tab before, and a bookmark opens the same tab. An address without a tab opens the first tab.
+
 
 From the CLI:
 

@@ -3507,11 +3507,17 @@ textarea.fb-editor {
   background: var(--surface-2);
   border-radius: 0 0 var(--radius) var(--radius);
 }
-.port-badge {
+/* a.port-badge: as strong as ".table a", which gives links in tables the text color. */
+a.port-badge {
   gap: 0.25rem;
   margin-left: 0.35rem;
   background: color-mix(in srgb, var(--primary) 14%, var(--surface));
   color: var(--primary);
+  text-decoration: none;
+}
+a.port-badge:hover {
+  background: var(--primary);
+  color: var(--primary-text);
 }
 @media (prefers-reduced-motion: reduce) {
   .port-switch input[role='switch'],

@@ -216,10 +216,10 @@ function sharedRoutes() {
   return [
     <Route key="home" path="/" component={HomeRedirect} />,
     <Route key="dens" path="/dens" component={DensPage} />,
-    <Route key="den" path="/dens/:node/:id">
+    <Route key="den" path="/dens/:node/:id/:tab?">
       {(p) => (
         <Suspense fallback={<p className="muted">Loading…</p>}>
-          <DenPage nodeRef={dec(p.node)} denId={dec(p.id)} />
+          <DenPage nodeRef={dec(p.node)} denId={dec(p.id)} tab={dec(p.tab)} />
         </Suspense>
       )}
     </Route>,

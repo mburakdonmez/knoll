@@ -474,7 +474,7 @@ function Row({ e, teams, tags, me, busy, onStart, onStop, onDelete }: RowProps) 
       <td className="c-state">
         <span className="name-line">
           <PowerChip b={b} mayUse={mayUse} iconOnly={level >= 2} onStart={onStart} onStop={onStop} />
-          <PortsBadge ports={b.ports} />
+          <PortsBadge nodeRef={e.node_ref} den={b} />
           {b.clone?.role === 'source' && (
             <Tip text="A clone job copies this den now" className="chip copying-chip">
               Copying

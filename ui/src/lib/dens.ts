@@ -46,7 +46,9 @@ export function filtersQuery(f: DenFilters): string {
 /** The Dens page filtered to one node, for links from the node page. */
 export const nodeDensHref = (ref: string) => `/dens?node=${encodeURIComponent(ref)}`
 
-export const denHref = (nodeRef: string, id: string) => `/dens/${encodeURIComponent(nodeRef)}/${encodeURIComponent(id)}`
+/** The den page; `tab` selects one of its tabs, else the first tab shows. */
+export const denHref = (nodeRef: string, id: string, tab?: string) =>
+  `/dens/${encodeURIComponent(nodeRef)}/${encodeURIComponent(id)}${tab ? `/${tab}` : ''}`
 
 /** Where a node or den belongs: this machine, or a team seen through a profile. */
 export interface Place {

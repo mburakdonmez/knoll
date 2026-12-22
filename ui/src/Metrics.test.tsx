@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { Route } from 'wouter'
 import { App } from './App'
 import { ApiClient } from './api/client'
 import { LOCAL_TOKEN_KEY } from './api/token'
@@ -105,9 +106,10 @@ function renderDen(opts: { node?: Partial<NodeSummary>; den?: Partial<Den> } = {
   })
   const client = new ApiClient({ getToken: () => 't' })
   const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
+  window.history.replaceState(null, '', '/dens/n1/b1')
   render(
     <AppContext.Provider value={state}>
-      <DenPage nodeRef="n1" denId="b1" />
+      <Route path="/dens/:node/:id/:tab?">{(p) => <DenPage nodeRef={p.node} denId={p.id} tab={p.tab} />}</Route>
     </AppContext.Provider>,
   )
   return { calls, steps }

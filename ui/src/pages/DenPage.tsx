@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useLocation, useSearch } from 'wouter'
 import type { Den, NodeSummary, SecretUseAction } from '../api/types'
 import { useApp } from '../app-context'
@@ -18,6 +18,7 @@ import { usePoll } from '../hooks/usePoll'
 import { useNodeRelay } from '../hooks/useNodeRelay'
 import { can, notAllowed, viewOnly } from '../lib/allowed'
 import { TagEditor } from '../components/TagEditor'
+import { denHref } from '../lib/dens'
 import { hasFeature } from '../lib/features'
 import { openJobsPanel, useJobs } from '../lib/jobs'
 import { denResources, isolationName, relativeTime } from '../lib/format'
@@ -52,7 +53,7 @@ const TAB_LABELS: Record<Tab, string> = {
   usage: 'Usage',
 }
 
-export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: string }) {
+export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: string; denId: string; tab?: string }) {
   const { client, reloadMe } = useApp()
   const nodeId = nodeRef
   const [, navigate] = useLocation()
@@ -72,8 +73,8 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
     b?.kind === 'desktop'
       ? ['display', 'terminal', 'files', 'logs', 'activity', 'exec', 'ports', 'recordings', 'usage']
       : ['terminal', 'files', 'logs', 'activity', 'exec', 'ports', 'usage']
-  const [chosen, setChosen] = useState<Tab | null>(null)
-  const tab: Tab = chosen && tabs.includes(chosen) ? chosen : tabs[0]
+  // The address selects the tab. No tab, or one that this den does not have: the first one.
+  const tab: Tab = tabs.includes(rawTab as Tab) ? (rawTab as Tab) : tabs[0]
   const [visited, setVisited] = useState<Set<Tab>>(() => new Set())
   if (b && !visited.has(tab)) setVisited(new Set(visited).add(tab))
 
@@ -93,6 +94,14 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
     return asked === null ? null : asked === 'clipboard' || asked === 'file' || asked === 'type' ? asked : 'default'
   })
   const tabRefs = useRef(new Map<Tab, HTMLButtonElement>())
+  // Focus inside the tab list follows the selected tab: after a key, and after Back or Forward.
+  useEffect(() => {
+    const el = tabRefs.current.get(tab)
+    if (el?.parentElement?.contains(document.activeElement)) el.focus()
+  }, [tab])
+  const openTab = (next: Tab) => {
+    if (next !== tab) navigate(denHref(nodeRef, denId, next))
+  }
 
   const act = async (fn: () => Promise<Den>) => {
     setBusy(true)
@@ -117,8 +126,7 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
     else if (e.key === 'End') next = tabs[tabs.length - 1]
     if (!next) return
     e.preventDefault()
-    setChosen(next)
-    tabRefs.current.get(next)?.focus()
+    openTab(next)
   }
 
   const nodeHref = `/nodes/${encodeURIComponent(nodeId)}`
@@ -465,7 +473,7 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
                 className={tab === t ? 'tab active' : 'tab'}
                 aria-disabled={t === 'files' && !mayUse ? true : undefined}
                 title={t === 'files' && !mayUse ? notAllowed('use', 'den') : undefined}
-                onClick={() => setChosen(t)}
+                onClick={() => openTab(t)}
               >
                 {TAB_LABELS[t]}
                 {t === 'recordings' && recordings.running.length > 0 && <span className="rec-dot" aria-label="Recording" />}
@@ -492,7 +500,7 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
                   mayUse={mayUse}
                   mayManage={mayManage}
                   onSecrets={mayUse ? () => setUsing('clipboard') : undefined}
-                  onOpenTab={setChosen}
+                  onOpenTab={openTab}
                 />
               )}
             </section>

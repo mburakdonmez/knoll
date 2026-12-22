@@ -4,6 +4,11 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- UI: a click on the ports badge of a den in a dens list opens the **Ports** tab of that den (#13).
+- UI: the address of the den page has the selected tab, for example `/dens/<node>/<den>/ports`. A reload keeps the tab, and **Back** returns to the tab before.
+
 ### Changed
 
 - The human-like mode of the keyboard and the mouse has one name, `human`, in the CLI, MCP, the API, the skills and the docs: `--typing human` and `--motion human`. The old names `fuzzy` (typing) and `realistic` (motion) still work as input. Nodes of older versions also work (#6).

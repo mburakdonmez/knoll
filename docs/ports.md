@@ -43,6 +43,8 @@ An entrance enables the port on the node when it is not enabled.
 ## The Ports tab
 
 
+To open the tab from the Dens page, click the ports badge of the den: the plug icon with the number of enabled TCP ports. The badge is a link to `/dens/<node>/<den>/ports`, so you can also open it in a new browser tab or keep it as a bookmark.
+
 The tab has two sections:
 
 - **Ports of this den**: one group for each target port (`8000/tcp`). The rows of a group are its entrances.
