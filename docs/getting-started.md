@@ -123,7 +123,7 @@ In the UI, a den page has these tabs:
 | Logs | The container logs |
 | Run command | Run one command and see its output and exit code |
 
-The address of the page has the selected tab, for example `/dens/<node>/<den>/logs`. So a reload keeps the tab, **Back** returns to the tab before, and a bookmark opens the same tab. An address without a tab opens the first tab.
+The address of the page has the selected tab, for example `/dens/<node>/<den>/logs`. So a reload keeps the tab, and **Back** returns to the tab before. An address without a tab opens the first tab. On the web UI of a relay, a bookmark opens the same tab. The local UI gives access to one browser tab only, so a bookmark does not work there.
 
 
 From the CLI:

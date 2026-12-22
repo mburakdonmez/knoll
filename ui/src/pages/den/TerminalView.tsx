@@ -10,8 +10,17 @@ const LIGHT: ITheme = { background: '#fbf8f3', foreground: '#2a241e', cursor: '#
 
 type Status = 'connecting' | 'open' | 'closed'
 
-export function TerminalView({ nodeId, denId, active }: { nodeId: string; denId: string; active: boolean }) {
+interface Props {
+  nodeId: string
+  denId: string
+  active: boolean
+  /** Each new value puts the focus in the terminal, now and when its connection opens. Null: the focus stays. */
+  focusRequest: object | null
+}
+
+export function TerminalView({ nodeId, denId, active, focusRequest }: Props) {
   const { client } = useApp()
+  const focusOnOpen = useRef(false)
   const hostRef = useRef<HTMLDivElement>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -48,7 +57,7 @@ export function TerminalView({ nodeId, denId, active }: { nodeId: string; denId:
     ws.onopen = () => {
       setStatus('open')
       sendResize()
-      term.focus()
+      if (focusOnOpen.current) term.focus()
     }
     ws.onmessage = (e: MessageEvent<ArrayBuffer | string>) => {
       term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data))
@@ -99,14 +108,15 @@ export function TerminalView({ nodeId, denId, active }: { nodeId: string; denId:
   }, [client, nodeId, denId, attempt])
 
   useEffect(() => {
+    focusOnOpen.current = active && focusRequest !== null
     if (!active) return
     try {
       fitRef.current?.fit()
     } catch {
       // Not laid out yet.
     }
-    termRef.current?.focus()
-  }, [active])
+    if (focusRequest) termRef.current?.focus()
+  }, [active, focusRequest])
 
   return (
     <div className="terminal-frame">
@@ -121,6 +131,7 @@ export function TerminalView({ nodeId, denId, active }: { nodeId: string; denId:
             type="button"
             className="btn small primary"
             onClick={() => {
+              focusOnOpen.current = true
               setStatus('connecting')
               setAttempt((n) => n + 1)
             }}

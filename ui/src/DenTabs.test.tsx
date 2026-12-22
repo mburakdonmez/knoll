@@ -22,12 +22,60 @@ vi.mock('./pages/den/VncViewer', () => ({
     return <div>live display</div>
   },
 }))
-vi.mock('./pages/den/TerminalView', () => ({
-  TerminalView: function Term() {
-    useLive('terminal')
-    return <div>live terminal</div>
+// The real TerminalView, on an xterm that has only what jsdom can do. As the real one, it takes the
+// focus with a text area, and it cannot take it in a hidden panel.
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    cols = 80
+    rows = 24
+    options = {}
+    private input = document.createElement('textarea')
+    constructor() {
+      live.mounts.push('terminal')
+      this.input.setAttribute('aria-label', 'Terminal input')
+    }
+    open(host: HTMLElement) {
+      host.append(this.input)
+    }
+    focus() {
+      if (!this.input.closest('[hidden]')) this.input.focus()
+    }
+    dispose() {
+      live.unmounts.push('terminal')
+      this.input.remove()
+    }
+    loadAddon() {}
+    write() {}
+    onData = () => ({ dispose() {} })
+    onBinary = () => ({ dispose() {} })
+    onResize = () => ({ dispose() {} })
   },
 }))
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
+
+let sockets: FakeSocket[] = []
+class FakeSocket {
+  static OPEN = 1
+  readyState = 0
+  onopen: (() => void) | null = null
+  onclose: ((e: { reason: string }) => void) | null = null
+  readonly url: string
+  constructor(url: string) {
+    this.url = url
+    sockets.push(this)
+  }
+  send() {}
+  close() {}
+}
+/** The connections of the terminals open: later than the render, as on a real network. */
+const connect = () =>
+  act(() => {
+    expect(sockets.length).toBeGreaterThan(0)
+    for (const s of sockets) {
+      s.readyState = FakeSocket.OPEN
+      s.onopen?.()
+    }
+  })
 
 const REMOTE_REF = 'me@relay.test:t1:n9'
 const node = (ref: string): NodeSummary => ({
@@ -73,6 +121,7 @@ function open(path: string, over: Partial<Den> = {}, ref = 'n1', routes: Routes 
     'GET /api/v1/nodes': () => json(200, [n]),
     'GET /api/v1/dens': () => json(200, { dens: [{ den, node_ref: ref, node_id: n.id, node_name: n.name, via: n.via }], errors: [] }),
     [`GET /api/v1/nodes/${encodeURIComponent(ref)}/api/v1/dens/b1`]: () => json(200, den),
+    'GET /api/v1/nodes/n1/api/v1/dens/b2': () => json(200, { ...den, id: 'b2', name: 'other' }),
     ...routes,
   })
   render(<App />)
@@ -87,10 +136,20 @@ const selected = async () => {
 }
 const waitSelected = (name: string) => waitFor(() => expect(tab(name).getAttribute('aria-selected')).toBe('true'))
 const back = () => act(() => window.history.back())
+const terminal = () => screen.findByLabelText('Terminal input')
 
 beforeEach(() => {
   live.mounts = []
   live.unmounts = []
+  sockets = []
+  vi.stubGlobal('WebSocket', FakeSocket)
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
 })
 
 afterEach(() => {
@@ -121,7 +180,7 @@ describe('the tab of the den page is in the address', () => {
   ] as const)('shows the first tab for %s', async (_, url, kind, first) => {
     open(url, { kind })
     expect(await selected()).toEqual([first])
-    expect(await screen.findByText(`live ${first.toLowerCase()}`)).toBeTruthy()
+    await waitFor(() => expect(live.mounts).toEqual([first.toLowerCase()]))
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -175,10 +234,144 @@ describe('the tab of the den page is in the address', () => {
       expect(path()).toBe(`/dens/n1/b1/${segment}`)
       expect(await selected()).toEqual([name])
       expect(document.activeElement).toBe(tab(name))
+      if (name === 'Terminal') {
+        connect()
+        expect(document.activeElement).toBe(tab(name))
+      }
     }
     back()
     await waitSelected('Usage')
     expect(document.activeElement).toBe(tab('Usage'))
+  })
+
+  it.each(['metaKey', 'ctrlKey', 'altKey', 'shiftKey'])('leaves the keys with %s to the browser', async (modifier) => {
+    open('/dens/n1/b1/ports')
+    await selected()
+    tab('Ports').focus()
+    const push = vi.spyOn(window.history, 'pushState')
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+      // True: nothing called preventDefault.
+      expect(fireEvent.keyDown(tab('Ports'), { key, [modifier]: true })).toBe(true)
+    }
+    expect(push).not.toHaveBeenCalled()
+    expect(await selected()).toEqual(['Ports'])
+  })
+
+  it('focuses the terminal on a page load that shows it', async () => {
+    open('/dens/n1/b1/terminal')
+    const input = await terminal()
+    expect(document.activeElement).toBe(input)
+    input.blur()
+    connect()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('focuses the terminal on a click on its tab, also when a key selected the tab before', async () => {
+    open('/dens/n1/b1')
+    await selected()
+    fireEvent.click(tab('Terminal'))
+    const input = await terminal()
+    expect(document.activeElement).toBe(input)
+    connect()
+    fireEvent.click(tab('Logs'))
+    tab('Logs').focus()
+    fireEvent.keyDown(tab('Logs'), { key: 'Home' })
+    fireEvent.keyDown(tab('Display'), { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(tab('Terminal'))
+    fireEvent.click(tab('Terminal'))
+    expect(document.activeElement).toBe(input)
+    // Again on the selected tab, after the focus went to the tab.
+    tab('Terminal').focus()
+    fireEvent.click(tab('Terminal'))
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('focuses the terminal after Reconnect, also when a key selected the tab', async () => {
+    open('/dens/n1/b1')
+    await selected()
+    tab('Display').focus()
+    fireEvent.keyDown(tab('Display'), { key: 'ArrowRight' })
+    await terminal()
+    act(() => sockets[0].onclose?.({ reason: '' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+    const input = await terminal()
+    connect()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('does not focus the terminal after Back or Forward', async () => {
+    open('/dens/n1/b1')
+    await selected()
+    fireEvent.click(tab('Terminal'))
+    const input = await terminal()
+    fireEvent.click(tab('Ports'))
+    const del = screen.getByRole('button', { name: 'Delete' })
+    del.focus()
+    back()
+    await waitSelected('Terminal')
+    connect()
+    expect(document.activeElement).toBe(del)
+    // The click that opened Terminal is over: Back to Display, then Forward, is not a click.
+    back()
+    await waitSelected('Display')
+    act(() => window.history.forward())
+    await waitSelected('Terminal')
+    connect()
+    expect(document.activeElement).not.toBe(input)
+  })
+
+  it('does not focus the terminal when Back opens the den page again', async () => {
+    open('/dens/n1/b1', { kind: 'shell' })
+    const before = await terminal()
+    expect(document.activeElement).toBe(before)
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('link', { name: 'Dens' }))
+    await screen.findByTestId('den-row')
+    back()
+    const input = await terminal()
+    connect()
+    expect(document.activeElement).not.toBe(input)
+  })
+
+  it('opens a new page for another den: no dialog, tab or terminal of the den before', async () => {
+    open('/dens/n1/b1/terminal')
+    await terminal()
+    fireEvent.click(tab('Logs'))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await screen.findByRole('dialog', { name: 'Delete den' })
+    act(() => window.history.pushState(null, '', '/dens/n1/b2/ports'))
+    expect(await screen.findByRole('heading', { name: /other/, level: 1 })).toBeTruthy()
+    expect(await selected()).toEqual(['Ports'])
+    expect(screen.queryByRole('dialog', { name: 'Delete den' })).toBeNull()
+    expect(live).toEqual({ mounts: ['terminal'], unmounts: ['terminal'] })
+    expect(sockets.map((s) => new URL(s.url).pathname)).toEqual(['/api/v1/nodes/n1/api/v1/dens/b1/terminal'])
+  })
+
+  it('scrolls the tab strip to the selected tab, on load and after a change', async () => {
+    // jsdom has no layout: a strip of 360 px, and tabs of 90 px that move with its scroll position.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const strip = this.closest('[role=tablist]')
+      if (!strip) return new DOMRect()
+      if (this === strip) return new DOMRect(15, 0, 360, 40)
+      return new DOMRect(15 + 90 * [...strip.children].indexOf(this) - strip.scrollLeft, 0, 90, 40)
+    })
+    open('/dens/n1/b1/ports')
+    await selected()
+    const strip = screen.getByRole('tablist', { name: 'Den views' })
+    // Ports is the tab at 540 to 630.
+    await waitFor(() => expect(strip.scrollLeft).toBe(270))
+    // In view: the strip stays.
+    fireEvent.click(tab('Activity'))
+    expect(strip.scrollLeft).toBe(270)
+    fireEvent.click(tab('Terminal'))
+    expect(strip.scrollLeft).toBe(90)
+    back()
+    await waitSelected('Activity')
+    expect(strip.scrollLeft).toBe(90)
+    fireEvent.click(tab('Usage'))
+    expect(strip.scrollLeft).toBe(450)
+    back()
+    await waitSelected('Activity')
+    expect(strip.scrollLeft).toBe(360)
   })
 
   it('does not move the focus into the tabs from another place', async () => {
@@ -196,7 +389,7 @@ describe('the tab of the den page is in the address', () => {
     open('/dens/n1/b1')
     expect(await screen.findByText('live display')).toBeTruthy()
     fireEvent.click(tab('Terminal'))
-    expect(await screen.findByText('live terminal')).toBeTruthy()
+    await terminal()
     fireEvent.click(tab('Ports'))
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     const dialog = await screen.findByRole('dialog', { name: 'Delete den' })

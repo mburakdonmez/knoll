@@ -21,6 +21,7 @@ import { TagEditor } from '../components/TagEditor'
 import { denHref } from '../lib/dens'
 import { hasFeature } from '../lib/features'
 import { openJobsPanel, useJobs } from '../lib/jobs'
+import { openedByHistory } from '../lib/navigation'
 import { denResources, isolationName, relativeTime } from '../lib/format'
 import { engineName } from '../lib/images'
 import { ActivityTab } from './den/ActivityTab'
@@ -94,12 +95,25 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
     return asked === null ? null : asked === 'clipboard' || asked === 'file' || asked === 'type' ? asked : 'default'
   })
   const tabRefs = useRef(new Map<Tab, HTMLButtonElement>())
-  // Focus inside the tab list follows the selected tab: after a key, and after Back or Forward.
+  const loaded = b !== undefined
   useEffect(() => {
     const el = tabRefs.current.get(tab)
-    if (el?.parentElement?.contains(document.activeElement)) el.focus()
-  }, [tab])
-  const openTab = (next: Tab) => {
+    const strip = el?.parentElement
+    if (!el || !strip) return
+    // Focus inside the tab list follows the selected tab: after a key, and after Back or Forward.
+    if (strip.contains(document.activeElement)) el.focus({ preventScroll: true })
+    // On a narrow screen the strip scrolls. Not scrollIntoView: it also scrolls the page.
+    const box = strip.getBoundingClientRect()
+    const own = el.getBoundingClientRect()
+    if (own.left < box.left) strip.scrollLeft += own.left - box.left
+    else if (own.right > box.right) strip.scrollLeft += own.right - box.right
+  }, [tab, loaded])
+  // The terminal takes the focus after a page load and a click on its tab, for as long as that address
+  // shows. It does not after a key, Back or Forward.
+  const [opened, setOpened] = useState<{ tab?: string } | null>(() => (openedByHistory() ? null : { tab: rawTab }))
+  if (opened && opened.tab !== rawTab) setOpened(null)
+  const openTab = (next: Tab, byKey = false) => {
+    setOpened(byKey ? null : { tab: next === tab ? rawTab : next })
     if (next !== tab) navigate(denHref(nodeRef, denId, next))
   }
 
@@ -118,6 +132,8 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
   }
 
   const onTabKey = (e: KeyboardEvent) => {
+    // With a modifier the key is a shortcut of the browser, for example Back.
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     const i = tabs.indexOf(tab)
     let next: Tab | undefined
     if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length]
@@ -126,7 +142,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
     else if (e.key === 'End') next = tabs[tabs.length - 1]
     if (!next) return
     e.preventDefault()
-    openTab(next)
+    openTab(next, true)
   }
 
   const nodeHref = `/nodes/${encodeURIComponent(nodeId)}`
@@ -495,6 +511,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                   tab={t}
                   den={b}
                   active={tab === t}
+                  focusRequest={opened}
                   nodeId={nodeId}
                   node={summary}
                   mayUse={mayUse}
@@ -606,6 +623,8 @@ interface TabBodyProps {
   tab: Tab
   den: Den
   active: boolean
+  /** A page load or a click showed the tab: the terminal takes the focus. */
+  focusRequest: object | null
   nodeId: string
   node: NodeSummary | undefined
   mayUse: boolean
@@ -616,7 +635,7 @@ interface TabBodyProps {
   onOpenTab: (tab: Tab) => void
 }
 
-function TabBody({ tab, den, active, nodeId, node, mayUse, mayManage, onSecrets, onOpenTab }: TabBodyProps) {
+function TabBody({ tab, den, active, focusRequest, nodeId, node, mayUse, mayManage, onSecrets, onOpenTab }: TabBodyProps) {
   if (!mayUse && (tab === 'terminal' || tab === 'files' || tab === 'exec')) {
     return (
       <div className="empty card">
@@ -640,7 +659,7 @@ function TabBody({ tab, den, active, nodeId, node, mayUse, mayManage, onSecrets,
     case 'display':
       return <VncViewer nodeId={nodeId} den={den} forceViewOnly={!mayUse} onSecrets={onSecrets} />
     case 'terminal':
-      return <TerminalView nodeId={nodeId} denId={den.id} active={active} />
+      return <TerminalView nodeId={nodeId} denId={den.id} active={active} focusRequest={focusRequest} />
     case 'files':
       return <FilesPanel nodeId={nodeId} denId={den.id} mayUse={mayUse} mayManage={mayManage} />
     case 'activity':

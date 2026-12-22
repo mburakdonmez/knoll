@@ -43,7 +43,7 @@ An entrance enables the port on the node when it is not enabled.
 ## The Ports tab
 
 
-To open the tab from the Dens page, click the ports badge of the den: the plug icon with the number of enabled TCP ports. The badge is a link to `/dens/<node>/<den>/ports`, so you can also open it in a new browser tab or keep it as a bookmark.
+To open the tab from the Dens page, click the ports badge of the den: the plug icon with the number of enabled TCP ports. The badge is a link to `/dens/<node>/<den>/ports`. On the web UI of a relay, you can also open the link in a new browser tab. The local UI gives access to one browser tab only, so there a new tab shows "Open Knoll from the desktop app".
 
 The tab has two sections:
 
