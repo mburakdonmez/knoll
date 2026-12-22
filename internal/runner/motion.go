@@ -12,7 +12,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// motionRand gives the random values of realistic moves. Tests replace it with a seeded source.
+// motionRand gives the random values of human moves. Tests replace it with a seeded source.
 var motionRand = func() *rand.Rand {
 	var seed [32]byte
 	_, _ = crand.Read(seed[:])
@@ -30,7 +30,7 @@ const (
 // sleep of a step must be at least as long as the step cost.
 func maxStepsPerSec(stepCost time.Duration) int { return int(time.Second / (2 * stepCost)) }
 
-// Fitts-law model of a realistic move: the time grows with log2(1 + D/W).
+// Fitts-law model of a human move: the time grows with log2(1 + D/W).
 // Knoll does not know the size of the target, so W is 20 px. A move of
 // motionRefDistance takes the mean duration_ms.
 const (
@@ -38,7 +38,7 @@ const (
 	motionRefDistance = 400.0
 )
 
-// Overshoot of a realistic move: at most (1 - precision) times this part of
+// Overshoot of a human move: at most (1 - precision) times this part of
 // the distance, and never more than motionMaxOvershoot pixels.
 const (
 	motionOvershootPart = 0.06
@@ -56,7 +56,7 @@ type motionStep struct {
 type motionLeg struct {
 	steps []motionStep
 	total time.Duration // time of the move: the At of the last step
-	// Realistic: the bend of the path (pixels, signed), the overshoot past the target (pixels, 0 for none).
+	// Mode human: the bend of the path (pixels, signed), the overshoot past the target (pixels, 0 for none).
 	bend, overshoot float64
 }
 
@@ -121,7 +121,7 @@ func motionPath(o model.MotionOptions, from, to, bounds model.Position, rate int
 		}
 		sample(0, d, func(t float64) vec { return p0.add(p3.sub(p0).mul(profile(t))) })
 	default:
-		leg.bend, leg.overshoot = realisticPath(o, p0, p3, dist, d, rng, sample)
+		leg.bend, leg.overshoot = humanPath(o, p0, p3, dist, d, rng, sample)
 	}
 	// Drop the steps that do not move the pointer, but keep the last one.
 	kept := leg.steps[:0]
@@ -138,9 +138,9 @@ func motionPath(o model.MotionOptions, from, to, bounds model.Position, rate int
 	return leg
 }
 
-// realisticPath samples a realistic leg of distance dist and mean time d. It returns the bend and the overshoot in pixels.
+// humanPath samples a human leg of distance dist and mean time d. It returns the bend and the overshoot in pixels.
 // The model is in docs/agents-mcp.md (Mouse motion).
-func realisticPath(o model.MotionOptions, p0, p3 vec, dist float64, d time.Duration, rng *rand.Rand,
+func humanPath(o model.MotionOptions, p0, p3 vec, dist float64, d time.Duration, rng *rand.Rand,
 	sample func(start, d time.Duration, at func(t float64) vec)) (bend, overshoot float64) {
 	refID := math.Log2(1 + motionRefDistance/motionTargetWidth)
 	fitts := 0.5 + 0.5*math.Log2(1+dist/motionTargetWidth)/refID
@@ -204,9 +204,9 @@ func realisticPath(o model.MotionOptions, p0, p3 vec, dist float64, d time.Durat
 	return bend, overshoot
 }
 
-// motionDwell is the wait of a realistic move between the arrival and the press: 30 to 120 ms.
+// motionDwell is the wait of a human move between the arrival and the press: 30 to 120 ms.
 func motionDwell(o model.MotionOptions, rng *rand.Rand) time.Duration {
-	if o.Mode != model.MotionRealistic {
+	if o.Mode != model.MotionHuman {
 		return 0
 	}
 	return time.Duration(30+rng.IntN(91)) * time.Millisecond

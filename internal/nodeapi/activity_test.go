@@ -11,15 +11,15 @@ import (
 // final position.
 func TestInputEventMotion(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/v1/dens/b1/input", nil)
-	body := model.InputRequest{Action: model.InputMove, X: 640, Y: 360, Motion: &model.MotionOptions{Mode: model.MotionRealistic}}
-	res := model.InputResult{Mode: model.MotionRealistic, DurationMS: 420, Steps: 25, StepsPerSec: 60, Final: &model.Position{X: 640, Y: 360}}
+	body := model.InputRequest{Action: model.InputMove, X: 640, Y: 360, Motion: &model.MotionOptions{Mode: model.MotionHuman}}
+	res := model.InputResult{Mode: model.MotionHuman, DurationMS: 420, Steps: 25, StepsPerSec: 60, Final: &model.Position{X: 640, Y: 360}}
 	e := inputEvent(req, "b1", body, res)
 	d := e.Details
-	if !e.Detailed || e.Action != "input.api" || d["mode"] != model.MotionRealistic || d["steps"] != 25 ||
+	if !e.Detailed || e.Action != "input.api" || d["mode"] != model.MotionHuman || d["steps"] != 25 ||
 		d["steps_per_sec"] != 60 || d["duration_ms"] != int64(420) || d["final_x"] != 640 || d["final_y"] != 360 {
 		t.Fatalf("motion entry %+v", e)
 	}
-	if want := "Input API: move at 640,360 (realistic motion, 25 steps in 420 ms)"; e.Text != want {
+	if want := "Input API: move at 640,360 (human motion, 25 steps in 420 ms)"; e.Text != want {
 		t.Fatalf("text %q, want %q", e.Text, want)
 	}
 	// An instant move has no motion fields.

@@ -138,37 +138,39 @@ export interface InputRequest {
   motion?: MotionOptions
 }
 
-export type TypingMode = 'immediate' | 'fixed' | 'fuzzy'
+export type TypingMode = 'immediate' | 'fixed' | 'human'
 
 /** Zero or missing fields get the defaults of the mode. */
 export interface TypingOptions {
+  /** human needs the node feature "human_input". */
   mode?: TypingMode
   /** fixed: wait after each key, 1 to 2000 ms, default 60. */
   delay_ms?: number
-  /** fuzzy: shortest wait, 1 to 2000 ms, default 40. */
+  /** human: shortest wait, 1 to 2000 ms, default 40. */
   min_ms?: number
-  /** fuzzy: longest wait, 1 to 2000 ms, default 160. */
+  /** human: longest wait, 1 to 2000 ms, default 160. */
   max_ms?: number
-  /** fuzzy, type only: longest extra pause after a blank or punctuation, 0 to 5000 ms, default 250. */
+  /** human, type only: longest extra pause after a blank or punctuation, 0 to 5000 ms, default 250. */
   pause_ms?: number
 }
 
-export type MotionMode = 'instant' | 'linear' | 'linear-ease' | 'realistic'
+export type MotionMode = 'instant' | 'linear' | 'linear-ease' | 'human'
 
-/** Missing fields get the defaults of the mode. The realistic fields are errors in the other modes. */
+/** Missing fields get the defaults of the mode. The human fields are errors in the other modes. */
 export interface MotionOptions {
+  /** human needs the node feature "human_input". */
   mode?: MotionMode
-  /** Time of the move, 20 to 10000 ms. Default: linear 300, linear-ease 400, realistic 600 (the mean of a 400 px move). */
+  /** Time of the move, 20 to 10000 ms. Default: linear 300, linear-ease 400, human 600 (the mean of a 400 px move). */
   duration_ms?: number
   /** Pointer positions a second, 10 to 1000, default 120. */
   steps_per_sec?: number
-  /** realistic: bend of the path, 0 to 1, default 0.3. */
+  /** human: bend of the path, 0 to 1, default 0.3. */
   curvature?: number
-  /** realistic: hand tremor in pixels, 0 to 10, default 1.5. */
+  /** human: hand tremor in pixels, 0 to 10, default 1.5. */
   jitter_px?: number
-  /** realistic: how much the time changes between moves, 0 to 1, default 0.3. */
+  /** human: how much the time changes between moves, 0 to 1, default 0.3. */
   speed_variance?: number
-  /** realistic: 1 never overshoots, default 0.8. */
+  /** human: 1 never overshoots, default 0.8. */
   precision?: number
 }
 

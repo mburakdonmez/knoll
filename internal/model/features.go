@@ -48,6 +48,9 @@ const (
 	FeatureDeleteOnStop = "delete_on_stop"
 	// FeatureDenArchive: GET /api/v1/dens/{id}/export and POST /api/v1/imports (den archives).
 	FeatureDenArchive = "den_archive"
+	// FeatureHumanInput: the typing and motion mode "human" of InputRequest and InputResult. An older node
+	// knows only the names LegacyTypingHuman and LegacyMotionHuman.
+	FeatureHumanInput = "human_input"
 )
 
 // API features of a relay (RelayInfo.APIFeatures).
@@ -123,6 +126,7 @@ var NodeFeatureSince = map[string]string{
 	FeatureClone:        "0.2.29",
 	FeatureDeleteOnStop: "0.2.29",
 	FeatureDenArchive:   "0.3.0",
+	FeatureHumanInput:   "0.3.2",
 }
 
 // RelayFeatureSince is NodeFeatureSince for relays.

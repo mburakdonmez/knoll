@@ -304,30 +304,33 @@ When the API refuses a call, the tool error tells the agent what to do next:
 |---|---|---|---|
 | `immediate` (default) | 12 ms. Some apps drop keys without a wait, so 12 ms is the floor. | none | Terminals, editors and long text |
 | `fixed` | `delay_ms` | `delay_ms` 1-2000, default 60 | Apps that drop fast keys |
-| `fuzzy` | A random wait from `min_ms` to `max_ms`. After a blank or a punctuation character, also a random pause from 0 to `pause_ms`. | `min_ms` 1-2000, default 40. `max_ms` 1-2000, default 160. `pause_ms` 0-5000, default 250 (`type_text` only). | Sites that watch the typing rhythm |
+| `human` | A random wait from `min_ms` to `max_ms`. After a blank or a punctuation character, also a random pause from 0 to `pause_ms`. Before a rare symbol, also a random wait from half of `min_ms` to half of `max_ms` (`type_text` only). | `min_ms` 1-2000, default 40. `max_ms` 1-2000, default 160. `pause_ms` 0-5000, default 250 (`type_text` only). | Sites that watch the typing rhythm |
 
 ```json
-{"den": "desk", "text": "hello world", "typing": {"mode": "fuzzy", "min_ms": 60, "max_ms": 200}}
+{"den": "desk", "text": "hello world", "typing": {"mode": "human", "min_ms": 60, "max_ms": 200}}
 ```
 
-- A field of another mode is an error, for example `delay_ms` with `fuzzy`.
-- The call returns when the typing ends. The estimated time (the keys times the mean wait, plus the mean pauses) must be at most 5 minutes.
+- A field of another mode is an error, for example `delay_ms` with `human`.
+- In mode `human`, these symbols are rare: ``! # $ % & * + < = > ? @ \ ^ _ ` | ~``. With the defaults, the extra wait before a rare symbol is 20 to 80 ms. It does not depend on `pause_ms`. Letters, digits, the other ASCII symbols and all characters outside ASCII have no extra wait.
+- The call returns when the typing ends. The estimated time (the keys times the mean wait, plus the mean pauses and the mean extra waits) must be at most 5 minutes.
 - A cancel stops the typing at once. The node log gives the number of keys it sent.
-- The waits are random from a cryptographic source. Text in `fixed` and `fuzzy` mode can have letters, digits, blanks, tabs, new lines (typed as Return) and any Unicode character, but no other control character.
+- The waits are random from a cryptographic source. Text in `fixed` and `human` mode can have letters, digits, blanks, tabs, new lines (typed as Return) and any Unicode character, but no other control character.
 
-Measured wait between key presses, on one Linux node (linux-box, 31 Oct 2026), with 171 characters of mixed text (quotes, `$`, a backslash, a leading dash, `ü`, `€`, `中`, an emoji, a no-break space and new lines). Values are mean, standard deviation and range in ms. Each `fixed` and `fuzzy` run typed the text exactly.
+Measured wait between key presses, on one Linux node (linux-box, 31 Oct 2026), with 171 characters of mixed text (quotes, `$`, a backslash, a leading dash, `ü`, `€`, `中`, an emoji, a no-break space and new lines). Values are mean, standard deviation and range in ms. Each `fixed` and `human` run typed the text exactly.
 
 | Request | gVisor (`runsc`) | `runc` |
 |---|---|---|
 | `immediate` (12) | 16.5, sd 9.9, 8-64 | 7.8, sd 1.0, 7-11 |
 | `fixed` 60 | 60.8, sd 7.6, 49-89 | 59.9, sd 1.4, 58-64 |
 | `fixed` 150 | 152.0, sd 12.0, 140-215 | 150.0, sd 2.0, 148-169 |
-| `fuzzy` 80-120, `pause_ms` 0 | 99.7, sd 14.3, 70-132 | 99.8, sd 12.7, 78-166 |
-| `fuzzy` default, after a letter (mean 100) | 100.0, sd 38.0, 40-174 | 98.2, sd 36.1, 41-161 |
-| `fuzzy` default, after a blank or a symbol | 202.4, sd 79.3, 54-377 | 209.7, sd 88.3, 47-407 |
+| `human` 80-120, `pause_ms` 0 | 99.7, sd 14.3, 70-132 | 99.8, sd 12.7, 78-166 |
+| `human` default, after a letter (mean 100) | 100.0, sd 38.0, 40-174 | 98.2, sd 36.1, 41-161 |
+| `human` default, after a blank or a symbol | 202.4, sd 79.3, 54-377 | 209.7, sd 88.3, 47-407 |
 | `press_keys` `fixed` 200 | 204 | 203.5 |
 
-gVisor adds more spread than `runc`. The node subtracts the measured cost of a key (25 ms in gVisor, 7 ms in `runc`) from each wait, so the mean stays near the request. In every mode, `type_text` presses Return for a new line (`\n` or `\r\n`).
+Knoll had no extra wait before a rare symbol at the time of this measurement. So the `human` values do not include it.
+
+gVisor adds more spread than `runc`. The node subtracts the measured cost of a key (25 ms in gVisor, 7 ms in `runc`) from each wait after a key, but not from the extra wait before a rare symbol, so the mean stays near the request. In every mode, `type_text` presses Return for a new line (`\n` or `\r\n`).
 
 ## Mouse motion
 
@@ -338,14 +341,14 @@ gVisor adds more spread than `runc`. The node subtracts the measured cost of a k
 | `instant` (default) | One jump | none | Speed. Most apps. |
 | `linear` | A straight line at a constant speed | 300 | A hover effect on the way |
 | `linear-ease` | A straight line. It speeds up, then slows down. | 400 | The same, with a softer start and stop |
-| `realistic` | A curved path, a fast start and a slow approach, a small tremor, sometimes a small overshoot and a correction | 600, the mean of a 400 px move. Each move takes 0.6 to 1.4 times it. | Sites that watch the pointer |
+| `human` | A curved path, a fast start and a slow approach, a small tremor, sometimes a small overshoot and a correction | 600, the mean of a 400 px move. Each move takes 0.6 to 1.4 times it. | Sites that watch the pointer |
 
 ```json
-{"den": "desk", "x": 640, "y": 400, "motion": {"mode": "realistic", "duration_ms": 800}}
+{"den": "desk", "x": 640, "y": 400, "motion": {"mode": "human", "duration_ms": 800}}
 ```
 
 - `duration_ms` 20-10000. `steps_per_sec` 10-1000, default 120: the pointer positions a second.
-- `realistic` only: `curvature` 0-1 (default 0.3), `jitter_px` 0-10 (default 1.5), `speed_variance` 0-1 (default 0.3), `precision` 0-1 (default 0.8, 1 never overshoots). Each move varies them at random. A field of another mode is an error.
+- `human` only: `curvature` 0-1 (default 0.3), `jitter_px` 0-10 (default 1.5), `speed_variance` 0-1 (default 0.3), `precision` 0-1 (default 0.8, 1 never overshoots). Each move varies them at random. A field of another mode is an error.
 - The pointer always stops exactly on the target. The node reads the pointer position before the press, and a click goes only to the target.
 - A cancel stops the move at once. The node log gives the number of steps it sent and where the pointer stopped.
 
@@ -355,12 +358,12 @@ Measured on one Linux node (linux-box, 2 Nov 2026), with a random start and targ
 |---|---|---|---|---|
 | `linear` 300 | 50 | 317, sd 8, 299-340 | 304, sd 3, 300-316 | 50/50, 50/50 |
 | `linear-ease` 400 | 50 | 421, sd 7, 409-446 | 404, sd 2, 401-411 | 50/50, 50/50 |
-| `realistic` 600 (mean) | 50 | 666, sd 69, 496-826 | 628, sd 57, 520-728 | 50/50, 50/50 |
-| `click` `realistic`, 1×1 px target | 50 | 634, sd 67, 422-748 | 600, sd 69, 361-730 | 50/50, 50/50 presses on the pixel |
+| `human` 600 (mean) | 50 | 666, sd 69, 496-826 | 628, sd 57, 520-728 | 50/50, 50/50 |
+| `click` `human`, 1×1 px target | 50 | 634, sd 67, 422-748 | 600, sd 69, 361-730 | 50/50, 50/50 presses on the pixel |
 | `click` `linear` 300, 1×1 px target | 10 | 314, sd 9 | 304, sd 1 | 10/10, 10/10 |
 | `linear` 500 at `steps_per_sec` 400 | 10 | 525, 277 steps a second | 505, 400 steps a second | 10/10, 10/10 |
 
-No two `realistic` moves were the same. The largest distance of the path from the straight line was 4 % to 12 % of the move length (mean 8 %), on both sides of the line. About half of the moves (97 of 200) went 1 to 4 px past the target, then came back. gVisor adds about 20 ms to each move. When gVisor cannot send the positions fast enough, the node lowers the rate (277 instead of 400 a second) and keeps the time.
+No two `human` moves were the same. The largest distance of the path from the straight line was 4 % to 12 % of the move length (mean 8 %), on both sides of the line. About half of the moves (97 of 200) went 1 to 4 px past the target, then came back. gVisor adds about 20 ms to each move. When gVisor cannot send the positions fast enough, the node lowers the rate (277 instead of 400 a second) and keeps the time.
 
 ## A typical agent flow
 
@@ -418,7 +421,7 @@ knoll den exec job-42 --sh 'cd /tmp && git clone https://github.com/example/repo
 echo "data" | knoll den exec job-42 -i -- tee /tmp/input.txt
 knoll den cp job-42:/tmp/report.txt ./report.txt
 knoll den screenshot demo -o - > screen.png
-knoll den input demo click 640 400 && knoll den input demo type "hello" --typing fuzzy
+knoll den input demo click 640 400 && knoll den input demo type "hello" --typing human
 knoll den record demo --max-duration 5m        # the node writes the video; prints the id and path
 knoll den rm job-42
 ```

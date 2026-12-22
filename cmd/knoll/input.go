@@ -45,28 +45,29 @@ Actions:
 --typing sets the wait between keys of type and keys:
   immediate  12 ms per key (default). For terminals, editors and long text.
   fixed      --delay-ms after each key (default 60). For apps that drop fast keys.
-  fuzzy      a random --min-ms..--max-ms after each key (default 40..160), plus a
+  human      a random --min-ms..--max-ms after each key (default 40..160), plus a
              random 0..--pause-ms after a blank or punctuation (default 250, type only).
-             For sites that watch the typing rhythm.
+             A rare symbol such as & or ^ also gets a random wait before it: half of
+             --min-ms..--max-ms (type only). For sites that watch the typing rhythm.
 
 --motion sets how the pointer goes from where it is to the target of move, click
 and drag (for drag: to the start, then the drag itself). The click is always exactly on the target:
   instant      one jump (default). The fastest.
   linear       a straight line at a constant speed, in --duration (default 300ms).
   linear-ease  a straight line that speeds up, then slows down (default 400ms).
-  realistic    a curved path with a bell-shaped speed, a small tremor and
+  human        a curved path with a bell-shaped speed, a small tremor and
                sometimes a small overshoot, like a hand. Each move varies.
                --duration is the mean time of a move of about 400 px (default
                600ms); each move takes 0.6 to 1.4 times it. For sites that watch the pointer.
-  --curvature, --jitter, --speed-variance and --precision are for realistic only.
+  --curvature, --jitter, --speed-variance and --precision are for human only.
   --rate sets the pointer positions a second (default 120).
 One action may take at most 5 minutes. Ctrl-C stops the typing or the move at once.`,
 		Example: `  knoll den input dev type "hello world"
-  knoll den input dev type --file notes.txt --typing fuzzy
+  knoll den input dev type --file notes.txt --typing human
   knoll den input dev type "secret" --typing fixed --delay-ms 120
   knoll den input dev keys "ctrl+a Delete"
   knoll den input dev click 640 400 --button right
-  knoll den input dev click 640 400 --motion realistic
+  knoll den input dev click 640 400 --motion human
   knoll den input dev move 200 300 --motion linear-ease --duration 250ms
   knoll den input dev scroll 640 400 down --steps 5`,
 		Args: cobra.MinimumNArgs(2),
@@ -104,18 +105,18 @@ One action may take at most 5 minutes. Ctrl-C stops the typing or the move at on
 	fl.StringVar(&f.button, "button", "left", "click, drag: left, middle or right")
 	fl.BoolVar(&f.double, "double", false, "click: double-click")
 	fl.IntVar(&f.steps, "steps", 3, "scroll: wheel clicks")
-	fl.StringVar(&f.typing, "typing", "", "type, keys: wait between keys: immediate (default), fixed or fuzzy")
+	fl.StringVar(&f.typing, "typing", "", "type, keys: wait between keys: immediate (default), fixed or human")
 	fl.IntVar(&f.delayMS, "delay-ms", 0, "fixed: wait after each key in ms, 1 to 2000 (default 60)")
-	fl.IntVar(&f.minMS, "min-ms", 0, "fuzzy: shortest wait in ms, 1 to 2000 (default 40)")
-	fl.IntVar(&f.maxMS, "max-ms", 0, "fuzzy: longest wait in ms, 1 to 2000 (default 160)")
-	fl.IntVar(&f.pauseMS, "pause-ms", 0, "fuzzy: longest extra pause after a blank or punctuation in ms, 0 to 5000 (default 250)")
-	fl.StringVar(&f.motion, "motion", "", "move, click, drag: how the pointer moves: instant (default), linear, linear-ease or realistic")
-	fl.DurationVar(&f.duration, "duration", 0, "motion: time of the move, 20ms to 10s (default linear 300ms, linear-ease 400ms, realistic 600ms)")
+	fl.IntVar(&f.minMS, "min-ms", 0, "human: shortest wait in ms, 1 to 2000 (default 40)")
+	fl.IntVar(&f.maxMS, "max-ms", 0, "human: longest wait in ms, 1 to 2000 (default 160)")
+	fl.IntVar(&f.pauseMS, "pause-ms", 0, "human: longest extra pause after a blank or punctuation in ms, 0 to 5000 (default 250)")
+	fl.StringVar(&f.motion, "motion", "", "move, click, drag: how the pointer moves: instant (default), linear, linear-ease or human")
+	fl.DurationVar(&f.duration, "duration", 0, "motion: time of the move, 20ms to 10s (default linear 300ms, linear-ease 400ms, human 600ms)")
 	fl.IntVar(&f.rate, "rate", 0, "motion: pointer positions a second, 10 to 1000 (default 120)")
-	fl.Float64Var(&f.curvature, "curvature", 0, "realistic: bend of the path, 0 to 1 (default 0.3)")
-	fl.Float64Var(&f.jitter, "jitter", 0, "realistic: hand tremor in pixels, 0 to 10 (default 1.5)")
-	fl.Float64Var(&f.speedVariance, "speed-variance", 0, "realistic: how much the time changes between moves, 0 to 1 (default 0.3)")
-	fl.Float64Var(&f.precision, "precision", 0, "realistic: 1 never overshoots the target, lower overshoots more and more often, 0 to 1 (default 0.8)")
+	fl.Float64Var(&f.curvature, "curvature", 0, "human: bend of the path, 0 to 1 (default 0.3)")
+	fl.Float64Var(&f.jitter, "jitter", 0, "human: hand tremor in pixels, 0 to 10 (default 1.5)")
+	fl.Float64Var(&f.speedVariance, "speed-variance", 0, "human: how much the time changes between moves, 0 to 1 (default 0.3)")
+	fl.Float64Var(&f.precision, "precision", 0, "human: 1 never overshoots the target, lower overshoots more and more often, 0 to 1 (default 0.8)")
 	return cmd
 }
 

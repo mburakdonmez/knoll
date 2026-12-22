@@ -139,9 +139,12 @@ func TestListTools(t *testing.T) {
 			t.Fatal(err)
 		}
 		props := s.Properties["typing"].Properties
-		if slices.Contains(s.Required, "typing") || !slices.Equal(props["mode"].Enum, []string{"immediate", "fixed", "fuzzy"}) ||
+		if slices.Contains(s.Required, "typing") || !slices.Equal(props["mode"].Enum, []string{"immediate", "fixed", "human"}) ||
 			!strings.Contains(props["mode"].Description, "immediate (default)") || len(props) != len(fields)+1 {
 			t.Errorf("%s typing schema: %s", tool, raw)
+		}
+		if got := strings.Contains(props["mode"].Description, "rare symbol"); got != (tool == "type_text") {
+			t.Errorf("only type_text waits longer before a rare symbol, %s says: %s", tool, props["mode"].Description)
 		}
 		for f, def := range fields {
 			if p := props[f]; !strings.Contains(p.Description, def) || p.Minimum == nil || p.Maximum == nil {
@@ -149,7 +152,7 @@ func TestListTools(t *testing.T) {
 			}
 		}
 	}
-	motionFields := map[string]string{"duration_ms": "Default: linear 300, linear-ease 400, realistic 600", "steps_per_sec": "default 120.",
+	motionFields := map[string]string{"duration_ms": "Default: linear 300, linear-ease 400, human 600", "steps_per_sec": "default 120.",
 		"curvature": "default 0.3.", "jitter_px": "default 1.5.", "speed_variance": "default 0.3.", "precision": "default 0.8."}
 	for _, tool := range []string{"click", "double_click", "move_mouse", "drag"} {
 		raw, err := json.Marshal(byName[tool].InputSchema)
@@ -161,9 +164,9 @@ func TestListTools(t *testing.T) {
 			t.Fatal(err)
 		}
 		props := s.Properties["motion"].Properties
-		if slices.Contains(s.Required, "motion") || !slices.Equal(props["mode"].Enum, []string{"instant", "linear", "linear-ease", "realistic"}) ||
+		if slices.Contains(s.Required, "motion") || !slices.Equal(props["mode"].Enum, []string{"instant", "linear", "linear-ease", "human"}) ||
 			!strings.Contains(props["mode"].Description, "instant (default)") || len(props) != len(motionFields)+1 ||
-			!strings.Contains(byName[tool].Description, "realistic for sites that watch the pointer") {
+			!strings.Contains(byName[tool].Description, "human for sites that watch the pointer") {
 			t.Errorf("%s motion schema: %s", tool, raw)
 		}
 		for f, def := range motionFields {
@@ -183,10 +186,10 @@ func TestMouseMotion(t *testing.T) {
 	}{
 		{"move_mouse", map[string]any{"den": "desk", "x": 7, "y": 8, "motion": map[string]any{"mode": "linear-ease", "duration_ms": 250}},
 			"Moved the mouse to (7, 8) in 0.2 s (motion linear-ease, 30 steps)."},
-		{"click", map[string]any{"den": "desk", "x": 10, "y": 20, "motion": map[string]any{"mode": "realistic", "precision": 1, "curvature": 0}},
-			"Clicked left at (10, 20) in 0.6 s (motion realistic, 72 steps)."},
+		{"click", map[string]any{"den": "desk", "x": 10, "y": 20, "motion": map[string]any{"mode": "human", "precision": 1, "curvature": 0}},
+			"Clicked left at (10, 20) in 0.6 s (motion human, 72 steps)."},
 		{"double_click", map[string]any{"den": "desk", "x": 5, "y": 6, "motion": map[string]any{"mode": "linear", "steps_per_sec": 60}}, "Double-clicked at (5, 6) in 0.3 s"},
-		{"drag", map[string]any{"den": "desk", "from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4, "motion": map[string]any{"mode": "realistic", "jitter_px": 0, "speed_variance": 1}},
+		{"drag", map[string]any{"den": "desk", "from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4, "motion": map[string]any{"mode": "human", "jitter_px": 0, "speed_variance": 1}},
 			"Dragged from (1, 2) to (3, 4) in 0.6 s"},
 		{"click", map[string]any{"den": "desk", "x": 1, "y": 1, "motion": map[string]any{"mode": "instant"}}, "Clicked left at (1, 1)."},
 	} {
@@ -197,9 +200,9 @@ func TestMouseMotion(t *testing.T) {
 	}
 	want := []model.InputRequest{
 		{Action: model.InputMove, X: 7, Y: 8, Motion: &model.MotionOptions{Mode: "linear-ease", DurationMS: 250}},
-		{Action: model.InputClick, X: 10, Y: 20, Button: "left", Motion: &model.MotionOptions{Mode: "realistic", Precision: new(1.0), Curvature: new(0.0)}},
+		{Action: model.InputClick, X: 10, Y: 20, Button: "left", Motion: &model.MotionOptions{Mode: "human", Precision: new(1.0), Curvature: new(0.0)}},
 		{Action: model.InputDoubleClick, X: 5, Y: 6, Motion: &model.MotionOptions{Mode: "linear", StepsPerSec: 60}},
-		{Action: model.InputDrag, X: 1, Y: 2, ToX: 3, ToY: 4, Button: "left", Motion: &model.MotionOptions{Mode: "realistic", JitterPX: new(0.0), SpeedVariance: new(1.0)}},
+		{Action: model.InputDrag, X: 1, Y: 2, ToX: 3, ToY: 4, Button: "left", Motion: &model.MotionOptions{Mode: "human", JitterPX: new(0.0), SpeedVariance: new(1.0)}},
 		{Action: model.InputClick, X: 1, Y: 1, Button: "left", Motion: &model.MotionOptions{Mode: "instant"}},
 	}
 	if got := hub.Inputs(); !reflect.DeepEqual(got, want) {
@@ -208,8 +211,8 @@ func TestMouseMotion(t *testing.T) {
 	for _, bad := range []map[string]any{
 		{"mode": "fast"},
 		{"mode": "linear", "precision": 0.5},
-		{"mode": "realistic", "duration_ms": 5},
-		{"mode": "realistic", "curvature": 3},
+		{"mode": "human", "duration_ms": 5},
+		{"mode": "human", "curvature": 3},
 		{"mode": "linear", "speed": 2},
 	} {
 		if res := call(t, ctx, cs, "move_mouse", map[string]any{"den": "desk", "x": 1, "y": 1, "motion": bad}); !res.IsError {
@@ -300,7 +303,7 @@ func TestScreenshotAndInput(t *testing.T) {
 		{"type_text", map[string]any{"den": "desk", "text": "héllo"}},
 		{"press_keys", map[string]any{"den": "desk", "keys": " ctrl+l "}},
 		{"type_text", map[string]any{"den": "desk", "text": "slow", "typing": map[string]any{"mode": "fixed", "delay_ms": 90}}},
-		{"type_text", map[string]any{"den": "desk", "text": "human", "typing": map[string]any{"mode": "fuzzy", "pause_ms": 0}}},
+		{"type_text", map[string]any{"den": "desk", "text": "human", "typing": map[string]any{"mode": "human", "pause_ms": 0}}},
 		{"press_keys", map[string]any{"den": "desk", "keys": "ctrl+a Delete", "typing": map[string]any{"mode": "fixed"}}},
 	} {
 		if res := call(t, ctx, cs, c.tool, c.args); res.IsError {
@@ -317,7 +320,7 @@ func TestScreenshotAndInput(t *testing.T) {
 		{Action: model.InputType, Text: "héllo"},
 		{Action: model.InputKey, Keys: "ctrl+l"},
 		{Action: model.InputType, Text: "slow", Typing: &model.TypingOptions{Mode: "fixed", DelayMS: 90}},
-		{Action: model.InputType, Text: "human", Typing: &model.TypingOptions{Mode: "fuzzy", PauseMS: &zero}},
+		{Action: model.InputType, Text: "human", Typing: &model.TypingOptions{Mode: "human", PauseMS: &zero}},
 		{Action: model.InputKey, Keys: "ctrl+a Delete", Typing: &model.TypingOptions{Mode: "fixed"}},
 	}
 	if got := hub.Inputs(); !reflect.DeepEqual(got, want) {
@@ -327,7 +330,7 @@ func TestScreenshotAndInput(t *testing.T) {
 		{"mode": "slow"},
 		{"mode": "fixed", "delay_ms": 5000},
 		{"mode": "fixed", "min_ms": 10},
-		{"mode": "fuzzy", "min_ms": 300, "max_ms": 100},
+		{"mode": "human", "min_ms": 300, "max_ms": 100},
 	} {
 		res := call(t, ctx, cs, "type_text", map[string]any{"den": "desk", "text": "x", "typing": bad})
 		if !res.IsError {

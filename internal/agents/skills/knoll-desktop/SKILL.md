@@ -46,7 +46,7 @@ Rules:
 |---|---|---|
 | `immediate` | 12 ms per key | Terminals, editors and long text |
 | `fixed` | `delay_ms`, default 60 | An app that drops fast keys |
-| `fuzzy` | `min_ms` 40, `max_ms` 160, `pause_ms` 250 (a pause after a blank or punctuation) | A site that watches the typing rhythm |
+| `human` | `min_ms` 40, `max_ms` 160, `pause_ms` 250 (a pause after a blank or punctuation). A rare symbol such as `&` or `^` gets a longer wait before it (`type_text` only). | A site that watches the typing rhythm |
 
 One call can take at most 5 minutes. For a long text, use `immediate`, or split the text.
 
@@ -59,25 +59,25 @@ One call can take at most 5 minutes. For a long text, use `immediate`, or split 
 | `instant` | none: one jump | Speed. Most apps. |
 | `linear` | 300 | A steady move, for example to show a hover effect on the way |
 | `linear-ease` | 400 | The same, but it speeds up and slows down |
-| `realistic` | 600, the mean of a 400 px move. Each move takes 0.6 to 1.4 times it. | A site that watches the pointer |
+| `human` | 600, the mean of a 400 px move. Each move takes 0.6 to 1.4 times it. | A site that watches the pointer |
 
-`realistic` also takes `curvature` (0-1, default 0.3), `jitter_px` (0-10, default 1.5), `speed_variance` (0-1, default 0.3) and `precision` (0-1, default 0.8; 1 never overshoots). Each move varies them at random.
+`human` also takes `curvature` (0-1, default 0.3), `jitter_px` (0-10, default 1.5), `speed_variance` (0-1, default 0.3) and `precision` (0-1, default 0.8; 1 never overshoots). Each move varies them at random.
 
 ```json
-{"den": "desk", "x": 640, "y": 400, "motion": {"mode": "realistic"}}
+{"den": "desk", "x": 640, "y": 400, "motion": {"mode": "human"}}
 ```
 
 ## Input from the CLI
 
 ```sh
 knoll den input desk click 640 400
-knoll den input desk click 640 400 --motion realistic
-knoll den input desk type "hello world" --typing fuzzy
+knoll den input desk click 640 400 --motion human
+knoll den input desk type "hello world" --typing human
 knoll den input desk keys "ctrl+a Delete" --typing fixed --delay-ms 120
 knoll den input desk scroll 640 400 down --steps 5
 ```
 
-Also `move x y`, `drag x1 y1 x2 y2`, `click --double`, `type --file notes.txt`, and `--min-ms`, `--max-ms`, `--pause-ms` for `fuzzy`. Motion flags for `click`, `move` and `drag`: `--motion`, `--duration 500ms`, `--rate`, and `--curvature`, `--jitter`, `--speed-variance`, `--precision` for `realistic`.
+Also `move x y`, `drag x1 y1 x2 y2`, `click --double`, `type --file notes.txt`, and `--min-ms`, `--max-ms`, `--pause-ms` for `human`. Motion flags for `click`, `move` and `drag`: `--motion`, `--duration 500ms`, `--rate`, and `--curvature`, `--jitter`, `--speed-variance`, `--precision` for `human`.
 
 ## Screenshots from the CLI
 
@@ -131,6 +131,6 @@ Only an owner or a manager of the node can add a folder.
 | The den is a `shell` den | Create a `desktop` den. A shell den has no display. |
 | `forbidden` on a folder | Use a folder from the list in the message, or no folder. |
 | `forbidden` | You need `use` on the den. Ask a manager of the team. |
-| `needs_upgrade` | The node runs an older Knoll. Recording, `fixed` and `fuzzy` typing need v0.2.4 or newer. A `motion` other than `instant` needs v0.2.15. Tell the user the upgrade command in the message. |
+| `needs_upgrade` | The node runs an older Knoll. Recording, `fixed` and `human` typing need v0.2.4 or newer. A `motion` other than `instant` needs v0.2.15. Tell the user the upgrade command in the message. |
 | `bad_request` "split the text or choose a faster mode" | The typing takes over 5 minutes. Split the text, or use `immediate`. |
 | The screenshot is black or stays the same | Call `wait` for 2 to 5 seconds, then take a new screenshot. |

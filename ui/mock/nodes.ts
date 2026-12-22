@@ -49,7 +49,7 @@ export const LINK_LABEL = 'knoll.link'
  * Node API features of a current node: every key of FEATURE_SINCE (src/lib/features.ts), and the node
  * features that the UI does not gate on a version (NodeFeatureSince in internal/model/features.go).
  */
-export const NODE_FEATURES = [...Object.keys(FEATURE_SINCE), 'motion', 'root_helper', 'typing'].sort()
+export const NODE_FEATURES = [...Object.keys(FEATURE_SINCE), 'human_input', 'motion', 'root_helper', 'typing'].sort()
 
 type StaticInfo = Omit<NodeInfo, 'dens' | 'default_engine' | 'engines' | 'ready' | 'images'> & {
   /** Version text of the Docker engine of the machine. */

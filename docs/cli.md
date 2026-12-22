@@ -545,24 +545,24 @@ See [Recording](recording.md).
 
 ```sh
 knoll den input desk type "hello world"                     # into the focused window
-knoll den input desk type --file notes.txt --typing fuzzy   # --file - reads standard input
+knoll den input desk type --file notes.txt --typing human   # --file - reads standard input
 knoll den input desk type "s3cret" --typing fixed --delay-ms 120
 knoll den input desk keys "ctrl+a Delete Return"
 knoll den input desk click 640 400 --button right           # --double for a double-click
 knoll den input desk move 640 400
 knoll den input desk move 640 400 --motion linear-ease --duration 250ms
-knoll den input desk click 640 400 --motion realistic     # also with --double, and on drag
+knoll den input desk click 640 400 --motion human         # also with --double, and on drag
 knoll den input desk drag 100 100 400 300
 knoll den input desk scroll 640 400 down --steps 5
 ```
 
 - Coordinates are pixels of a screenshot, (0, 0) is the top-left corner.
 - `keys` takes xdotool key names joined with `+`. A blank separates the keys of a sequence.
-- `--typing` sets the wait between keys of `type` and `keys`: `immediate` (default), `fixed` or `fuzzy`. `--delay-ms` is for `fixed`. `--min-ms`, `--max-ms` and `--pause-ms` are for `fuzzy`. A flag of another mode is an error. See [Typing speed](agents-mcp.md#typing-speed) for the defaults and the measured timing.
+- `--typing` sets the wait between keys of `type` and `keys`: `immediate` (default), `fixed` or `human`. `--delay-ms` is for `fixed`. `--min-ms`, `--max-ms` and `--pause-ms` are for `human`. In this mode, `type` also waits longer before a rare symbol such as `&` or `^`. A flag of another mode is an error. See [Typing speed](agents-mcp.md#typing-speed) for the defaults and the measured timing.
 - The command returns when the typing ends. One action can take at most 5 minutes. A longer text fails at once: split it or choose a faster mode.
 - Ctrl-C stops the typing at once. The node log gives the number of keys it sent.
 - `--json` prints `{keys, mode, duration_ms}`.
-- `--motion` sets how the pointer goes to the target of `move`, `click` (also `--double`) and `drag` (to the start, then the drag itself): `instant` (default), `linear`, `linear-ease` or `realistic`. `--duration` (20ms to 10s) and `--rate` (pointer positions a second, 10 to 1000, default 120) are for all three moving modes. `--curvature`, `--jitter`, `--speed-variance` and `--precision` are for `realistic`. See [Mouse motion](agents-mcp.md#mouse-motion) for the model, the defaults and the measured timing.
+- `--motion` sets how the pointer goes to the target of `move`, `click` (also `--double`) and `drag` (to the start, then the drag itself): `instant` (default), `linear`, `linear-ease` or `human`. `--duration` (20ms to 10s) and `--rate` (pointer positions a second, 10 to 1000, default 120) are for all three moving modes. `--curvature`, `--jitter`, `--speed-variance` and `--precision` are for `human`. See [Mouse motion](agents-mcp.md#mouse-motion) for the model, the defaults and the measured timing.
 - The click is always exactly on the target. Ctrl-C stops a move at once. The node log gives the number of steps it sent and where the pointer stopped.
 - With `--json`, a move prints `{mode, duration_ms, steps, steps_per_sec, final}`.
 

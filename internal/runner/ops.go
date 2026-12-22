@@ -557,7 +557,7 @@ func (r *Runner) Input(ctx context.Context, id string, req model.InputRequest) (
 		}
 		cmd = []string{"xdotool", "-"}
 	} else {
-		waits = typing.TypingEstimate(out.Keys, 0)
+		waits = typing.TypingEstimate(out.Keys, 0, 0)
 	}
 	rec, be, err := r.running(ctx, id)
 	if err != nil {

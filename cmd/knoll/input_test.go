@@ -20,10 +20,10 @@ func TestDenInputMapsToRequests(t *testing.T) {
 		{[]string{"type", "héllo -rf"}, model.InputRequest{Action: model.InputType, Text: "héllo -rf"}, "Typed 9 characters in 0.0 s (typing immediate).\n"},
 		{[]string{"type", "slow", "--typing", "fixed", "--delay-ms", "120"},
 			model.InputRequest{Action: model.InputType, Text: "slow", Typing: &model.TypingOptions{Mode: "fixed", DelayMS: 120}}, "(typing fixed)"},
-		{[]string{"type", "hi you", "--typing", "fuzzy", "--min-ms", "50", "--max-ms", "90", "--pause-ms", "400"},
-			model.InputRequest{Action: model.InputType, Text: "hi you", Typing: &model.TypingOptions{Mode: "fuzzy", MinMS: 50, MaxMS: 90, PauseMS: &pause}}, "(typing fuzzy)"},
-		{[]string{"type", "x", "--typing", "fuzzy", "--pause-ms", "0"},
-			model.InputRequest{Action: model.InputType, Text: "x", Typing: &model.TypingOptions{Mode: "fuzzy", PauseMS: &zero}}, ""},
+		{[]string{"type", "hi you", "--typing", "human", "--min-ms", "50", "--max-ms", "90", "--pause-ms", "400"},
+			model.InputRequest{Action: model.InputType, Text: "hi you", Typing: &model.TypingOptions{Mode: "human", MinMS: 50, MaxMS: 90, PauseMS: &pause}}, "(typing human)"},
+		{[]string{"type", "x", "--typing", "human", "--pause-ms", "0"},
+			model.InputRequest{Action: model.InputType, Text: "x", Typing: &model.TypingOptions{Mode: "human", PauseMS: &zero}}, ""},
 		{[]string{"keys", " ctrl+a Delete ", "--typing", "fixed"},
 			model.InputRequest{Action: model.InputKey, Keys: "ctrl+a Delete", Typing: &model.TypingOptions{Mode: "fixed"}}, "Pressed ctrl+a Delete in"},
 		{[]string{"click", "10", "20"}, model.InputRequest{Action: model.InputClick, X: 10, Y: 20, Button: "left"}, "Clicked left at (10, 20).\n"},
@@ -51,12 +51,12 @@ func TestDenInputMapsToRequests(t *testing.T) {
 
 func TestDenInputFileAndJSON(t *testing.T) {
 	hub := newHub(t)
-	res := run(t, hub, "line one\nline two\n", "input", "desk", "type", "--file", "-", "--typing", "fuzzy", "--json")
+	res := run(t, hub, "line one\nline two\n", "input", "desk", "type", "--file", "-", "--typing", "human", "--json")
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
 	var out model.InputResult
-	if err := json.Unmarshal([]byte(res.stdout), &out); err != nil || out.Keys != 18 || out.Mode != "fuzzy" {
+	if err := json.Unmarshal([]byte(res.stdout), &out); err != nil || out.Keys != 18 || out.Mode != "human" {
 		t.Fatalf("json %q: %+v %v", res.stdout, out, err)
 	}
 	if got := hub.Inputs(); len(got) != 1 || got[0].Text != "line one\nline two\n" {
@@ -99,9 +99,9 @@ func TestDenInputRejects(t *testing.T) {
 		{"type", "a", "--delay-ms", "50"},
 		{"type", "a", "--typing", "fixed", "--delay-ms", "2001"},
 		{"type", "a", "--typing", "fixed", "--min-ms", "10"},
-		{"type", "a", "--typing", "fuzzy", "--min-ms", "300", "--max-ms", "200"},
-		{"type", "a", "--typing", "fuzzy", "--pause-ms", "5001"},
-		{"keys", "a b", "--typing", "fuzzy", "--pause-ms", "100"},
+		{"type", "a", "--typing", "human", "--min-ms", "300", "--max-ms", "200"},
+		{"type", "a", "--typing", "human", "--pause-ms", "5001"},
+		{"keys", "a b", "--typing", "human", "--pause-ms", "100"},
 		{"type", strings.Repeat("a", 4000), "--typing", "fixed", "--delay-ms", "100"},
 	} {
 		if res := run(t, hub, "", append([]string{"input", "desk"}, args...)...); res.err == nil {
@@ -125,11 +125,11 @@ func TestDenInputMotionFlags(t *testing.T) {
 			"Moved the mouse to (7, 8) in 0.3 s (motion linear, 36 steps).\n"},
 		{[]string{"move", "7", "8", "--motion", "linear-ease", "--duration", "250ms", "--rate", "60"},
 			model.InputRequest{Action: model.InputMove, X: 7, Y: 8, Motion: &model.MotionOptions{Mode: "linear-ease", DurationMS: 250, StepsPerSec: 60}}, "(motion linear-ease"},
-		{[]string{"click", "10", "20", "--motion", "realistic", "--curvature", "0", "--jitter", "2.5", "--speed-variance", "1", "--precision", "0.5"},
-			model.InputRequest{Action: model.InputClick, X: 10, Y: 20, Button: "left", Motion: &model.MotionOptions{Mode: "realistic",
-				Curvature: new(0.0), JitterPX: new(2.5), SpeedVariance: new(1.0), Precision: new(0.5)}}, "Clicked left at (10, 20) in 0.6 s (motion realistic"},
-		{[]string{"click", "5", "6", "--double", "--motion", "realistic", "--duration", "1.5s"},
-			model.InputRequest{Action: model.InputDoubleClick, X: 5, Y: 6, Motion: &model.MotionOptions{Mode: "realistic", DurationMS: 1500}}, "Double-clicked"},
+		{[]string{"click", "10", "20", "--motion", "human", "--curvature", "0", "--jitter", "2.5", "--speed-variance", "1", "--precision", "0.5"},
+			model.InputRequest{Action: model.InputClick, X: 10, Y: 20, Button: "left", Motion: &model.MotionOptions{Mode: "human",
+				Curvature: new(0.0), JitterPX: new(2.5), SpeedVariance: new(1.0), Precision: new(0.5)}}, "Clicked left at (10, 20) in 0.6 s (motion human"},
+		{[]string{"click", "5", "6", "--double", "--motion", "human", "--duration", "1.5s"},
+			model.InputRequest{Action: model.InputDoubleClick, X: 5, Y: 6, Motion: &model.MotionOptions{Mode: "human", DurationMS: 1500}}, "Double-clicked"},
 		{[]string{"drag", "1", "2", "3", "4", "--motion", "instant"},
 			model.InputRequest{Action: model.InputDrag, X: 1, Y: 2, ToX: 3, ToY: 4, Button: "left", Motion: &model.MotionOptions{Mode: "instant"}}, "Dragged from (1, 2) to (3, 4).\n"},
 	}
@@ -153,8 +153,8 @@ func TestDenInputMotionFlags(t *testing.T) {
 	}
 
 	hub.SetNodeVersion("n1", "0.2.14")
-	res = run(t, hub, "", "input", "desk", "click", "1", "2", "--motion", "realistic")
-	if res.err == nil || !strings.Contains(res.err.Error(), "motion mode realistic needs Knoll v0.2.15") {
+	res = run(t, hub, "", "input", "desk", "click", "1", "2", "--motion", "human")
+	if res.err == nil || !strings.Contains(res.err.Error(), "motion mode human needs Knoll v0.2.15") {
 		t.Fatalf("motion on an old node must ask for an update: %v", res.err)
 	}
 	if res := run(t, hub, "", "input", "desk", "click", "1", "2", "--motion", "instant"); res.err != nil {
@@ -170,9 +170,9 @@ func TestDenInputMotionFlags(t *testing.T) {
 		{"move", "1", "2", "--motion", "linear", "--precision", "0.5"},
 		{"move", "1", "2", "--motion", "linear", "--duration", "0s"},
 		{"move", "1", "2", "--motion", "linear", "--duration", "11s"},
-		{"move", "1", "2", "--motion", "realistic", "--rate", "5"},
-		{"move", "1", "2", "--motion", "realistic", "--curvature", "2"},
-		{"move", "1", "2", "--motion", "realistic", "--jitter", "-1"},
+		{"move", "1", "2", "--motion", "human", "--rate", "5"},
+		{"move", "1", "2", "--motion", "human", "--curvature", "2"},
+		{"move", "1", "2", "--motion", "human", "--jitter", "-1"},
 	} {
 		if res := run(t, hub, "", append([]string{"input", "desk"}, args...)...); res.err == nil {
 			t.Errorf("%v must fail", args)
@@ -180,5 +180,42 @@ func TestDenInputMotionFlags(t *testing.T) {
 	}
 	if got := hub.Inputs(); len(got) != len(tests)+2 {
 		t.Fatalf("rejected calls must not reach the node: %d inputs", len(got))
+	}
+}
+
+// The old mode names work as before, on a new and on an old node. The output shows only "human".
+func TestDenInputOldModeNames(t *testing.T) {
+	hub := newHub(t)
+	for _, node := range []struct{ version, typing, motion string }{{"", "human", "human"}, {"0.3.1", "fuzzy", "realistic"}} {
+		if node.version != "" {
+			hub.SetNodeVersion("n1", node.version)
+		}
+		for _, mode := range []string{"human", "fuzzy"} {
+			res := run(t, hub, "", "input", "desk", "type", "a&b", "--typing", mode, "--min-ms", "50")
+			in := hub.Inputs()
+			if res.err != nil || !strings.Contains(res.stdout, "(typing human)") || in[len(in)-1].Typing.Mode != node.typing {
+				t.Fatalf("--typing %s on node %q: %q %v", mode, node.version, res.stdout, res.err)
+			}
+		}
+		for _, mode := range []string{"human", "realistic"} {
+			res := run(t, hub, "", "input", "desk", "click", "1", "2", "--motion", mode, "--precision", "1")
+			in := hub.Inputs()
+			if res.err != nil || !strings.Contains(res.stdout, "(motion human,") || in[len(in)-1].Motion.Mode != node.motion {
+				t.Fatalf("--motion %s on node %q: %q %v", mode, node.version, res.stdout, res.err)
+			}
+		}
+	}
+	n := len(hub.Inputs())
+	for _, args := range [][]string{{"type", "a", "--typing", "realistic"}, {"click", "1", "2", "--motion", "fuzzy"}} {
+		if res := run(t, hub, "", append([]string{"input", "desk"}, args...)...); res.err == nil || !strings.Contains(res.err.Error(), "or human (got") {
+			t.Errorf("%v must fail: %v", args, res.err)
+		}
+	}
+	if len(hub.Inputs()) != n {
+		t.Fatal("rejected calls must not reach the node")
+	}
+	if help := denInputCmd(); strings.Contains(help.Long+help.Example+help.Flags().FlagUsages(), "fuzzy") ||
+		strings.Contains(help.Long+help.Example+help.Flags().FlagUsages(), "realistic") {
+		t.Error("the help shows an old mode name")
 	}
 }
