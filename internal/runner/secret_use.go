@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"path"
 	"strconv"
 	"strings"
@@ -17,6 +18,10 @@ import (
 )
 
 const msgSecretUseNoGrant = "The relay sent no secret use grant. Using a secret in a running den needs Knoll 0.2.12 on the relay."
+
+// secretTypeWait bounds the wait of a typed secret for the other typing actions of the den. The web UI ends the call
+// after 60 s, and the typing must fit too. Tests shorten it.
+var secretTypeWait = 30 * time.Second
 
 type secretUseKey struct{}
 
@@ -90,7 +95,8 @@ h=$(xclip -o -selection clipboard 2>/dev/null | sha256sum)
 
 // UseSecret is POST /api/v1/dens/{id}/secrets/use: it gets the value of
 // one secret from the relay with the grant of the request, and puts it into
-// the running den. The value never goes back to the caller.
+// the running den. The value never goes back to the caller. The result has a
+// Version when the node got the value, also with an error.
 func (r *Runner) UseSecret(ctx context.Context, id string, req model.SecretUseRequest) (model.SecretUseResult, error) {
 	out := model.SecretUseResult{Secret: req.Secret, Action: req.Action}
 	if err := checkSecretUse(req); err != nil {
@@ -112,6 +118,19 @@ func (r *Runner) UseSecret(ctx context.Context, id string, req model.SecretUseRe
 	}
 	if req.Action != model.SecretUseFile && rec.Kind != model.KindDesktop {
 		return out, conflict("den %s is a %s den without a display. Write the secret to a file.", rec.Name, rec.Kind)
+	}
+	if req.Action == model.SecretUseType {
+		// Before the relay gives the value: a secret that somebody deletes during the wait is not typed.
+		waitCtx, cancel := context.WithTimeout(ctx, secretTypeWait)
+		unlock, err := r.lockInput(waitCtx, id)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			return out, conflict("another typing action in this den did not end in %s. The secret was not typed. Try again later.", secretTypeWait)
+		}
+		if err != nil {
+			return out, err
+		}
+		defer unlock()
 	}
 	rec, be, err := r.running(ctx, id)
 	if err != nil {
@@ -302,20 +321,21 @@ func (r *Runner) secretToClipboard(ctx context.Context, be backend.Backend, rec 
 	return nil
 }
 
-// typeSecret types the value with fixed typing. Errors never quote xdotool,
-// which can name a key of the value.
+// typeSecret types the value with fixed typing. The caller has the lock of
+// lockInput. Errors never quote a program in the den, which can name a key of
+// the value.
 func (r *Runner) typeSecret(ctx context.Context, id string, value []byte, out *model.SecretUseResult) error {
 	if len(value) == 0 {
 		return conflict("the secret is empty")
 	}
-	res, err := r.Input(ctx, id, model.InputRequest{Action: model.InputType, Text: string(value),
-		Typing: &model.TypingOptions{Mode: model.TypingFixed}})
+	res, err := r.input(ctx, id, model.InputRequest{Action: model.InputType, Text: string(value),
+		Typing: &model.TypingOptions{Mode: model.TypingFixed}}, true)
 	out.Keys = res.Keys
 	if err == nil {
 		return nil
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return fmt.Errorf("the typing stopped, and the app can have a part of the secret: %w", ctx.Err())
 	}
 	switch Code(err) {
 	case model.ErrBadRequest:

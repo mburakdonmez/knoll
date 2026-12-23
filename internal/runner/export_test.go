@@ -36,3 +36,6 @@ func WaitState(t *testing.T, r *Runner, id string, want model.DenState) model.De
 
 // LogRecordingEnd is logRecordingEnd for the tests of package runner_test.
 func (r *Runner) LogRecordingEnd(rc model.Recording) { r.logRecordingEnd(rc) }
+
+// SetSecrets gives a runner the answers of a relay.
+func SetSecrets(r *Runner, s SecretResolver) { r.cfg.Secrets = s }

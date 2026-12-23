@@ -369,7 +369,8 @@ func register(s *sdk.Server, src ClientSource) {
 		Name: "type_text",
 		Description: "Type text with the keyboard into the focused window, as if typed by a person. Click the target field first. Use press_keys for Enter, Tab and shortcuts. " +
 			"`typing` sets the wait between keys: immediate (default) for terminals, editors and long text; fixed for apps that drop fast keys; " +
-			"human for sites that watch the typing rhythm. The call returns when the typing ends. The estimated time may be at most 5 minutes; the call can take longer. For a long text, use immediate or split the text.",
+			"human for sites that watch the typing rhythm. The call returns when the typing ends. The estimated time may be at most 5 minutes; the call can take longer. For a long text, use immediate or split the text. " +
+			"Characters outside ASCII need python3 in the den. With more than 10 different ones in a text, an app that is busy for more than about 0.25 s can get a wrong character without an error: then the clipboard is safer.",
 		Annotations: acts,
 		InputSchema: schema[typeInput](func(p map[string]*jsonschema.Schema) { typingSchema(p, true) }),
 	}, bind(src, typeText))

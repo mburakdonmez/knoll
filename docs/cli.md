@@ -664,10 +664,12 @@ knoll den input desk scroll 640 400 down --steps 5
 ```
 
 - Coordinates are pixels of a screenshot, (0, 0) is the top-left corner.
-- `keys` takes xdotool key names joined with `+`. A blank separates the keys of a sequence.
+- `keys` takes xdotool key names joined with `+`, at most 9 in one combination. A blank separates the keys of a sequence. A symbol such as `&` and a key code from 8 to 255 also work.
 - `--typing` sets the wait between keys of `type` and `keys`: `immediate` (default), `fixed` or `human`. `--delay-ms` is for `fixed`. `--min-ms`, `--max-ms` and `--pause-ms` are for `human`. In this mode, `type` also waits longer before a rare symbol such as `&` or `^`. A flag of another mode is an error. See [Typing speed](agents-mcp.md#typing-speed) for the defaults and the measured timing.
-- The command returns when the typing ends. The estimated time of one action can be at most 5 minutes. The run itself can take longer. A text over the limit fails before the first key: split it or choose a faster mode. `immediate` accepts every text of up to 10,000 characters, because its limit counts 12 ms for each key. In the other modes, a key that takes longer than its wait counts with its real time, so a very short wait does not always help.
-- Ctrl-C stops the typing at once. The node log gives the number of keys it sent.
+- The command returns when the typing ends. The estimated time of one action can be at most 5 minutes. The run itself can take longer. A text over the limit fails before the first key: split it or choose a faster mode. `immediate` accepts every text of up to 10,000 characters, because its limit counts 12 ms for each key. In the other modes, a key that takes longer than its wait counts with its real time, so a very short wait does not always help. Characters outside ASCII can count more.
+- Characters outside ASCII, for example `ü` or `中`, need `python3` in the den, and so do key names such as `F13` or `XF86AudioPlay`. In a text with more than 10 different ones, an app that is busy for more than about 0.25 s can get a wrong character. See [Characters outside ASCII](agents-mcp.md#characters-outside-ascii).
+- The `type` and `keys` commands for one den run one after the other. A second one waits until the first one ends. After a crash of the node, the old text can go on, and the next one can mix with it.
+- Ctrl-C stops the typing at once, and also ends the wait. The node log gives the number of keys it sent.
 - `--json` prints `{keys, mode, duration_ms}`.
 - `--motion` sets how the pointer goes to the target of `move`, `click` (also `--double`) and `drag` (to the start, then the drag itself): `instant` (default), `linear`, `linear-ease` or `human`. `--duration` (20ms to 10s) and `--rate` (pointer positions a second, 10 to 1000, default 120) are for all three moving modes. `--curvature`, `--jitter`, `--speed-variance` and `--precision` are for `human`. See [Mouse motion](agents-mcp.md#mouse-motion) for the model, the defaults and the measured timing.
 - The click is always exactly on the target. Ctrl-C stops a move at once. The node log gives the number of steps it sent and where the pointer stopped.
@@ -852,7 +854,7 @@ knoll den secret desk github-otp --type                     # a TOTP secret: typ
 knoll den secret dev github-otp --file --value secret       # the otpauth URI, not a code
 ```
 
-`--file` takes a path as `--file=<path>` or as the third argument: `/run/knoll/secrets/<name>`, or a path in `/tmp` or `/home/knoll`. The output shows the path and a line for the shell, for example `export DB_PASSWORD="$(cat /tmp/knoll-secret-db-password)"`. `--clipboard` and `--type` need a desktop den and a text secret. For a TOTP secret, `--value otp` (default) puts the current code, and Knoll clears the clipboard or deletes the file when the code expires. `--value secret` puts the otpauth URI. See [Use secrets in a running den](secrets.md#use-secrets-in-a-running-den) and [TOTP secrets](secrets.md#totp-secrets).
+`--file` takes a path as `--file=<path>` or as the third argument: `/run/knoll/secrets/<name>`, or a path in `/tmp` or `/home/knoll`. The output shows the path and a line for the shell, for example `export DB_PASSWORD="$(cat /tmp/knoll-secret-db-password)"`. `--clipboard` and `--type` need a desktop den and a text secret. `--type` takes about 5 s longer when the secret has characters outside ASCII. For a TOTP secret, `--value otp` (default) puts the current code, and Knoll clears the clipboard or deletes the file when the code expires. `--value secret` puts the otpauth URI. See [Use secrets in a running den](secrets.md#use-secrets-in-a-running-den) and [TOTP secrets](secrets.md#totp-secrets).
 
 Secret actions are `list`, `use`, `read` (reveal the value), `write`, `delete` and `manage` (rules and audit). Members get `list` and `use` by default. Change the default with `knoll team defaults --secret-actions list,use`.
 

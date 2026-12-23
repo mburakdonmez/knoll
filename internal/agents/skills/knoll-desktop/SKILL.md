@@ -50,6 +50,8 @@ Rules:
 
 The estimated time of one call can be at most 5 minutes. The call itself can take longer. For a long text, use `immediate` (up to 10,000 characters), or split the text. A very short wait does not always help, because each key also takes time.
 
+Characters outside ASCII (`ü`, `€`, `中`) need `python3` in the den. For a text with more than 10 different ones, for example a Chinese text, use the clipboard when you can: an app that is busy for more than about 0.25 s can get a wrong character without an error. If you type such a text, compare the result with a screenshot.
+
 ## Mouse motion
 
 `motion` sets how the pointer goes from where it is to the target of `click`, `double_click`, `move_mouse` and `drag`. Leave it out for the default, `instant`. The click is always exactly on (x, y).

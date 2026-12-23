@@ -24,8 +24,8 @@ func scriptOf(req model.InputRequest, o model.TypingOptions, keyCost time.Durati
 	if err != nil {
 		return "", 0, 0, err
 	}
-	script, took := typingScript(keys, o, keyCost, rng)
-	return script, len(keys), took, nil
+	scripts, took := typingScripts(keys, o, keyCost, rng)
+	return scripts[0], len(keys), took, nil
 }
 
 func TestTypingScriptFixed(t *testing.T) {
@@ -36,10 +36,10 @@ func TestTypingScriptFixed(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := func(name string) string { return "key --clearmodifiers --delay 0 " + name + "\ngetmouselocation\n" }
-	ty := func(c string) string { return "type --clearmodifiers --delay 24 -- " + c + "\ngetmouselocation\n" }
-	full, held := "sleep 0.057\n", "sleep 0.045\n" // 60 ms - 3 ms key cost (- 12 ms hold after type)
+	ty := func(c string) string { return "type --clearmodifiers --delay 0 -- " + c + "\ngetmouselocation\n" }
+	full := "sleep 0.057\n" // 60 ms - 3 ms key cost
 	want := k("minus") + full + k("a") + full + k("space") + full + k("quotedbl") + full + k("q") + full + k("quotedbl") + full +
-		k("dollar") + full + k("backslash") + full + k("Return") + full + ty("ü") + held + k("Tab") + full + ty("😀")
+		k("dollar") + full + k("backslash") + full + k("Return") + full + ty("ü") + full + k("Tab") + full + ty("😀")
 	if got != want {
 		t.Fatalf("script\n%s\nwant\n%s", got, want)
 	}
@@ -156,11 +156,11 @@ func TestInputTypingExec(t *testing.T) {
 		mu.Unlock()
 		return backend.ExecResult{}, nil
 	}
-	res, err := r.Input(context.Background(), id, model.InputRequest{Action: model.InputType, Text: "-rf ü"})
+	res, err := r.Input(context.Background(), id, model.InputRequest{Action: model.InputType, Text: "-rf u"})
 	if err != nil || res.Mode != model.TypingImmediate || res.Keys != 5 {
 		t.Fatalf("immediate: %+v %v", res, err)
 	}
-	if want := []string{"xdotool", "type", "--clearmodifiers", "--delay", "12", "--", "-rf ü"}; !reflect.DeepEqual(execs[0].Cmd, want) || stdins[0] != "" {
+	if want := []string{"xdotool", "type", "--clearmodifiers", "--delay", "12", "--", "-rf u"}; !reflect.DeepEqual(execs[0].Cmd, want) || stdins[0] != "" {
 		t.Fatalf("immediate cmd %q", execs[0].Cmd)
 	}
 	res, err = r.Input(context.Background(), id, model.InputRequest{Action: model.InputType, Text: "hi", Typing: &model.TypingOptions{Mode: "fixed"}})
@@ -210,7 +210,7 @@ func TestInputCancelStopsTyping(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(stop) != 4 || stop[2] != stopInputScript || stop[3] != marker || marker == "" {
+	if len(stop) != 4 || stop[2] != stopInputScript+"; "+releaseKeysScript || stop[3] != marker || marker == "" {
 		t.Fatalf("stop exec %q, marker %q", stop, marker)
 	}
 }

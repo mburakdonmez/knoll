@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -750,6 +749,12 @@ func (r *Runner) displayUser(rec store.Record) string {
 
 // Input drives the den display with xdotool. Cancel ctx to stop typing at once.
 func (r *Runner) Input(ctx context.Context, id string, req model.InputRequest) (model.InputResult, error) {
+	return r.input(ctx, id, req, false)
+}
+
+// input is Input. secret: the text is a secret, so its characters leave the keymap before input returns. The caller has the
+// lock of lockInput then.
+func (r *Runner) input(ctx context.Context, id string, req model.InputRequest, secret bool) (model.InputResult, error) {
 	var out model.InputResult
 	rec, err := r.get(ctx, id)
 	if err != nil {
@@ -777,44 +782,44 @@ func (r *Runner) Input(ctx context.Context, id string, req model.InputRequest) (
 	if rec.Isolation == model.RuntimeRunsc {
 		keyCost = keyCostRunsc
 	}
-	var took time.Duration // of the keys and their waits
-	var script string
-	switch req.Action {
-	case model.InputType:
-		out.Keys, out.Mode = utf8.RuneCountInString(req.Text), typing.Mode
-	case model.InputKey:
-		out.Keys, out.Mode = len(strings.Fields(req.Keys)), typing.Mode
-	}
-	if typing.Mode != model.TypingImmediate {
-		keys, err := typingKeys(req, typing)
-		if err != nil {
+	run := typingRun{cmd: cmd}
+	stopScript := stopInputScript
+	keyboard := req.Action == model.InputType || req.Action == model.InputKey
+	if keyboard {
+		stopScript += "; " + releaseKeysScript
+		if run, err = planTyping(req, typing, cmd, keyCost, secret); err != nil {
 			return out, err
 		}
-		if err := checkTypingTime(keys, typing, keyCost); err != nil {
-			return out, err
+		out.Keys, out.Mode = run.keys, typing.Mode
+		if !secret {
+			unlock, err := r.lockInput(ctx, id)
+			if err != nil {
+				return out, err
+			}
+			defer unlock()
 		}
-		out.Keys = len(keys)
-		script, took = typingScript(keys, typing, keyCost, typingRand())
-		cmd = []string{"xdotool", "-"}
-	} else if req.Action == model.InputType || req.Action == model.InputKey {
-		took = immediateTime(req, keyCost)
 	}
 	rec, be, err := r.running(ctx, id)
 	if err != nil {
 		return out, err
 	}
 	r.touch(rec.ID)
-	timeout := inputTimeout(took)
+	timeout := inputTimeout(run.took)
 	marker := randomHex(8)
 	opts := backend.ExecOptions{
-		Cmd: cmd, User: r.displayUser(rec), Timeout: timeout,
+		Cmd: run.cmd, User: r.displayUser(rec), Timeout: timeout,
 		Env: map[string]string{"DISPLAY": ":1", "KNOLL_INPUT": marker},
 	}
 	var errb bytes.Buffer
 	var sent lineCounter
 	opts.Stderr = &errb
-	if script != "" {
-		opts.Stdin, opts.Stdout = strings.NewReader(script), &sent
+	if run.stdin != "" {
+		opts.Stdin = strings.NewReader(run.stdin)
+	}
+	typed := func() string { return "unknown" }
+	if run.counts {
+		opts.Stdout = &sent
+		typed = func() string { return strconv.FormatInt(sent.n.Load(), 10) }
 	}
 	start := time.Now()
 	// The exec outlives a cancel until the stop exec kills it, so sent counts every key.
@@ -830,18 +835,24 @@ func (r *Runner) Input(ctx context.Context, id string, req model.InputRequest) (
 		done <- execEnd{res, err}
 	}()
 	var end execEnd
-	finished := false
+	canceled := false
 	select {
 	case end = <-done:
-		finished = true
 	case <-ctx.Done():
+		canceled = true
 	}
 	out.DurationMS = time.Since(start).Milliseconds()
-	if !finished || end.res.TimedOut {
+	res, err := end.res, end.err
+	// The clock of the den can be a little ahead: then the exec ends with this code before TimedOut is set.
+	timedOut := res.TimedOut || res.ExitCode == exitTimeout
+	refused := run.keyCodes && res.ExitCode >= exitNoPython && res.ExitCode <= exitFewKeyCodes
+	if canceled || timedOut || keyboard && !refused && (err != nil || res.ExitCode != 0) {
 		stopCtx, cancel := context.WithTimeout(execCtx, 10*time.Second)
-		_, kerr := be.Exec(stopCtx, rec.ContainerID, backend.ExecOptions{Cmd: []string{"/bin/sh", "-c", stopInputScript, marker}, User: opts.User})
+		_, kerr := be.Exec(stopCtx, rec.ContainerID, backend.ExecOptions{
+			Cmd: []string{"/bin/sh", "-c", stopScript, marker}, User: opts.User, Env: map[string]string{"DISPLAY": ":1"},
+		})
 		cancel()
-		if !finished {
+		if canceled {
 			select {
 			case <-done:
 			case <-time.After(10 * time.Second):
@@ -849,23 +860,25 @@ func (r *Runner) Input(ctx context.Context, id string, req model.InputRequest) (
 				<-done
 			}
 		}
-		typed := "unknown"
-		if script != "" {
-			typed = strconv.FormatInt(sent.n.Load(), 10)
-		}
 		r.log.Info("input stopped", "den", rec.Name, "action", req.Action, "mode", out.Mode, "keys", out.Keys,
-			"keys_sent", typed, "after", time.Since(start).Round(time.Millisecond), "stop_err", kerr)
-		if !finished {
-			return out, fmt.Errorf("input stopped after %s of %d keys: %w", typed, out.Keys, ctx.Err())
-		}
-		return out, errorf(model.ErrUnavailable, "xdotool timed out after %s; keys sent: %s of %d", timeout, typed, out.Keys)
+			"keys_sent", typed(), "after", time.Since(start).Round(time.Millisecond), "stop_err", kerr)
 	}
-	res, err := end.res, end.err
+	if canceled {
+		return out, fmt.Errorf("input stopped after %s of %d keys: %w", typed(), out.Keys, ctx.Err())
+	}
+	if timedOut {
+		return out, errorf(model.ErrUnavailable, "xdotool timed out after %s; keys sent: %s of %d", timeout, typed(), out.Keys)
+	}
 	if err != nil {
 		return out, err
 	}
 	if res.ExitCode != 0 {
 		msg := strings.TrimSpace(errb.String())
+		if run.keyCodes {
+			if err := typeKeysError(res.ExitCode, msg, out.Keys, secret); err != nil {
+				return out, err
+			}
+		}
 		if strings.Contains(msg, "Invalid") || strings.Contains(msg, "(symbol) No such key") {
 			return out, badRequest("xdotool: %s", msg)
 		}

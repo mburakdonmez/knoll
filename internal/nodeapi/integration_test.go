@@ -391,14 +391,14 @@ func testDesktop(t *testing.T, c *client, base string, b model.Den, out string) 
 	}
 	t.Logf("vnc banner %q", strings.TrimSpace(string(banner)))
 
-	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "click", X: 640, Y: 400}, 204, nil)
+	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "click", X: 640, Y: 400}, 200, nil)
 	if res := c.exec(id, model.ExecRequest{Shell: "DISPLAY=:1 xdotool getmouselocation --shell | head -2 | tr '\\n' ' '"}); res.Stdout != "X=640 Y=400 " {
 		t.Fatalf("pointer after click: %+v", res)
 	}
 	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "click", X: 640, Y: 2000}, 400, nil)
 
 	// Open a terminal with the XFCE shortcut and type into it.
-	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "key", Keys: "ctrl+alt+t"}, 204, nil)
+	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "key", Keys: "ctrl+alt+t"}, 200, nil)
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		res := c.exec(id, model.ExecRequest{Shell: "DISPLAY=:1 xdotool search --onlyvisible --class xfce4-terminal | head -1"})
@@ -411,8 +411,8 @@ func testDesktop(t *testing.T, c *client, base string, b model.Den, out string) 
 		time.Sleep(500 * time.Millisecond)
 	}
 	time.Sleep(time.Second)
-	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "type", Text: "echo typed-by-knoll > /tmp/typed.txt"}, 204, nil)
-	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "key", Keys: "Return"}, 204, nil)
+	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "type", Text: "echo typed-by-knoll > /tmp/typed.txt"}, 200, nil)
+	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "key", Keys: "Return"}, 200, nil)
 	deadline = time.Now().Add(15 * time.Second)
 	for {
 		res := c.exec(id, model.ExecRequest{Shell: "cat /tmp/typed.txt 2>/dev/null"})
@@ -424,7 +424,24 @@ func testDesktop(t *testing.T, c *client, base string, b model.Den, out string) 
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "scroll", DY: 2}, 204, nil)
+	// Characters outside ASCII: more different ones than the keymap can hold, and capital letters.
+	const letters = "çğıöşüÇĞİÖŞÜ €ÄÉß中文字符测试输入法键盘😀"
+	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "type", Text: "echo '" + letters + "' > /tmp/letters.txt\n"}, 200, nil)
+	deadline = time.Now().Add(15 * time.Second)
+	for {
+		res := c.exec(id, model.ExecRequest{Shell: "cat /tmp/letters.txt 2>/dev/null"})
+		if strings.HasSuffix(res.Stdout, "\n") {
+			if res.Stdout != letters+"\n" {
+				t.Fatalf("typed %q, want %q", res.Stdout, letters)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("typed command did not run: %+v", res)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "scroll", DY: 2}, 200, nil)
 	shot("typed")
 
 	// The browser starts and shows a window.
