@@ -112,28 +112,28 @@ function Shell({ children }: { children: ReactNode }) {
 
   const navClass = (active: boolean) => (active ? 'nav-link active' : 'nav-link')
   const navMenu = useNavMenu()
-  const onDens = location === '/' || location.startsWith('/dens')
-  const onNodes = location.startsWith('/nodes')
+  /** Whether the page is `path` or a path below it. /relaysx is not below /relays. */
+  const on = (path: string) => location === path || location.startsWith(`${path}/`)
   const local = me.context === 'local'
   const secrets = useSecretsNav()
   const shared = [
-    { href: '/dens', label: 'Dens', active: onDens },
-    { href: '/nodes', label: 'Nodes', active: onNodes },
-    ...(secrets ? [{ href: '/secrets', label: 'Secrets', active: location.startsWith('/secrets') }] : []),
-    { href: '/relays', label: 'Relays', active: location === '/relays' },
+    { href: '/dens', label: 'Dens', active: location === '/' || on('/dens') },
+    { href: '/nodes', label: 'Nodes', active: on('/nodes') },
+    ...(secrets ? [{ href: '/secrets', label: 'Secrets', active: on('/secrets') }] : []),
+    { href: '/relays', label: 'Relays', active: on('/relays') },
   ]
   const items: { href: string; label: string; active: boolean }[] = local
     ? [
         ...shared,
-        { href: '/profiles', label: 'Profiles', active: location.startsWith('/profiles') },
-        { href: '/settings', label: 'Settings', active: location === '/settings' },
+        { href: '/profiles', label: 'Profiles', active: on('/profiles') },
+        { href: '/settings', label: 'Settings', active: on('/settings') },
       ]
     : [
         ...shared,
         ...(me.team
-          ? [{ href: `/teams/${encodeURIComponent(me.team.id)}/members`, label: 'Team', active: location.startsWith('/teams/') }]
+          ? [{ href: `/teams/${encodeURIComponent(me.team.id)}/members`, label: 'Team', active: on('/teams') }]
           : []),
-        { href: '/account', label: 'Account', active: location === '/account' },
+        { href: '/account', label: 'Account', active: on('/account') },
       ]
 
   return (
