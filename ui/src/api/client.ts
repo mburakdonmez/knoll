@@ -50,10 +50,10 @@ import { ERROR_CODES } from './types'
 
 const DEFAULT_TIMEOUT_MS = 30_000
 /**
- * Start and restart: longer than the node needs (90 s for a restart, then 3 min until a desktop den is ready), so the
- * node decides the result. Stop and delete wait for a start that runs.
+ * Start and restart: longer than the node needs (3 min for the secrets, the stop and the start, then 3 min until a
+ * desktop den is ready), so the node decides the result. Stop and delete wait for a start that runs.
  */
-const LIFECYCLE_TIMEOUT_MS = 5 * 60_000
+const LIFECYCLE_TIMEOUT_MS = 7 * 60_000
 
 /** Finer reason of an error: which image or engine blocks the request. */
 export interface ErrorExtra {

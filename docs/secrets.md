@@ -99,6 +99,8 @@ How a start works:
 3. The node writes the values into `/run/knoll`, a memory file system (`tmpfs`) of the den. It sends the values on the standard input of a process in the den, never as a command argument and never as a container environment variable.
 4. The node forgets the values. It never writes them to its database, its logs or its jobs.
 
+A restart does step 1 before it stops the den. If the node cannot get the values, the restart fails and the den continues to run.
+
 When the den stops, the memory file system and the values are gone. When a node or its runtime restarts a running den, the node gets the values again.
 
 Inside the den, the user `knoll` has `sudo`. So treat every person who can `use` a den as a person who can read its secrets.

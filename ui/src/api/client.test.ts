@@ -129,8 +129,9 @@ describe('ApiClient requests', () => {
     await c.restartDen('n1', 'b1')
     await c.stopDen('n1', 'b1')
     await c.deleteDen('n1', 'b1')
-    // The node: restartLimit (90 s) and readyDesktop (180 s) in internal/runner. Stop and delete wait for the same lock.
-    expect(limits.mock.calls.map(([ms]) => ms > 270_000)).toEqual([true, true, true, true])
+    // The node: 30 s for the secrets, restartStopLimit (90 s), restartStartLimit (60 s) and readyDesktop (180 s)
+    // in internal/runner. Stop and delete wait for the same lock.
+    expect(limits.mock.calls.map(([ms]) => ms > 360_000)).toEqual([true, true, true, true])
     limits.mockRestore()
   })
 
