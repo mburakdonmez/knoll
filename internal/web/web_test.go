@@ -41,7 +41,7 @@ func get(t *testing.T, h http.Handler, method, target string, header map[string]
 
 func TestSPAFallbackServesIndex(t *testing.T) {
 	h := newHandler(testFS())
-	for _, p := range []string{"/", "/dens/x", "/nodes/n1/dens/abc123def456", "/settings", "/nodes/host.example"} {
+	for _, p := range []string{"/", "/dens/x", "/nodes/n1/dens/abc123def456", "/dens/n1/abc123def456/ports", "/dens/me@relay.example.org:t1:n9/abc123def456/ports", "/settings", "/nodes/host.example"} {
 		rec := get(t, h, http.MethodGet, p, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status %d", p, rec.Code)

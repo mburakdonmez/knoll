@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { Route } from 'wouter'
 import { ApiClient } from '../api/client'
 import type { Den, Recording } from '../api/types'
 import { AppContext } from '../app-context'
@@ -63,6 +64,7 @@ const actions = () => document.querySelector('.page-head .actions') as HTMLEleme
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  window.history.replaceState(null, '', '/')
 })
 
 describe('DenPage while a recording runs', () => {
@@ -115,6 +117,7 @@ describe('DenPage restart notice', () => {
 
 describe('DenPage logs and activity tabs', () => {
   it('shows the hint of the Logs tab', async () => {
+    window.history.replaceState(null, '', '/dens/n1/b1')
     mockFetch({
       [`GET ${B}`]: () => json(200, den()),
       'GET /api/v1/nodes': () => json(200, [{ id: 'n1', ref: 'n1', name: 'studio', local: true, online: true, via: 'local', api_features: ['record'] }]),
@@ -124,7 +127,7 @@ describe('DenPage logs and activity tabs', () => {
     const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
     render(
       <AppContext.Provider value={state}>
-        <DenPage nodeRef="n1" denId="b1" />
+        <Route path="/dens/:node/:id/:tab?">{(p) => <DenPage nodeRef={p.node} denId={p.id} tab={p.tab} />}</Route>
       </AppContext.Provider>,
     )
     fireEvent.click(await screen.findByRole('tab', { name: 'Logs' }))

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useLocation, useSearch } from 'wouter'
 import type { Den, NodeSummary, SecretUseAction } from '../api/types'
 import { useApp } from '../app-context'
@@ -18,8 +18,10 @@ import { usePoll } from '../hooks/usePoll'
 import { useNodeRelay } from '../hooks/useNodeRelay'
 import { can, notAllowed, viewOnly } from '../lib/allowed'
 import { TagEditor } from '../components/TagEditor'
+import { denHref } from '../lib/dens'
 import { hasFeature } from '../lib/features'
 import { openJobsPanel, useJobs } from '../lib/jobs'
+import { openedByHistory } from '../lib/navigation'
 import { denResources, isolationName, relativeTime } from '../lib/format'
 import { engineName } from '../lib/images'
 import { ActivityTab } from './den/ActivityTab'
@@ -52,7 +54,7 @@ const TAB_LABELS: Record<Tab, string> = {
   usage: 'Usage',
 }
 
-export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: string }) {
+export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: string; denId: string; tab?: string }) {
   const { client, reloadMe } = useApp()
   const nodeId = nodeRef
   const [, navigate] = useLocation()
@@ -72,8 +74,8 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
     b?.kind === 'desktop'
       ? ['display', 'terminal', 'files', 'logs', 'activity', 'exec', 'ports', 'recordings', 'usage']
       : ['terminal', 'files', 'logs', 'activity', 'exec', 'ports', 'usage']
-  const [chosen, setChosen] = useState<Tab | null>(null)
-  const tab: Tab = chosen && tabs.includes(chosen) ? chosen : tabs[0]
+  // The address selects the tab. No tab, or one that this den does not have: the first one.
+  const tab: Tab = tabs.includes(rawTab as Tab) ? (rawTab as Tab) : tabs[0]
   const [visited, setVisited] = useState<Set<Tab>>(() => new Set())
   if (b && !visited.has(tab)) setVisited(new Set(visited).add(tab))
 
@@ -93,6 +95,27 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
     return asked === null ? null : asked === 'clipboard' || asked === 'file' || asked === 'type' ? asked : 'default'
   })
   const tabRefs = useRef(new Map<Tab, HTMLButtonElement>())
+  const loaded = b !== undefined
+  useEffect(() => {
+    const el = tabRefs.current.get(tab)
+    const strip = el?.parentElement
+    if (!el || !strip) return
+    // Focus inside the tab list follows the selected tab: after a key, and after Back or Forward.
+    if (strip.contains(document.activeElement)) el.focus({ preventScroll: true })
+    // On a narrow screen the strip scrolls. Not scrollIntoView: it also scrolls the page.
+    const box = strip.getBoundingClientRect()
+    const own = el.getBoundingClientRect()
+    if (own.left < box.left) strip.scrollLeft += own.left - box.left
+    else if (own.right > box.right) strip.scrollLeft += own.right - box.right
+  }, [tab, loaded])
+  // The terminal takes the focus after a page load and a click on its tab, for as long as that address
+  // shows. It does not after a key, Back or Forward.
+  const [opened, setOpened] = useState<{ tab?: string } | null>(() => (openedByHistory() ? null : { tab: rawTab }))
+  if (opened && opened.tab !== rawTab) setOpened(null)
+  const openTab = (next: Tab, byKey = false) => {
+    setOpened(byKey ? null : { tab: next === tab ? rawTab : next })
+    if (next !== tab) navigate(denHref(nodeRef, denId, next))
+  }
 
   const act = async (fn: () => Promise<Den>) => {
     setBusy(true)
@@ -109,6 +132,8 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
   }
 
   const onTabKey = (e: KeyboardEvent) => {
+    // With a modifier the key is a shortcut of the browser, for example Back.
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     const i = tabs.indexOf(tab)
     let next: Tab | undefined
     if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length]
@@ -117,8 +142,7 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
     else if (e.key === 'End') next = tabs[tabs.length - 1]
     if (!next) return
     e.preventDefault()
-    setChosen(next)
-    tabRefs.current.get(next)?.focus()
+    openTab(next, true)
   }
 
   const nodeHref = `/nodes/${encodeURIComponent(nodeId)}`
@@ -465,7 +489,7 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
                 className={tab === t ? 'tab active' : 'tab'}
                 aria-disabled={t === 'files' && !mayUse ? true : undefined}
                 title={t === 'files' && !mayUse ? notAllowed('use', 'den') : undefined}
-                onClick={() => setChosen(t)}
+                onClick={() => openTab(t)}
               >
                 {TAB_LABELS[t]}
                 {t === 'recordings' && recordings.running.length > 0 && <span className="rec-dot" aria-label="Recording" />}
@@ -487,12 +511,13 @@ export default function DenPage({ nodeRef, denId }: { nodeRef: string; denId: st
                   tab={t}
                   den={b}
                   active={tab === t}
+                  focusRequest={opened}
                   nodeId={nodeId}
                   node={summary}
                   mayUse={mayUse}
                   mayManage={mayManage}
                   onSecrets={mayUse ? () => setUsing('clipboard') : undefined}
-                  onOpenTab={setChosen}
+                  onOpenTab={openTab}
                 />
               )}
             </section>
@@ -598,6 +623,8 @@ interface TabBodyProps {
   tab: Tab
   den: Den
   active: boolean
+  /** A page load or a click showed the tab: the terminal takes the focus. */
+  focusRequest: object | null
   nodeId: string
   node: NodeSummary | undefined
   mayUse: boolean
@@ -608,7 +635,7 @@ interface TabBodyProps {
   onOpenTab: (tab: Tab) => void
 }
 
-function TabBody({ tab, den, active, nodeId, node, mayUse, mayManage, onSecrets, onOpenTab }: TabBodyProps) {
+function TabBody({ tab, den, active, focusRequest, nodeId, node, mayUse, mayManage, onSecrets, onOpenTab }: TabBodyProps) {
   if (!mayUse && (tab === 'terminal' || tab === 'files' || tab === 'exec')) {
     return (
       <div className="empty card">
@@ -632,7 +659,7 @@ function TabBody({ tab, den, active, nodeId, node, mayUse, mayManage, onSecrets,
     case 'display':
       return <VncViewer nodeId={nodeId} den={den} forceViewOnly={!mayUse} onSecrets={onSecrets} />
     case 'terminal':
-      return <TerminalView nodeId={nodeId} denId={den.id} active={active} />
+      return <TerminalView nodeId={nodeId} denId={den.id} active={active} focusRequest={focusRequest} />
     case 'files':
       return <FilesPanel nodeId={nodeId} denId={den.id} mayUse={mayUse} mayManage={mayManage} />
     case 'activity':

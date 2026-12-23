@@ -1,3 +1,7 @@
+import { Link } from 'wouter'
+import type { Den } from '../api/types'
+import { denHref } from '../lib/dens'
+
 /** A plug: the glyph of forwarded ports. */
 export function PlugIcon({ size = 12 }: { size?: number }) {
   return (
@@ -18,15 +22,18 @@ export function PlugIcon({ size = 12 }: { size?: number }) {
   )
 }
 
-/** The count of enabled forwarded ports of a den. Shows nothing without ports. */
-export function PortsBadge({ ports }: { ports?: readonly number[] }) {
+/** The count of enabled forwarded ports of a den, as a link to its Ports tab. Shows nothing without ports. */
+export function PortsBadge({ nodeRef, den }: { nodeRef: string; den: Den }) {
+  const { ports } = den
   if (!ports?.length) return null
   const title = `${ports.length === 1 ? 'Port' : 'Ports'} ${ports.join(', ')}`
   return (
-    <span className="badge port-badge" title={title}>
+    <Link href={denHref(nodeRef, den.id, 'ports')} className="badge port-badge" title={title}>
       <PlugIcon />
-      {ports.length}
-      <span className="sr-only"> {ports.length === 1 ? 'forwarded port' : 'forwarded ports'}</span>
-    </span>
+      {ports.length}{' '}
+      <span className="sr-only">
+        {ports.length === 1 ? 'forwarded port' : 'forwarded ports'} of {den.name}
+      </span>
+    </Link>
   )
 }

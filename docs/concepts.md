@@ -63,7 +63,7 @@ A den created through a link is visible only through that link, and on the local
 
 ## Dens page
 
-The **Dens** page lists every den you can see in one table: the dens of this machine and of every node of every team of every profile. Filter by name, node, team, state, kind or tag, and group by node or team. A node that does not answer shows as an **Unreachable** row. **New den** asks first for the runner: the node that runs the den. When the image of the den is missing on that node, the dialog offers **Download** and **Build locally**. A user without `manage` on the node sees who can prepare it.
+The **Dens** page lists every den you can see in one table: the dens of this machine and of every node of every team of every profile. Filter by name, node, team, state, kind or tag, and group by node or team. A node that does not answer shows as an **Unreachable** row. A den with enabled TCP ports shows a badge with a plug icon and their number. Click the badge to open the [Ports tab](ports.md#the-ports-tab) of the den. **New den** asks first for the runner: the node that runs the den. When the image of the den is missing on that node, the dialog offers **Download** and **Build locally**. A user without `manage` on the node sees who can prepare it.
 
 
 ## How the parts connect

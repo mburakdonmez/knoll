@@ -8,6 +8,7 @@ import type { Den, Me, NodeSummary, RelayInfo } from '../../api/types'
 import { AppContext } from '../../app-context'
 import { PortsBadge } from '../../components/PortsBadge'
 import { openExternal } from '../../lib/openExternal'
+import css from '../../styles.css?raw'
 import { json, mockFetch, type Routes } from '../../test/helpers'
 import { PortsTab } from './PortsTab'
 
@@ -617,15 +618,45 @@ describe('PortsTab', () => {
 })
 
 describe('PortsBadge', () => {
-  it('shows the count and lists the ports in its title', () => {
-    const { container } = render(<PortsBadge ports={[3000, 8080]} />)
-    const badge = container.querySelector('.port-badge')!
-    expect(badge.textContent).toBe('2 forwarded ports')
+  it.each([
+    ['a local node', 'n1', '/dens/n1/b1/ports'],
+    ['a node of a relay', RELAY_NODE, '/dens/me%40relay.test%3At1%3An9/b1/ports'],
+  ])('links to the Ports tab for %s and lists the ports in its title', (_, nodeRef, href) => {
+    render(<PortsBadge nodeRef={nodeRef} den={den({ ports: [3000, 8080] })} />)
+    const badge = screen.getByRole('link', { name: '2 forwarded ports of dev' })
+    expect(badge.getAttribute('href')).toBe(href)
     expect(badge.getAttribute('title')).toBe('Ports 3000, 8080')
   })
 
+  it('names one port in the singular', () => {
+    render(<PortsBadge nodeRef="n1" den={den({ ports: [8080] })} />)
+    expect(screen.getByRole('link', { name: '1 forwarded port of dev' }).getAttribute('title')).toBe('Port 8080')
+  })
+
+  it('keeps its own color in a table, where other links have the text color', () => {
+    // Only the rules that compete: jsdom needs seconds for the full style sheet.
+    const rules = css.match(/^[^\n{}]*(?:\.table a|\.port-badge)[^\n{}]*\{[^}]*\}/gm)!
+    render(
+      <>
+        <style>{rules.join('\n')}</style>
+        <div className="table compact-table">
+          <a href="/x">other</a>
+          <PortsBadge nodeRef="n1" den={den({ ports: [8080] })} />
+        </div>
+        <i style={{ color: 'var(--text)' }}>text</i>
+        <i style={{ color: 'var(--primary)' }}>primary</i>
+      </>,
+    )
+    const color = (el: HTMLElement) => getComputedStyle(el).color
+    expect(color(screen.getByText('other'))).toBe(color(screen.getByText('text')))
+    expect(color(screen.getByTitle('Port 8080'))).toBe(color(screen.getByText('primary')))
+    expect(color(screen.getByText('primary'))).not.toBe(color(screen.getByText('text')))
+  })
+
   it('shows nothing without ports', () => {
-    const { container } = render(<PortsBadge ports={[]} />)
+    const { container, rerender } = render(<PortsBadge nodeRef="n1" den={den({ ports: [] })} />)
+    expect(container.innerHTML).toBe('')
+    rerender(<PortsBadge nodeRef="n1" den={den()} />)
     expect(container.innerHTML).toBe('')
   })
 })
