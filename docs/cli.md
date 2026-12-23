@@ -404,10 +404,11 @@ knoll den forward dev 3000 --bind 0.0.0.0   # on every interface
 ```
 
 - Each argument is `<den port>[:<local port>][/udp]`. `/udp` forwards a UDP port (perl or python3 in the den). Without a local port (or with `0`), the hub takes the den port when it is free, else the next free port.
-- `forward` enables a port that is not enabled.
+- `forward` enables a port that is not enabled. It does this at its start only, not when a forward comes back.
 - It prints one `Forwarding <local address> -> <den>:<port> (<mode>, id <id>)` line for each port.
 - `--bind` sets the local address. The default is `127.0.0.1`.
 - Without `--persist`, the forward is ephemeral. The command prints state and connection changes, and Ctrl-C removes the forward. When the forward stops elsewhere, the command exits with "no forwarded port is left".
+- When the local hub restarts, the command makes its forwards again on the same local ports. See [When the hub restarts](ports.md#when-the-hub-restarts).
 - With `--persist`, the hub keeps the forward, also after a restart. The command returns at once.
 - Without a local hub, `forward` listens in its own process, and the UI does not show it. `--persist` then fails.
 
@@ -421,7 +422,8 @@ knoll den forward dns 53/udp --into app --into-node build  # UDP app:53 -> dns:5
 
 - Each argument is `<port of the den>[:<port in the --into den>][/udp]`. `--bind` sets the address in that den. The default is `127.0.0.1`.
 - It needs the local hub. Two nodes must be in the same relay team.
-- It prints one `Forwarding <den B>:<port> -> <den>:<port> (<mode>, ref n:<node>:<id>)` line for each port.
+- When the local hub, the relay or the node restarts, or the network has a short cut, the command holds its entrances again, or makes them again on the same ports.
+- It prints one `Forwarding <den B>:<port> -> <den>:<port> (<mode>, ref n:<node>:<id>)` line for each port. The line also has `bind <address>` when the address is not `127.0.0.1`.
 - Without `--persist`, the command holds the entrance and prints its changes. Ctrl-C removes it.
 - `--into-node` selects the node of the `--into` den. Without it, the command looks for that den as for `<den>`.
 

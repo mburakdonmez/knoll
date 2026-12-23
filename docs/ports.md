@@ -100,7 +100,7 @@ A UI that a relay serves has no local hub. Its **This machine** tab says "Needs 
 | Mode | Where it lives | Ends when |
 |---|---|---|
 | Persistent | Saved in `$KNOLL_HOME/forwards.json`. The hub starts it again when the hub starts. | You remove it. **Stop** keeps it in the list. |
-| Ephemeral | Only in the memory of the hub | You stop it, the hub stops, or its owner process ends (the CLI command, the MCP server) |
+| Ephemeral | Only in the memory of the hub | You stop it, the hub stops, or its owner process ends (the CLI command, the MCP server). When the hub starts again, a `knoll den forward` that still runs makes its forward again: see [When the hub restarts](#when-the-hub-restarts). |
 | Proxy URL only (UI) | The node port only, with no local listener | You disable or remove the port |
 
 ## States
@@ -135,6 +135,7 @@ knoll admin teams limits <team> [--bandwidth MB --connections N --requests-per-m
 - `forward` asks the local hub: the hub of `$KNOLL_HOME`, or a `--url` on loopback with the `forwards` feature.
 - Without `--persist`, the forward is ephemeral and the CLI process owns it. The command prints state and connection changes. Ctrl-C removes the forward.
 - When the forward stops elsewhere (UI, another command), the command exits with "no forwarded port is left".
+- When the hub restarts, the command makes the forward again, or exits with an error. See [When the hub restarts](#when-the-hub-restarts).
 - With `--persist`, the hub keeps the forward and the command returns at once.
 - Without a local hub, `forward` listens in its own process and prints "No local Knoll hub runs: this command listens itself, and the Knoll UI does not show the forward." `--persist` then fails.
 - `forwards` lists the entrances of all kinds, one line each. See [CLI: Ports](cli.md#ports) for the columns. An `<id>` can be a unique prefix.
@@ -145,6 +146,34 @@ knoll admin teams limits <team> [--bandwidth MB --connections N --requests-per-m
 - `forwards edit` changes every field that Edit in the Ports tab changes. See [CLI: Ports](cli.md#ports).
 - `ports url` enables the TCP port and marks it HTTP first, as the UI does. `--via local` makes the link through the local hub (**This machine**), `--via relay` through the relay of the node (**Relay**). On a relay with a routes host, `--via relay` makes the [Relay link](#the-relay-link). See [Proxy URLs](#proxy-urls).
 - The table [UI, CLI and MCP](#ui-cli-and-mcp) maps each UI option to its CLI flag and MCP field.
+
+### When the hub restarts
+
+An ephemeral forward ends with the hub. `knoll den forward` without `--persist` continues to run and makes its forwards again:
+
+1. When the hub does not answer, the command prints one line, for example "The Knoll hub at 127.0.0.1:7777 does not answer: connection refused. Trying again for 2 minutes."
+2. It tries again after 1 second, then with longer waits of at most 5 seconds. For the hub of `$KNOLL_HOME`, it reads the address and the token again each time. A `--url` keeps its URL and token.
+3. When the hub answers, the command makes each forward again with the same local port, bind address, protocol and idle time. A change that you made while the forward ran stays. It prints "Forwarding again 127.0.0.1:8000 -> dev:8000 (ephemeral, id ...)".
+
+The command stops all its forwards and exits with an error in these cases:
+
+- The hub, the relay or the node does not answer for 2 minutes.
+- The hub refuses the token. Run the command again with the token of the hub.
+- Another program uses the local port, or you have no permission.
+- The den is gone, or its container is gone.
+- The den is stopped. A node that just started can show a running den as stopped. So the command waits for 15 seconds. The 15 seconds start when the hub and the node answer again, or when the runtime of the den starts.
+- Somebody disabled or removed the den port. Only the start of the command enables a port. A forward that comes back does not.
+
+A forward that you stop or remove stays removed: the command makes a forward again only after a restart of the hub. A hub of Knoll 0.3.1 or older does not tell the command that it restarted. With such a hub, the command makes a forward again only when it saw that the hub did not answer. Else it exits with "no forwarded port is left".
+
+A den port that the command enabled stays enabled after a restart of the hub, also when the command ends.
+
+`--into` has the same rules, with these differences:
+
+- The node removes the entrance when the connection from the command to the node ends: the hub, the relay or the node restarts, or the network has a short cut. The command then makes the entrance again on the same port in den B. When the entrance is still on the node, the command holds it again.
+- The node tells the command when somebody removes the entrance. The command does not make such an entrance again.
+- The den that must run is den B. When den A is stopped, the entrance waits for it.
+- For 15 seconds, a port in use in den B is not an error: the old listener can still end.
 
 ## Rules
 
@@ -322,7 +351,7 @@ For UDP, the listener in B uses one exec stream for all flows of the entrance. E
 - The default address in B is `127.0.0.1`.
 - The entrance runs while B runs. When B stops, the state is **waiting**. When B starts again, the entrance listens again.
 - When the listener in B stops while B runs, the node starts it again after 3 seconds.
-- An ephemeral entrance made with `hold` ends when its hold WebSocket closes. When no hold opens, it ends 30 seconds after the create. The CLI and MCP hold it until they end.
+- An ephemeral entrance made with `hold` ends when its hold WebSocket closes. When no hold opens, it ends 30 seconds after the create. The CLI and MCP hold it until they end. The node closes the hold with status 1000 when the entrance ends. The hold goes through the local hub (and the relay), so it also ends when one of them stops: see [When the hub restarts](#when-the-hub-restarts).
 - A TCP connection closes after the idle time of the node (1 hour). A UDP flow closes after 60 seconds without datagrams. `idle_timeout_sec` changes both, 1 to 86400.
 
 ### The permission check

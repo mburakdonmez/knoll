@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/apiclient/apiclienttest"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/profiles"
@@ -313,6 +315,17 @@ func TestEntrancesAPIDen(t *testing.T) {
 	if code, body := e.do("PATCH", ref, model.EntrancePatch{Access: &model.EntranceAccess{Who: model.AccessTeam}}, nil); code != 400 {
 		t.Fatalf("access on a den entrance: %d %s", code, body)
 	}
+	// The end of an entrance reaches its hold through the hub, and through the hub and a relay.
+	client := apiclient.New(e.hub.URL, "x")
+	holds := map[string]*apiclient.Hold{}
+	for _, x := range []model.Entrance{en, cen} {
+		if holds[x.Ref], err = client.HoldDenEntrance(t.Context(), x.ListenNode, x.ListenDen, x.ID); err != nil {
+			t.Fatalf("hold %s: %v", x.Ref, err)
+		}
+	}
+	for len(node.HeldEntrances()) != len(holds) {
+		time.Sleep(time.Millisecond)
+	}
 	cref := "/api/v1/entrances/" + url.PathEscape(cen.Ref)
 	if code, body := e.do("GET", cref, nil, &got); code != 200 || got.Node != "p1:t1:nA" {
 		t.Fatalf("get cross: %d %s", code, body)
@@ -323,6 +336,11 @@ func TestEntrancesAPIDen(t *testing.T) {
 		}
 		if code, _ := e.do("GET", r, nil, nil); code != http.StatusNotFound {
 			t.Fatalf("get %s after delete: %d", r, code)
+		}
+	}
+	for ref, h := range holds {
+		if <-h.Done(); !h.Ended() {
+			t.Fatalf("hold of %s: the close of the node did not arrive", ref)
 		}
 	}
 	if code, _ := e.do("DELETE", "/api/v1/entrances/"+url.PathEscape("n:n1:be_ffffffffffff"), nil, nil); code != http.StatusNotFound {

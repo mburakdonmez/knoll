@@ -90,6 +90,11 @@ func notFound(format string, args ...any) *Error {
 	return apiErr(http.StatusNotFound, model.ErrNotFound, format, args...)
 }
 
+// errStops is the answer after Close.
+func errStops() *Error {
+	return apiErr(http.StatusServiceUnavailable, model.ErrUnavailable, "the hub stops")
+}
+
 // statusOf is the HTTP status of a node error, or 0.
 func statusOf(err error) int {
 	var se interface{ HTTPStatus() int }
@@ -313,7 +318,10 @@ func (m *Manager) Get(id string) (model.Forward, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f := m.findLocked(id)
-	if f == nil {
+	switch {
+	case f == nil && m.closed:
+		return model.Forward{}, errStops() // not removed by a user
+	case f == nil:
 		return model.Forward{}, notFound("no forward %s", id)
 	}
 	return m.viewLocked(f), nil
@@ -675,7 +683,7 @@ func (m *Manager) listen(f *fwd) error {
 		return nil
 	}
 	if m.closed {
-		return apiErr(http.StatusServiceUnavailable, model.ErrUnavailable, "the hub stops")
+		return errStops()
 	}
 	if f.LocalPort != 0 {
 		ln, err := listenProto(f.Protocol, f.Bind, f.LocalPort)

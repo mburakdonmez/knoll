@@ -38,6 +38,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - UI: the usage charts leave keys with Cmd, Ctrl, Alt or Shift to the browser, for example the shortcut for **Back**. Before, an arrow key with one of these keys moved the marker of the chart (#46).
 - UI: the main navigation marks **Relays** as the current page on the page of one relay and on its tabs, also in the menu of a narrow window. Before, it marked **Relays** only on the list of relays (#47).
 - UI: on the node, relay and team pages, the focus moves with the selected tab when you use the arrow keys, **Home**, **End**, **Back** or **Forward** in the tabs. On a narrow screen the tab strip scrolls to the selected tab. A click or Enter on the selected tab adds no history entry (#45).
+- `knoll den forward` and `knoll den forward --into`: when the local hub restarts, the command makes its forwards again on the same local ports and prints one line for each. A short network cut does not end `--into`. When a forward cannot come back (the port is in use, the den is stopped or gone, the den port is disabled, no permission), or when the hub does not come back in 2 minutes, the command exits with an error. Before, it ran without a listener and printed nothing while the hub was away, and ended when the hub came back (#1).
 
 ### Security
 

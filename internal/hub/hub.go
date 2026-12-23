@@ -7,6 +7,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,6 +115,7 @@ type statusError interface {
 // Hub serves the Hub API. Paths are absolute ("/api/v1/...").
 type Hub struct {
 	b             Backend
+	instance      string // Me.Instance
 	profiles      *profiles.Store
 	insecure      bool
 	log           *slog.Logger
@@ -137,7 +139,7 @@ func New(cfg Config) (*Hub, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Hub{b: cfg.Backend, profiles: ps, insecure: cfg.Insecure, log: cfg.Logger.With("component", "hub"), mux: http.NewServeMux(),
+	h := &Hub{b: cfg.Backend, instance: rand.Text(), profiles: ps, insecure: cfg.Insecure, log: cfg.Logger.With("component", "hub"), mux: http.NewServeMux(),
 		denTimeout: defaultDenTimeout, activityNodes: map[string]activityNode{}}
 	h.mux.HandleFunc("GET /api/v1/nodes", h.handleNodes)
 	h.mux.HandleFunc("GET /api/v1/dens", h.handleDens)
@@ -385,7 +387,7 @@ func serveLocal(w http.ResponseWriter, r *http.Request, h http.Handler, rest str
 }
 
 func (h *Hub) handleMe(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, model.Me{Context: "local", Version: buildinfo.Version, APIFeatures: model.HubFeatures()})
+	writeJSON(w, http.StatusOK, model.Me{Context: "local", Version: buildinfo.Version, APIFeatures: model.HubFeatures(), Instance: h.instance})
 }
 
 func nonNilLinks(l []model.NodeLink) []model.NodeLink {

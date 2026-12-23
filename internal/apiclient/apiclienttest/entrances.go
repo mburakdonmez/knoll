@@ -14,8 +14,15 @@ import (
 type entranceState struct {
 	list  []*fakeEntrance
 	reqs  []model.EntranceRequest
-	holds map[string]*websocket.Conn // entrance id -> open hold
+	holds map[string]*fakeHold // entrance id -> open hold
 	next  int
+	keep  bool // KeepUnheldEntrances
+}
+
+// fakeHold is one hold WebSocket. A closed channel ends it.
+type fakeHold struct {
+	ended chan struct{} // the entrance ended: close with status 1000
+	cut   chan struct{} // the connection is gone: no close status
 }
 
 type fakeEntrance struct {
@@ -55,6 +62,34 @@ func (h *Hub) HeldEntrances() []string {
 	return out
 }
 
+// KeepUnheldEntrances keeps an ephemeral entrance whose hold ends, like a
+// node that did not see the end of the hold yet.
+func (h *Hub) KeepUnheldEntrances() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ent.keep = true
+}
+
+// CutHolds cuts the connection of each hold, like a relay or a network that
+// goes away. The node then removes the entrances.
+func (h *Hub) CutHolds() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, hold := range h.ent.holds {
+		delete(h.ent.holds, id)
+		h.ent.list = slices.DeleteFunc(h.ent.list, func(e *fakeEntrance) bool { return e.ID == id })
+		close(hold.cut)
+	}
+}
+
+// ForgetEntrances drops each entrance and leaves its hold open, like a node
+// that restarted behind a proxy that did not see it.
+func (h *Hub) ForgetEntrances() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ent.list = nil
+}
+
 // findEntrance returns the entrance eid that listens in den b, or nil.
 func (h *Hub) findEntrance(b *model.Den, eid string) *fakeEntrance {
 	for _, e := range h.ent.list {
@@ -67,9 +102,9 @@ func (h *Hub) findEntrance(b *model.Den, eid string) *fakeEntrance {
 
 func (h *Hub) dropEntrance(e *fakeEntrance) {
 	h.ent.list = slices.DeleteFunc(h.ent.list, func(x *fakeEntrance) bool { return x == e })
-	if c := h.ent.holds[e.ID]; c != nil {
+	if hold := h.ent.holds[e.ID]; hold != nil {
 		delete(h.ent.holds, e.ID)
-		go func() { _ = c.Close(websocket.StatusNormalClosure, "entrance removed") }()
+		close(hold.ended)
 	}
 }
 
@@ -81,7 +116,7 @@ func (h *Hub) portTaken(den string, port int, proto string) bool {
 }
 
 func (h *Hub) entranceRoutes(mux *http.ServeMux) {
-	h.ent.holds = map[string]*websocket.Conn{}
+	h.ent.holds = map[string]*fakeHold{}
 	const base = "/api/v1/nodes/{node}/api/v1/dens/{id}/entrances"
 	mux.HandleFunc("GET /api/v1/nodes/{node}/api/v1/entrances", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
@@ -210,6 +245,10 @@ func (h *Hub) createEntrance(w http.ResponseWriter, r *http.Request, b *model.De
 			Message: fmt.Sprintf("port %d is in use in den %s", e.Port, b.Name)})
 		return
 	}
+	if b.State != model.StateRunning && e.Mode == model.ForwardEphemeral {
+		writeError(w, 409, model.ErrConflict, "den "+b.Name+" is "+string(b.State)+": start it first")
+		return
+	}
 	h.ent.next++
 	e.ID = fmt.Sprintf("be_%012x", h.ent.next)
 	e.State = model.ForwardListening
@@ -221,7 +260,8 @@ func (h *Hub) createEntrance(w http.ResponseWriter, r *http.Request, b *model.De
 }
 
 // holdEntrance keeps the hold WebSocket of an entrance open; its close
-// removes an ephemeral entrance.
+// removes an ephemeral entrance. Like the node, it registers the hold before
+// it accepts the WebSocket.
 func (h *Hub) holdEntrance(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	b, _ := h.lookup(r.PathValue("node"), r.PathValue("id"))
@@ -229,26 +269,37 @@ func (h *Hub) holdEntrance(w http.ResponseWriter, r *http.Request) {
 	if b != nil {
 		e = h.findEntrance(b, r.PathValue("eid"))
 	}
-	h.mu.Unlock()
 	if e == nil {
+		h.mu.Unlock()
 		writeError(w, 404, model.ErrNotFound, "no entrance "+r.PathValue("eid"))
 		return
 	}
+	hold := &fakeHold{ended: make(chan struct{}), cut: make(chan struct{})}
+	h.ent.holds[e.ID] = hold
+	h.mu.Unlock()
+	defer h.releaseHold(e, hold)
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer c.CloseNow()
-	h.mu.Lock()
-	h.ent.holds[e.ID] = c
-	h.mu.Unlock()
-	_, _, _ = c.Read(r.Context())
+	ctx := c.CloseRead(r.Context())
+	select {
+	case <-ctx.Done():
+	case <-hold.cut:
+	case <-hold.ended:
+		_ = c.Close(websocket.StatusNormalClosure, "the entrance ended")
+	}
+}
+
+func (h *Hub) releaseHold(e *fakeEntrance, hold *fakeHold) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.ent.holds[e.ID] == c {
-		delete(h.ent.holds, e.ID)
-		if e.Mode == model.ForwardEphemeral && slices.Contains(h.ent.list, e) {
-			h.dropEntrance(e)
-		}
+	if h.ent.holds[e.ID] != hold {
+		return
+	}
+	delete(h.ent.holds, e.ID)
+	if !h.ent.keep && e.Mode == model.ForwardEphemeral && slices.Contains(h.ent.list, e) {
+		h.dropEntrance(e)
 	}
 }
