@@ -24,6 +24,7 @@ import { openJobsPanel, useJobs } from '../lib/jobs'
 import { openedByHistory } from '../lib/navigation'
 import { denResources, isolationName, relativeTime } from '../lib/format'
 import { engineName } from '../lib/images'
+import { tabForKey } from '../lib/tabKeys'
 import { ActivityTab } from './den/ActivityTab'
 import { DenSecrets } from './den/DenSecrets'
 import { CloneDenDialog } from './den/CloneDenDialog'
@@ -132,17 +133,8 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
   }
 
   const onTabKey = (e: KeyboardEvent) => {
-    // With a modifier the key is a shortcut of the browser, for example Back.
-    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
-    const i = tabs.indexOf(tab)
-    let next: Tab | undefined
-    if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length]
-    else if (e.key === 'ArrowLeft') next = tabs[(i - 1 + tabs.length) % tabs.length]
-    else if (e.key === 'Home') next = tabs[0]
-    else if (e.key === 'End') next = tabs[tabs.length - 1]
-    if (!next) return
-    e.preventDefault()
-    openTab(next, true)
+    const next = tabForKey(e, tabs, tab)
+    if (next) openTab(next, true)
   }
 
   const nodeHref = `/nodes/${encodeURIComponent(nodeId)}`

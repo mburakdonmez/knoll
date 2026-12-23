@@ -8,6 +8,7 @@ import { usePoll } from '../../hooks/usePoll'
 import { isManager } from '../../lib/allowed'
 import { relayHasFeature } from '../../lib/features'
 import { plansOn } from '../../lib/seats'
+import { tabForKey } from '../../lib/tabKeys'
 import { BillingPanel } from './BillingPanel'
 import { GroupsPanel } from './GroupsPanel'
 import { InvitesPanel } from './InvitesPanel'
@@ -89,13 +90,8 @@ export function TeamPage({ relay, teamId, tab: rawTab, base }: Props) {
   }
 
   const onKey = (e: KeyboardEvent) => {
-    const i = tabs.indexOf(selected)
-    let next: Tab | undefined
-    if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length]
-    else if (e.key === 'ArrowLeft') next = tabs[(i - 1 + tabs.length) % tabs.length]
-    if (!next) return
-    e.preventDefault()
-    navigate(`${base}/${next}`)
+    const next = tabForKey(e, tabs, selected)
+    if (next && next !== selected) navigate(`${base}/${next}`)
   }
 
   const panel: PanelProps | null =

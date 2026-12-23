@@ -23,6 +23,7 @@ import { can, notAllowed } from '../lib/allowed'
 import { hasFeature } from '../lib/features'
 import { nextVersion } from '../lib/fleetUpdates'
 import { isActive, useJobs } from '../lib/jobs'
+import { tabForKey } from '../lib/tabKeys'
 import { latestUpgradeJob, openUpgradeView } from '../lib/upgrade'
 import { denHref, groupDens, nodeDensHref, nodePlace } from '../lib/dens'
 import { platform, relativeTime } from '../lib/format'
@@ -73,11 +74,8 @@ export function NodePage({ nodeRef, tab: rawTab }: { nodeRef: string; tab?: stri
   const upgradeActive = !!upgradeJob && isActive(upgradeJob)
 
   const onTabKey = (e: KeyboardEvent) => {
-    const i = TABS.indexOf(tab)
-    const next = e.key === 'ArrowRight' ? TABS[(i + 1) % TABS.length] : e.key === 'ArrowLeft' ? TABS[(i + TABS.length - 1) % TABS.length] : null
-    if (!next) return
-    e.preventDefault()
-    navigate(`${base}/${next}`)
+    const next = tabForKey(e, TABS, tab)
+    if (next && next !== tab) navigate(`${base}/${next}`)
   }
 
   return (
