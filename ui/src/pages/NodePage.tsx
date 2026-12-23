@@ -74,7 +74,8 @@ export function NodePage({ nodeRef, tab: rawTab }: { nodeRef: string; tab?: stri
   const upgradeJob = latestUpgradeJob(useJobs()?.forNode(nodeRef) ?? [])
   const upgradeActive = !!upgradeJob && isActive(upgradeJob)
 
-  const tabList = useTabFocus(tab, true)
+  const denCount = dens.data?.dens.length ?? summary?.dens.total
+  const tabList = useTabFocus(tab, denCount !== undefined)
   const onTabKey = (e: KeyboardEvent) => {
     const next = tabForKey(e, TABS, tab)
     if (next && next !== tab) navigate(`${base}/${next}`)
@@ -162,9 +163,7 @@ export function NodePage({ nodeRef, tab: rawTab }: { nodeRef: string; tab?: stri
             onClick={tab === t ? (e) => e.preventDefault() : undefined}
           >
             {TAB_LABEL[t]}
-            {t === 'dens' && (dens.data || summary) && (
-              <span className="count-pill">{dens.data ? dens.data.dens.length : summary?.dens.total}</span>
-            )}
+            {t === 'dens' && denCount !== undefined && <span className="count-pill">{denCount}</span>}
           </Link>
         ))}
       </div>

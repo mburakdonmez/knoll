@@ -111,6 +111,24 @@ const travel = async (by: 1 | -1, to: string) => {
   await waitFor(() => expect(selected().getAttribute('href')).toBe(to))
   expect(path()).toBe(to)
 }
+/** jsdom has no layout: a strip of 200 px, and tabs of 90 px that move with its scroll position. A count adds 30 px to its tab. */
+const mockLayout = () => {
+  const width = (t: Element) => (t.querySelector('.count-pill') ? 120 : 90)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const strip = this.closest('[role=tablist]')
+    if (!strip) return new DOMRect()
+    if (this === strip) return new DOMRect(15, 0, 200, 40)
+    const tabs = [...strip.children]
+    const left = tabs.slice(0, tabs.indexOf(this)).reduce((sum, t) => sum + width(t), 0)
+    return new DOMRect(15 + left - strip.scrollLeft, 0, width(this), 40)
+  })
+}
+/** A route that answers only after `reply`. */
+const late = (body: unknown) => {
+  let reply = () => {}
+  const wait = new Promise<void>((done) => (reply = done))
+  return { route: () => wait.then(() => json(200, body)), reply }
+}
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -240,21 +258,50 @@ describe.each(PAGES)('the tabs of the %s page', (_, page) => {
   })
 
   it('scroll the strip to the selected tab, on load and after a key', async () => {
-    // jsdom has no layout: a strip of 200 px, and tabs of 90 px that move with its scroll position.
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const strip = this.closest('[role=tablist]')
-      if (!strip) return new DOMRect()
-      if (this === strip) return new DOMRect(15, 0, 200, 40)
-      return new DOMRect(15 + 90 * [...strip.children].indexOf(this) - strip.scrollLeft, 0, 90, 40)
-    })
+    mockLayout()
     await open(page, `${base}/${tabs[last]}`)
     const strip = screen.getByRole('tablist')
-    expect(strip.scrollLeft).toBe(90 * tabs.length - 200)
+    const end = 90 * tabs.length - 200 + (base === '/nodes/n1' ? 30 : 0)
+    await waitFor(() => expect(strip.scrollLeft).toBe(end))
+    expect(document.activeElement).toBe(document.body)
     press('Home')
     expect(strip.scrollLeft).toBe(0)
     press('End')
-    expect(strip.scrollLeft).toBe(90 * tabs.length - 200)
+    expect(strip.scrollLeft).toBe(end)
   })
+})
+
+it('the selected tab of the team page stays in view with its focus when the Secrets tab comes later', async () => {
+  const [, team] = PAGES[2]
+  const { route, reply } = late({ ...INFO, api_features: ['secrets'] })
+  // The first request is of the app, before it shows a page.
+  const info = vi.fn(route).mockImplementationOnce(async () => json(200, INFO))
+  mockLayout()
+  await open({ ...team, routes: { ...team.routes, 'GET /api/v1/relay/info': info } }, '/teams/t1')
+  const strip = screen.getByRole('tablist')
+  selected().focus()
+  press('End')
+  const settings = selected()
+  expect(settings.textContent).toBe('Settings')
+  expect(strip.scrollLeft).toBe(250)
+  reply()
+  await screen.findByRole('tab', { name: 'Secrets' })
+  await waitFor(() => expect(strip.scrollLeft).toBe(340))
+  expect(document.activeElement).toBe(settings)
+})
+
+it('the selected tab of the node page stays in view when the count of the dens comes later', async () => {
+  const [, node] = PAGES[0]
+  const nodes = late([NODE])
+  const dens = late({ dens: [], errors: [] })
+  mockLayout()
+  await open({ ...node, routes: { ...node.routes, 'GET /api/v1/nodes': nodes.route, 'GET /api/v1/dens': dens.route } }, '/nodes/n1/settings')
+  const strip = screen.getByRole('tablist')
+  await waitFor(() => expect(strip.scrollLeft).toBe(160))
+  dens.reply()
+  await waitFor(() => expect(strip.scrollLeft).toBe(190))
+  expect(document.activeElement).toBe(document.body)
+  nodes.reply()
 })
 
 it('a click on the Plan tab keeps the billing address of the team page', async () => {

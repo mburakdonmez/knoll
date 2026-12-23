@@ -97,7 +97,7 @@ export function TeamPage({ relay, teamId, tab: rawTab, base }: Props) {
 
   const panel: PanelProps | null =
     t && user ? { relay, team: t, user, reloadTeam: team.reload, onGone, secrets, operator: !!who.data?.operator } : null
-  const tabList = useTabFocus(selected, panel !== null)
+  const tabList = useTabFocus(selected, panel ? tabs.length : 0)
 
   return (
     <div className="page team-page">
