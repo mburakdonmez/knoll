@@ -103,8 +103,8 @@ func (r *Runner) desktop(ctx context.Context, id string) (store.Record, backend.
 	return r.running(ctx, id)
 }
 
-// Start starts a stopped den and waits until it is ready. A den with
-// DeleteOnStop does not start again: it is deleted, and Start answers 404.
+// Start starts a den and waits until it is ready. In the state error the container can still run: then
+// Start only waits again. A den with DeleteOnStop whose container does not run is deleted (404).
 func (r *Runner) Start(ctx context.Context, id string) (model.Den, error) {
 	if err := r.notSnapshotting(id, true); err != nil {
 		return model.Den{}, err
@@ -126,17 +126,39 @@ func (r *Runner) Start(ctx context.Context, id string) (model.Den, error) {
 		return rec.Den, nil
 	}
 	if rec.DeleteOnStop {
-		if err := r.deleteStopped(ctx, be, rec, stoppedReason(rec, nil, nil), true); err != nil {
+		runs, err := containerRuns(ctx, be, rec)
+		if err != nil {
 			return rec.Den, err
 		}
-		return rec.Den, r.notFoundGone(ctx, id)
+		if !runs {
+			if err := r.deleteStopped(ctx, be, rec, stoppedReason(rec, nil, nil), true); err != nil {
+				return rec.Den, err
+			}
+			return rec.Den, r.notFoundGone(ctx, id)
+		}
 	}
 	err = r.start(ctx, be, &rec)
 	return rec.Den, err
 }
 
-// start starts the container of a stopped den and waits until it is
-// ready. It sets rec.State. Callers hold the lock of the den.
+// containerRuns asks the engine whether the container of a den runs. False
+// when it is gone, or when the den never had one.
+func containerRuns(ctx context.Context, be backend.Backend, rec store.Record) (bool, error) {
+	if rec.ContainerID == "" {
+		return false, nil
+	}
+	c, err := be.Inspect(ctx, rec.ContainerID)
+	if errors.Is(err, backend.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect container: %w", err)
+	}
+	return c.Running, nil
+}
+
+// start starts the container of a den and waits until it is ready. It
+// sets rec.State. Callers hold the lock of the den.
 func (r *Runner) start(ctx context.Context, be backend.Backend, rec *store.Record) error {
 	if rec.ContainerID == "" {
 		return conflict("den %s has no container; delete it and create it again", rec.Name)
@@ -145,8 +167,11 @@ func (r *Runner) start(ctx context.Context, be backend.Backend, rec *store.Recor
 	var ie *injectError
 	switch {
 	case errors.As(err, &ie):
-		// The container runs without its secrets: stop it again.
-		_ = be.Stop(r.ctx, rec.ContainerID, stopGrace)
+		// The container runs without its secrets: stop it again. With DeleteOnStop
+		// that stop would delete the den: Start leaves it, Restart deletes it with the reason.
+		if !rec.DeleteOnStop {
+			_ = be.Stop(r.ctx, rec.ContainerID, stopGrace)
+		}
 		return errorf(model.ErrUnavailable, "den %s: %v", rec.Name, err)
 	case errors.Is(err, backend.ErrNotFound):
 		rec.State, rec.Error = model.StateError, msgContainerGone
@@ -219,9 +244,7 @@ func (r *Runner) stop(ctx context.Context, be backend.Backend, rec *store.Record
 	r.closePortConns(id, 0, "", "", ReasonStopped)
 	r.entrancesDenStopped(id)
 	r.stopRecordings(id, model.StopDenStopped)
-	if rec.State == model.StateRunning {
-		r.sweepSecretFiles(ctx, be, *rec, true)
-	}
+	r.sweepSecretFiles(ctx, be, *rec, true)
 	if err := be.Stop(ctx, rec.ContainerID, stopGrace); err != nil {
 		if errors.Is(err, backend.ErrNotFound) {
 			rec.State, rec.Error = model.StateError, msgContainerGone
@@ -234,9 +257,8 @@ func (r *Runner) stop(ctx context.Context, be backend.Backend, rec *store.Record
 	return r.store.SetState(ctx, id, rec.State, "")
 }
 
-// Restart stops a running den and starts it again, as one action: a
-// den with DeleteOnStop stays. A stopped den starts. When the start
-// fails, a den with DeleteOnStop is deleted.
+// Restart stops a den whose container runs (also in the state error) and starts it again, as one
+// action: a den with DeleteOnStop stays. When the start fails, a den with DeleteOnStop is deleted.
 func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 	if err := r.notSnapshotting(id, true); err != nil {
 		return model.Den{}, err
@@ -251,10 +273,16 @@ func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 	if err != nil {
 		return rec.Den, err
 	}
+	runs := rec.State == model.StateRunning
 	switch rec.State {
 	case model.StateCreating:
 		return rec.Den, conflict("den %s is still being created", rec.Name)
-	case model.StateRunning:
+	case model.StateError:
+		if runs, err = containerRuns(ctx, be, rec); err != nil {
+			return rec.Den, err
+		}
+	}
+	if runs {
 		if err := r.stop(ctx, be, &rec); err != nil {
 			return rec.Den, err
 		}

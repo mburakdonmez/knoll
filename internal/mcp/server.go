@@ -249,8 +249,9 @@ func register(s *sdk.Server, src ClientSource) {
 	}, bind(src, deleteDen))
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name:        "start_den",
-		Description: "Start a stopped den. Files in the den are kept across stop and start.",
+		Name: "start_den",
+		Description: "Start a stopped den. Files in the den are kept across stop and start. " +
+			"A den in the state error can still run: then this waits again until it is ready, and restart_den stops it first.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, bind(src, startDen))
 
@@ -263,7 +264,7 @@ func register(s *sdk.Server, src ClientSource) {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "restart_den",
-		Description: "Stop a running den and start it again, as one action: running programs end, files are kept. A den with delete_on_stop stays.",
+		Description: "Stop a den and start it again, as one action, also in the state error: running programs end, files are kept. A den with delete_on_stop stays.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)},
 	}, bind(src, restartDen))
 

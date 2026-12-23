@@ -265,6 +265,16 @@ Failures are on stderr and in the exit code, not in the JSON.
 
 In the questions, the output lines and the errors of these commands, a control character, a Unicode format character or a line separator in a name shows as an escape, for example `\x1b`. The questions and the output lines cut a name or an id after 64 characters and show `…` there. The JSON has the name as it is.
 
+#### A den in the state error
+
+A den gets the state `error` when it is not ready in time: 3 minutes for a desktop den, 1 minute for a shell den. Its programs can still run.
+
+- `knoll den restart <den>` stops the den and starts it again.
+- `knoll den start <den>` waits for the den again. Programs that run continue.
+- `knoll den stop <den>` stops the den.
+
+On a node with Knoll 0.3.1 or older, `restart` does not stop such a den. Use `stop`, then `start`.
+
 #### Temporary dens
 
 ```sh

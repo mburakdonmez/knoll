@@ -24,14 +24,18 @@ const (
 	envVNCPassword = "KNOLL_VNC_PASSWORD"
 	envDisplay     = "KNOLL_DISPLAY"
 
-	vncPort      = 5900
-	desktopShm   = 1 << 30
-	minMemoryMB  = 64
-	maxLabelLen  = 256
-	maxLabels    = 64
-	maxEnvVars   = 256
-	knollUser    = "knoll"
-	knollHome    = "/home/knoll"
+	vncPort     = 5900
+	desktopShm  = 1 << 30
+	minMemoryMB = 64
+	maxLabelLen = 256
+	maxLabels   = 64
+	maxEnvVars  = 256
+	knollUser   = "knoll"
+	knollHome   = "/home/knoll"
+)
+
+// How long a den has to become ready. Tests make them shorter.
+var (
 	readyDesktop = 3 * time.Minute
 	readyShell   = time.Minute
 )

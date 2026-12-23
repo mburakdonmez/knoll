@@ -222,9 +222,9 @@ WARNING: A person who reaches the endpoint controls your dens. Do not serve it o
 | `export_den` | Writes a den to an archive file (`path`, absolute, on the machine of the MCP server) with its files inside and outside `/home/knoll` and its settings. Takes `node`, `den`, `path` and `live`. A running den stops for a short time during the copy, unless `live` is true. The archive has no secrets, forwards, entrances or routes. |
 | `import_den` | Makes a den from an archive file of `export_den` (`path`) and starts it. Takes `node`, `name` and `runtime`. Knoll checks the SHA-256 of each part and refuses an unknown format version; a refused archive leaves nothing. `runc` never comes from an archive. |
 | `delete_den` | Deletes a den and everything in it |
-| `start_den` | Starts a stopped den. Files stay. |
+| `start_den` | Starts a stopped den. Files stay. For a den in the state `error` that still runs, it waits again until the den is ready. |
 | `stop_den` | Stops a running den. Programs end, files stay. A den with `delete_on_stop` is deleted with its files: the result has `deleted: true`. |
-| `restart_den` | Stops a running den and starts it again, as one action. A den with `delete_on_stop` stays. |
+| `restart_den` | Stops a den and starts it again, as one action, also in the state `error`. A den with `delete_on_stop` stays. |
 | `set_delete_on_stop` | Turns `delete_on_stop` of a den on or off. On needs a running den, `manage` and `delete`. Off needs `manage`. |
 | `exec` | Runs a `command` (no shell) or a `script` (`/bin/bash -lc`) and returns the exit code, stdout and stderr |
 | `read_file` | Reads a file by absolute path. Images come back as images. The default limit is 1 MiB. Takes `as_root`. |

@@ -31,6 +31,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - The tunnel of a node uses the same path as its other requests to the relay when the path of the relay URL has an escaped slash (`%2F`) (#2).
 - CLI: Ctrl-C at a yes/no question counts as no at once. Before, the command waited for Enter.
 - Releases: **Re-run failed jobs** after the publish (for example when GHCR failed) finishes GHCR and the Homebrew tap. The job takes `SHA256SUMS` and `SHA256SUMS.sig` from the published release and checks each file against them, instead of stopping because they were missing (#8).
+- `restart` stops and starts a den in the state `error` whose container still runs, for example a den that was not ready in time. Before, the container did not stop, and the restart only waited again (#16).
+- `start` does not delete a den with **Delete when stopped** in the state `error` whose container still runs. It waits for the den again (#16).
+- UI: a den in the state `error` has **Start**, **Restart** and **Stop** on its page, and **Start** and **Stop** in the dens list. A temporary den has no **Start** there (#16).
+- UI: **Start** and **Restart** wait up to 5 minutes for the node. Before, the UI canceled the call earlier than the node, and a den that was not ready showed as running (#16).
 - UI: the page of another den starts new. Dialogs, opened tabs and terminals of the den before do not stay.
 - UI: on the den page, an arrow key that selects the **Terminal** tab keeps the focus on the tab. A click on the tab puts the focus in the terminal, as before.
 - UI: the tabs of the den, node, relay and team pages leave keys with Cmd, Ctrl, Alt or Shift to the browser, for example the shortcut for **Back**. **Home** and **End** select the first and the last tab on all four pages (#23).

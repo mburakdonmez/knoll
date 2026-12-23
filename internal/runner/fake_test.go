@@ -34,6 +34,9 @@ type fakeBackend struct {
 	volumes    map[string]map[string]string // name -> labels
 	seq        int
 	startBlock chan struct{} // when set, Start waits for it to close
+	calls      []string      // the Start ("start") and Stop ("stop") calls, in order
+	stopErr    error         // when set, Stop fails and changes nothing
+	inspectErr error         // when set, Inspect fails: the engine does not answer
 	// Image ops: buildLines are the build output; with imageBlock set, a
 	// load or build sends its name to imageWaiting and waits for imageBlock
 	// to close or for its context. A blocked load has tagged its image.
@@ -459,16 +462,24 @@ func (f *fakeBackend) Start(ctx context.Context, id string) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls = append(f.calls, "start")
 	c, ok := f.conts[id]
 	if !ok {
 		return backend.ErrNotFound
 	}
-	c.Running, c.Status, c.StartedAt = true, "running", time.Now()
+	if !c.Running { // the engine ignores the start of a running container
+		c.Running, c.Status, c.StartedAt = true, "running", time.Now()
+	}
 	return nil
 }
 
 func (f *fakeBackend) Stop(_ context.Context, id string, _ time.Duration) error {
 	f.mu.Lock()
+	f.calls = append(f.calls, "stop")
+	if err := f.stopErr; err != nil {
+		f.mu.Unlock()
+		return err
+	}
 	c, ok := f.conts[id]
 	if !ok {
 		f.mu.Unlock()
@@ -495,6 +506,9 @@ func (f *fakeBackend) Remove(_ context.Context, id string) error {
 func (f *fakeBackend) Inspect(_ context.Context, id string) (backend.Container, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.inspectErr != nil {
+		return backend.Container{}, f.inspectErr
+	}
 	c, ok := f.conts[id]
 	if !ok {
 		return backend.Container{}, backend.ErrNotFound
