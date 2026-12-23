@@ -49,17 +49,43 @@ func (c *Client) CreateLink(ctx context.Context, req model.LinkRequest) (*model.
 // SetLinkURL moves a link to a new URL of its relay and keeps its dens (local hub only).
 func (c *Client) SetLinkURL(ctx context.Context, id, relayURL string) (*model.NodeLink, error) {
 	l, err := one[model.NodeLink](ctx, c, http.MethodPatch, "/api/v1/links/"+url.PathEscape(id), model.LinkPatch{RelayURL: relayURL})
+	if err != nil {
+		return nil, c.hubTooOld(ctx, err, model.HubFeatureLinkURL, "a change of the relay URL")
+	}
+	return l, nil
+}
+
+// hubTooOld explains the 404 of an older hub: it has no endpoint of feature. Another error stays as it is.
+func (c *Client) hubTooOld(ctx context.Context, err error, feature, what string) error {
 	if !IsNotFound(err) {
-		return l, err
+		return err
 	}
-	// An older hub also answers 404: it has no such endpoint.
 	me, merr := c.Me(ctx)
-	if merr != nil || slices.Contains(me.APIFeatures, model.HubFeatureLinkURL) {
-		return nil, err
+	if merr != nil || slices.Contains(me.APIFeatures, feature) {
+		return err
 	}
-	return nil, &Error{Status: http.StatusConflict, Code: model.ErrConflict, Detail: model.DetailNeedsUpgrade,
-		Message: fmt.Sprintf("the Knoll of this machine runs %s; a change of the relay URL needs Knoll v%s or newer. Run: knoll update",
-			displayVersion(me.Version), model.HubFeatureSince[model.HubFeatureLinkURL])}
+	return &Error{Status: http.StatusConflict, Code: model.ErrConflict, Detail: model.DetailNeedsUpgrade,
+		Message: fmt.Sprintf("the Knoll of this machine runs %s; %s needs Knoll v%s or newer. Run: knoll update",
+			displayVersion(me.Version), what, model.HubFeatureSince[feature])}
+}
+
+// LostLinks lists the link ids that dens of this node have and config.json does not have (local hub only).
+// An older hub gives an error with the detail needs_upgrade.
+func (c *Client) LostLinks(ctx context.Context) ([]model.LostLink, error) {
+	l, err := list[model.LostLink](ctx, c, "/api/v1/lost-links")
+	if err != nil {
+		return nil, c.hubTooOld(ctx, err, model.HubFeatureLostLinks, "the list of the lost links")
+	}
+	return l, nil
+}
+
+// MoveLinkDens moves all dens of a lost link to a link of this node, or makes them local (local hub only).
+func (c *Client) MoveLinkDens(ctx context.Context, id string, req model.MoveDensRequest) (int, error) {
+	r, err := one[model.MoveDensResult](ctx, c, http.MethodPost, "/api/v1/lost-links/"+url.PathEscape(id)+"/move", req)
+	if err != nil {
+		return 0, c.hubTooOld(ctx, err, model.HubFeatureLostLinks, "a move of the dens of a lost link")
+	}
+	return r.Dens, nil
 }
 
 // DeleteLink unregisters this node from the team of a link (local hub only).

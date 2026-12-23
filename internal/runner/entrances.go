@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"regexp"
 	"slices"
@@ -1350,7 +1351,11 @@ func (r *Runner) checkEntrances() {
 		cancel()
 		if err != nil {
 			if r.ctx.Err() == nil {
-				r.log.Warn("check the den entrances at the relay", "link", link, "err", err)
+				level := slog.LevelWarn
+				if Code(err) == model.ErrConflict {
+					level = slog.LevelDebug // config.json lost the link: the start warned about it
+				}
+				r.log.Log(r.ctx, level, "check the den entrances at the relay", "link", link, "err", err)
 			}
 			continue
 		}

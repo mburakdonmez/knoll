@@ -209,7 +209,7 @@ func (s *Server) unshareFrom(w http.ResponseWriter, c linkCaller, id string) {
 		return
 	}
 	if id != c.link {
-		if err := s.DeleteLink(s.ctx, id); err != nil {
+		if err := s.deleteKnownLink(s.ctx, id); err != nil {
 			writeNodeError(w, err)
 			return
 		}
@@ -220,7 +220,7 @@ func (s *Server) unshareFrom(w http.ResponseWriter, c linkCaller, id string) {
 	w.WriteHeader(http.StatusNoContent)
 	_ = http.NewResponseController(w).Flush()
 	go func() {
-		if err := s.DeleteLink(s.ctx, id); err != nil {
+		if err := s.deleteKnownLink(s.ctx, id); err != nil {
 			s.log.Warn("remove the link a relay user asked to remove", "link", id, "err", err)
 		}
 	}()

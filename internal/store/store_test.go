@@ -190,6 +190,12 @@ func TestMigratesOldDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	old.Close()
+	if uses, err := LinkUses(context.Background(), path); err != nil || len(uses) != 0 {
+		t.Fatalf("links of an old database: %+v, %v", uses, err)
+	}
+	if n, local, err := AssignFirstLink(context.Background(), path, "l1"); err != nil || n != 1 || local != 0 {
+		t.Fatalf("assign link: %d %d %v", n, local, err)
+	}
 
 	s, err := Open(path)
 	if err != nil {
@@ -213,17 +219,11 @@ func TestMigratesOldDatabase(t *testing.T) {
 	if r, _ = s.Get(context.Background(), r.ID); r.Engine != model.EngineBuiltin {
 		t.Fatalf("engine not stored: %q", r.Engine)
 	}
-	if r.LinkID != "" {
-		t.Fatalf("old rows have no link, got %q", r.LinkID)
-	}
-	if n, err := s.AssignLink(context.Background(), "l1"); err != nil || n != 1 {
-		t.Fatalf("assign link: %d %v", n, err)
-	}
-	if n, _ := s.AssignLink(context.Background(), "l2"); n != 0 {
-		t.Fatalf("assign link moved %d dens of another link", n)
-	}
-	if r, _ = s.Get(context.Background(), r.ID); r.LinkID != "l1" || r.Labels["knoll.link"] != "l1" {
+	if r.LinkID != "l1" || r.Labels["knoll.link"] != "l1" {
 		t.Fatalf("link not stored: %q %v", r.LinkID, r.Labels)
+	}
+	if n, local, err := AssignFirstLink(context.Background(), path, "l2"); err != nil || n != 0 || local != 0 {
+		t.Fatalf("a second assign link: %d %d %v", n, local, err)
 	}
 }
 
@@ -261,5 +261,52 @@ func TestTouchSetsLastActiveAtAndUpdateKeepsIt(t *testing.T) {
 	}
 	if err := s.Touch(ctx, "bbbbbbbbbbbb", at); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("touch of a missing den: %v", err)
+	}
+}
+
+// LinkUses reads the links of the dens without a runner, also from a file of an older Knoll without removed_links.
+func TestLinkUses(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTemp(t)
+	defer s.Close()
+	for id, link := range map[string]string{"aaaaaaaaaaaa": "l1", "bbbbbbbbbbbb": "l1", "cccccccccccc": "l2", "dddddddddddd": ""} {
+		r := sample(id, id)
+		r.LinkID = link
+		if err := s.Insert(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := s.AddRemovedLink(ctx, "l2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uses, err := LinkUses(ctx, path)
+	if err != nil || len(uses) != 2 || uses[0] != (LinkUse{"l1", 2, false}) || uses[1] != (LinkUse{"l2", 1, true}) {
+		t.Fatalf("uses %+v, %v", uses, err)
+	}
+	if err := s.EndRemovedLink(ctx, "l2"); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.RemovedLinks(ctx); err != nil || len(ids) != 1 {
+		t.Fatalf("a den of l2 is there, rows %v, %v", ids, err)
+	}
+	if err := s.Delete(ctx, "cccccccccccc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EndRemovedLink(ctx, "l2"); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.RemovedLinks(ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("rows %v, %v", ids, err)
+	}
+	if _, err := s.db.Exec(`DROP TABLE removed_links`); err != nil {
+		t.Fatal(err)
+	}
+	if uses, err := LinkUses(ctx, path); err != nil || len(uses) != 1 || uses[0] != (LinkUse{"l1", 2, false}) {
+		t.Fatalf("uses of an old file %+v, %v", uses, err)
+	}
+	if uses, err := LinkUses(ctx, path+".none"); err != nil || uses != nil {
+		t.Fatalf("uses of a missing file %+v, %v", uses, err)
 	}
 }

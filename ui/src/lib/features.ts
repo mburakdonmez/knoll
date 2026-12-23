@@ -85,6 +85,8 @@ export const HUB_FEATURE_SINCE: Record<string, string> = {
   upgrade_all: '0.2.31',
   /** PATCH /api/v1/links/{id}: change the relay URL of a link. */
   link_url: '0.3.2',
+  /** /api/v1/lost-links: the dens whose link is not in config.json. */
+  lost_links: '0.3.2',
 }
 
 /** The newest version that did not report api_features; a development build without the list gets its features. */

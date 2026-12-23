@@ -37,6 +37,10 @@ func (b hubBackend) CreateLink(context.Context, model.LinkRequest) (model.NodeLi
 func (b hubBackend) SetLinkURL(context.Context, string, string) (model.NodeLink, error) {
 	return model.NodeLink{}, nil
 }
+func (b hubBackend) LostLinks(context.Context) ([]model.LostLink, error) { return nil, nil }
+func (b hubBackend) MoveLinkDens(context.Context, string, model.MoveDensRequest) (int, error) {
+	return 0, nil
+}
 func (b hubBackend) DeleteLink(context.Context, string) error         { return nil }
 func (b hubBackend) DeleteProfileLinks(context.Context, string) error { return nil }
 func (b hubBackend) Updater() hub.Updater                             { return nil }

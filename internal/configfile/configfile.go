@@ -46,6 +46,9 @@ func read(path string) (map[string]json.RawMessage, error) {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	if raw == nil { // the file is the word null
+		raw = map[string]json.RawMessage{}
+	}
 	return raw, nil
 }
 

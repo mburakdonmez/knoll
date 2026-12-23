@@ -128,6 +128,7 @@ CAUTION: `knoll link rm` deletes all dens of the link, with all files in them. Y
 
 In the local UI, **Settings** → **This machine** → **Shared with** shows the same list, with the state of each tunnel. **Share this machine with a team** adds a link, with a profile and team or with a pairing code. **Change URL** does the same as `knoll link set-url`. **Remove** shows the number of dens that it deletes.
 
+Only a removal deletes the dens of a link. When `config.json` loses a link, Knoll keeps its dens. `knoll link ls` and **Shared with** show them, with the ways to move or delete them. See [Dens without a link](cli.md#dens-without-a-link).
 
 When `knoll serve` runs, link changes apply at once. Else the next `knoll serve` connects the links.
 

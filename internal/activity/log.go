@@ -93,7 +93,8 @@ CREATE TABLE IF NOT EXISTS dens (
 	settings   TEXT NOT NULL,
 	seq        INTEGER NOT NULL DEFAULT 0,
 	deleted_at INTEGER NOT NULL DEFAULT 0,
-	paused     TEXT NOT NULL DEFAULT ''
+	paused     TEXT NOT NULL DEFAULT '',
+	link_seq   INTEGER NOT NULL DEFAULT 0 -- the link sees only the entries after this seq (SetLink)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`
 
@@ -109,6 +110,7 @@ type chainState struct {
 type denState struct {
 	name     string
 	link     string
+	linkSeq  int64
 	settings model.ActivitySettings
 	seq      int64
 	deleted  time.Time
@@ -170,7 +172,7 @@ func Open(o Options) (*Log, error) {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", o.Path, err)
 	}
-	if err := addFormatColumn(db); err != nil {
+	if err := addColumns(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", o.Path, err)
 	}
@@ -208,14 +210,21 @@ func Open(o Options) (*Log, error) {
 	return l, nil
 }
 
-// addFormatColumn adds events.fmt to a log of a Knoll before compression; its rows are plain.
-func addFormatColumn(db *sql.DB) error {
-	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('events') WHERE name = 'fmt'`).Scan(&n); err != nil || n > 0 {
-		return err
+// addColumns adds the columns of newer versions: events.fmt (compression, old rows are plain) and dens.link_seq.
+func addColumns(db *sql.DB) error {
+	for _, c := range []struct{ table, name string }{{"events", "fmt"}, {"dens", "link_seq"}} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.name).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.name + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
 	}
-	_, err := db.Exec(`ALTER TABLE events ADD COLUMN fmt INTEGER NOT NULL DEFAULT 0`)
-	return err
+	return nil
 }
 
 // Close writes what is queued and closes the database.
@@ -239,7 +248,7 @@ func (l *Log) load() error {
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	rows, err := l.db.Query(`SELECT id, name, link_id, settings, seq, deleted_at, paused FROM dens`)
+	rows, err := l.db.Query(`SELECT id, name, link_id, settings, seq, deleted_at, paused, link_seq FROM dens`)
 	if err != nil {
 		return err
 	}
@@ -247,7 +256,7 @@ func (l *Log) load() error {
 		var id, settings string
 		var deleted int64
 		b := &denState{}
-		if err := rows.Scan(&id, &b.name, &b.link, &settings, &b.seq, &deleted, &b.paused); err != nil {
+		if err := rows.Scan(&id, &b.name, &b.link, &settings, &b.seq, &deleted, &b.paused, &b.linkSeq); err != nil {
 			rows.Close()
 			return err
 		}
@@ -370,6 +379,34 @@ func (l *Log) Scope(id string) (link, name string, ok bool) {
 		return "", "", false
 	}
 	return b.link, b.name, true
+}
+
+// LinkSeq is the seq of the last entry that the link of den id may not read (0: none, see SetLink).
+func (l *Log) LinkSeq(id string) int64 {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if b := l.dens[id]; b != nil {
+		return b.linkSeq
+	}
+	return 0
+}
+
+// SetLink moves the log of den id to another link. All entries stay. The callers of the new link read
+// only the entries after the move: the older ones have names, addresses and input of other people.
+func (l *Log) SetLink(id, link string) error {
+	return l.do(func(tx *sql.Tx) error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		b := l.dens[id]
+		if b == nil {
+			return ErrUnknown
+		}
+		if _, err := tx.Exec(`UPDATE dens SET link_id = ?, link_seq = ? WHERE id = ?`, link, b.seq, id); err != nil {
+			return err
+		}
+		b.link, b.linkSeq = link, b.seq
+		return nil
+	})
 }
 
 // Mode is the mode of den id ("" when unknown).

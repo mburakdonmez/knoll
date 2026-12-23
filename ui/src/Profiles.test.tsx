@@ -385,4 +385,53 @@ describe('links', () => {
     fireEvent.click(confirm)
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/links/l1')).toBe(true))
   })
+
+  it('a lost link shows what happened, moves to the selected team and deletes only with the typed id', async () => {
+    let lost = [
+      { id: 'x1', dens: 2 },
+      { id: 'x2', dens: 1, removed: true },
+    ]
+    const calls = localApp('/settings', {
+      'GET /api/v1/profiles': () => json(200, []),
+      'GET /api/v1/links': () => json(200, [link]),
+      'GET /api/v1/lost-links': () => json(200, lost),
+      'POST /api/v1/lost-links/x1/move': () => {
+        lost = lost.slice(1)
+        return json(200, { dens: 2 })
+      },
+      'DELETE /api/v1/links/x2': () => {
+        lost = []
+        return new Response(null, { status: 204 })
+      },
+    })
+    const notice = await screen.findByRole('region', { name: 'Dens without a link' })
+    expect(within(notice).getByText(/restore the config\.json/)).toBeTruthy()
+    expect(within(notice).getByText('Knoll keeps the dens.')).toBeTruthy()
+    expect(within(notice).getByText(/next start of Knoll deletes its dens/)).toBeTruthy()
+
+    fireEvent.click(within(notice).getByRole('button', { name: 'Move the dens of link x1' }))
+    const move = screen.getByRole('dialog', { name: 'Move dens' })
+    const go = within(move).getByRole('button', { name: 'Move the dens' }) as HTMLButtonElement
+    expect(go.disabled).toBe(true)
+    const select = within(move).getByRole('combobox', { name: 'Move to' })
+    fireEvent.change(select, { target: { value: 'local' } })
+    expect(within(move).getByText(/No team sees them/)).toBeTruthy()
+    expect(within(move).queryByText(/must be stopped/)).toBeNull()
+    expect(within(move).getByText(/detaches the team secrets.*Secret values in files and in environment variables stay in the dens/)).toBeTruthy()
+    fireEvent.change(select, { target: { value: 'l1' } })
+    expect(within(move).getByText('The members of Acme can then use these dens')).toBeTruthy()
+    expect(within(move).getByText(/All these dens must be stopped/)).toBeTruthy()
+    fireEvent.click(go)
+    await waitFor(() => expect(within(notice).queryByRole('button', { name: 'Move the dens of link x1' })).toBeNull())
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ to: 'l1' }])
+
+    fireEvent.click(within(notice).getByRole('button', { name: 'Delete the dens of link x2' }))
+    const del = screen.getByRole('dialog', { name: 'Delete dens' })
+    const confirm = within(del).getByRole('button', { name: 'Delete the den' }) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    fireEvent.change(within(del).getByRole('textbox'), { target: { value: 'x2' } })
+    fireEvent.click(confirm)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Dens without a link' })).toBeNull())
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/links/x2')).toBe(true)
+  })
 })

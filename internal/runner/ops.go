@@ -444,6 +444,14 @@ func (r *Runner) Update(ctx context.Context, id string, req model.UpdateDenReque
 	return rec.Den, true, nil
 }
 
+type reachableOnlyKey struct{}
+
+// WithReachableOnly makes Delete fail for a den whose engine does not answer. Without it, Delete then
+// forgets the den, and its container comes back as a den with the same link when the engine is back.
+func WithReachableOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reachableOnlyKey{}, true)
+}
+
 // Delete removes the container of a den (cancelling a creation in
 // progress) and forgets the den.
 func (r *Runner) Delete(ctx context.Context, id string) error {
@@ -465,6 +473,9 @@ func (r *Runner) Delete(ctx context.Context, id string) error {
 	}
 	_, be, _, err := r.engineBackend(ctx, rec.Engine)
 	if err != nil {
+		if ctx.Value(reachableOnlyKey{}) != nil {
+			return err
+		}
 		// The other engine is gone or down. Forget the den; if its container
 		// still exists there, reconcile adopts it again when that engine is back.
 		r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", id, "engine", rec.Engine, "err", err)

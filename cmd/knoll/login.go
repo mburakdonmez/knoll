@@ -449,6 +449,20 @@ func signOut(ctx context.Context, hub *apiclient.Client, store *profiles.Store, 
 	return warn
 }
 
+// noteAfterSignOut returns noteWaitingDens for the links that get lost after this call: with --yes, a sign-out
+// does not read the links of the profile. Without a hub, the links stay.
+func noteAfterSignOut(ctx context.Context, cmd *cobra.Command, hub *apiclient.Client) func() {
+	if hub == nil {
+		return func() {}
+	}
+	before, _ := lostLinks(ctx, hub, "") // after an error, the note also names older lost links
+	return func() {
+		noteWaitingDens(ctx, cmd, hub, func(id string) bool {
+			return !slices.ContainsFunc(before, func(l model.LostLink) bool { return l.ID == id })
+		})
+	}
+}
+
 // signOutError names the profile of an error. The text can come from a relay.
 func signOutError(profile string, err error) error {
 	return visibleError{fmt.Errorf("%s: %w", profile, err)}
@@ -488,6 +502,7 @@ An API token profile is only removed: revoke the token with "knoll token rm".`,
 			if err != nil {
 				return err
 			}
+			defer noteAfterSignOut(ctx, cmd, hub)()
 			var errs []error
 			var done []string
 			for _, p := range targets {
@@ -742,6 +757,7 @@ func profileCommand() *cobra.Command {
 			if err != nil {
 				return errors.Join(append(errs, err)...)
 			}
+			defer noteAfterSignOut(ctx, cmd, hub)()
 			for _, p := range targets {
 				if err := signOut(ctx, hub, store, p, counted); err != nil {
 					errs = append(errs, signOutError(p.Name, err))

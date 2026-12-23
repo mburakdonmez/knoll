@@ -73,10 +73,12 @@ CREATE TABLE IF NOT EXISTS dens (
 	delete_on_stop INTEGER NOT NULL DEFAULT 0
 );`
 
+const addLinkColumn = `ALTER TABLE dens ADD COLUMN link_id TEXT NOT NULL DEFAULT ''`
+
 // migrations add columns to databases created by older builds.
 var migrations = []struct{ column, ddl string }{
 	{"engine", `ALTER TABLE dens ADD COLUMN engine TEXT NOT NULL DEFAULT 'docker'`},
-	{"link_id", `ALTER TABLE dens ADD COLUMN link_id TEXT NOT NULL DEFAULT ''`},
+	{"link_id", addLinkColumn},
 	{"last_active_at", `ALTER TABLE dens ADD COLUMN last_active_at TEXT NOT NULL DEFAULT ''`},
 	{"secrets", `ALTER TABLE dens ADD COLUMN secrets TEXT NOT NULL DEFAULT '[]'`},
 	{"secrets_grant", `ALTER TABLE dens ADD COLUMN secrets_grant TEXT NOT NULL DEFAULT ''`},
@@ -93,7 +95,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema); err != nil {
+	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + removedLinkSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
@@ -198,6 +200,13 @@ func (s *Store) SetState(ctx context.Context, id string, state model.DenState, m
 	return nil
 }
 
+// SetContainer changes only the container, the state and the error of a den. The engine sync uses it: it
+// holds no lock of the den, so a full Update with its older copy could undo another change.
+func (s *Store) SetContainer(ctx context.Context, id, containerID string, state model.DenState, msg string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE dens SET container_id=?, state=?, error=? WHERE id=?`, containerID, string(state), msg, id)
+	return err
+}
+
 // Touch sets the last use of a den.
 func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE dens SET last_active_at=? WHERE id=?`, at.UTC().Format(time.RFC3339Nano), id)
@@ -210,15 +219,50 @@ func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
 	return nil
 }
 
-// AssignLink moves every den without a link to linkID (upgrade of a
-// node that served one relay before links existed). It returns the count.
-func (s *Store) AssignLink(ctx context.Context, linkID string) (int, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE dens SET link_id=?, labels=json_set(labels, '$."knoll.link"', ?) WHERE link_id=''`, linkID, linkID)
+// AssignFirstLink gives every den in the database at path to linkID, in the first migration of a node to node
+// links. The proof that this is the first one is the missing column link_id: every version with node links adds
+// it. The column and the dens change in one transaction, so a stop leaves both or none. In a database that has
+// the column, it changes nothing and returns the number of dens without a link as local. Open adds the column,
+// so the migration must come before each Open.
+func AssignFirstLink(ctx context.Context, path, linkID string) (moved, local int, err error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw&_txlock=immediate&_pragma=busy_timeout(5000)")
 	if err != nil {
-		return 0, err
+		return 0, 0, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer tx.Rollback()
+	columns, has, err := linkColumn(ctx, tx)
+	if err != nil || columns == 0 { // no table: no dens
+		return 0, 0, err
+	}
+	if has {
+		err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM dens WHERE link_id=''`).Scan(&local)
+		return 0, local, err
+	}
+	if _, err := tx.ExecContext(ctx, addLinkColumn); err != nil {
+		return 0, 0, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE dens SET link_id=?1, labels=json_set(labels, '$."knoll.link"', ?1)`, linkID)
+	if err != nil {
+		return 0, 0, err
 	}
 	n, err := res.RowsAffected()
-	return int(n), err
+	if err != nil {
+		return 0, 0, err
+	}
+	return int(n), 0, tx.Commit()
+}
+
+// linkColumn counts the columns of the table dens (0: no table) and tells if one is link_id.
+func linkColumn(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}) (columns int, has bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(name='link_id'), 0) FROM pragma_table_info('dens')`).Scan(&columns, &has)
+	return columns, has, err
 }
 
 // Delete forgets a den. Its history stays MetricsKeepDeleted, with the

@@ -62,3 +62,18 @@ func TestReadMissingAndBroken(t *testing.T) {
 		t.Fatal("Update overwrote a broken file")
 	}
 }
+
+// A file with the word null has no keys, and a write to it works.
+func TestNullFile(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(Path(home), []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Set(home, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	var a int
+	if ok, err := Get(home, "a", &a); !ok || err != nil || a != 1 {
+		t.Fatalf("a = %d, %v, %v", a, ok, err)
+	}
+}

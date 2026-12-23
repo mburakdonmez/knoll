@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/mburakdonmez/knoll"
-	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
 	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/forward"
@@ -37,6 +36,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/profiles"
 	"github.com/mburakdonmez/knoll/internal/relay"
 	"github.com/mburakdonmez/knoll/internal/runner"
+	"github.com/mburakdonmez/knoll/internal/store"
 	"github.com/mburakdonmez/knoll/internal/tunnel"
 	"github.com/mburakdonmez/knoll/internal/update"
 	"github.com/mburakdonmez/knoll/internal/web"
@@ -755,9 +755,22 @@ func (s *Server) reloadLinks() error {
 		return err
 	}
 	s.mu.Lock()
+	old := s.links
 	s.links = fc.Links
 	s.mu.Unlock()
 	s.setTunnels()
+	// A link that comes back, for example with a restored file, keeps its dens: a removal that waits ends.
+	var back []string
+	for _, l := range fc.Links {
+		if !hasLink(old, l.ID) {
+			back = append(back, l.ID)
+		}
+	}
+	if len(back) > 0 {
+		if err := deleteRemovedLinks(s.ctx, s.home, back...); err != nil {
+			s.log.Warn("keep the dens of a link that is back", "links", back, "err", err)
+		}
+	}
 	return nil
 }
 
@@ -828,7 +841,7 @@ func (s *Server) SetLinkURL(ctx context.Context, id, relayURL string) (model.Nod
 }
 
 // DeleteLink implements hub.Backend: unregister the node from the link's
-// team, close the tunnel and delete the link's dens.
+// team, close the tunnel and delete the link's dens. A lost link has only dens.
 func (s *Server) DeleteLink(ctx context.Context, id string) error {
 	s.linkMu.Lock()
 	defer s.linkMu.Unlock()
@@ -836,32 +849,24 @@ func (s *Server) DeleteLink(ctx context.Context, id string) error {
 }
 
 func (s *Server) deleteLink(ctx context.Context, id string) error {
-	if err := s.reloadLinks(); err != nil {
-		return err
-	}
 	s.mu.Lock()
-	var l *StoredLink
-	for i := range s.links {
-		if s.links[i].ID == id {
-			c := s.links[i]
-			l = &c
-		}
-	}
 	insecure := s.cfg.InsecureRelay
 	s.mu.Unlock()
-	if l == nil {
-		return hub.NotFound("no link %q", id)
-	}
-	if err := unregisterLink(ctx, s.home, insecure, *l); err != nil {
-		s.log.Warn("unregister link on the relay; removing it here anyway", "link", id, "relay", l.RelayURL, "err", err)
-	}
-	if err := dropLink(s.home, id); err != nil {
+	noProof, err := removeLink(ctx, s.home, insecure, id)
+	if err != nil {
 		return err
 	}
 	if err := s.reloadLinks(); err != nil {
-		return err
+		return errors.Join(err, noProof)
 	}
-	return s.deleteLinkDens(ctx, id)
+	err = s.deleteLinkDens(ctx, id)
+	if noProof != nil {
+		if lost, lerr := findLostLink(ctx, s.home, id); lost != nil || lerr != nil {
+			return errors.Join(err, noProof) // no start deletes the dens that stay
+		}
+		s.log.Warn("the removal of a link has no proof in knoll.db, but no den of the link is left", "link", id, "err", noProof)
+	}
+	return err
 }
 
 // DeleteProfileLinks implements hub.Backend.
@@ -886,6 +891,11 @@ func (s *Server) DeleteProfileLinks(ctx context.Context, profile string) error {
 	return errors.Join(errs...)
 }
 
+// nodeCallError is an error answer of the local Node API.
+type nodeCallError struct{ detail, msg string }
+
+func (e *nodeCallError) Error() string { return e.msg }
+
 // nodeCall calls the local Node API in ctx (which carries the link scope).
 func (s *Server) nodeCall(ctx context.Context, method, path string, out any) error {
 	_, h := s.LocalNode()
@@ -899,7 +909,10 @@ func (s *Server) nodeCall(ctx context.Context, method, path string, out any) err
 	rec := &recorder{header: http.Header{}, status: http.StatusOK}
 	h.ServeHTTP(rec, req)
 	if rec.status >= 300 {
-		return fmt.Errorf("%s %s: status %d: %s", method, path, rec.status, strings.TrimSpace(rec.body.String()))
+		var body model.ErrorBody
+		_ = json.Unmarshal(rec.body.Bytes(), &body)
+		return &nodeCallError{detail: body.Error.Detail,
+			msg: fmt.Sprintf("%s %s: status %d: %s", method, path, rec.status, strings.TrimSpace(rec.body.String()))}
 	}
 	if out != nil {
 		return json.Unmarshal(rec.body.Bytes(), out)
@@ -907,13 +920,18 @@ func (s *Server) nodeCall(ctx context.Context, method, path string, out any) err
 	return nil
 }
 
-// deleteLinkDens deletes the dens that link id sees. Without a
-// runner they go at the next start (deleteOrphans).
+// deleteLinkDens deletes the dens of the removed link id, then its proof
+// when no den is left. What it cannot delete now goes at the next start
+// (deleteOrphans), for example without a runner. It stops when config.json
+// has the link again, or when it cannot read the file.
 func (s *Server) deleteLinkDens(ctx context.Context, id string) error {
+	if id == "" || id == HostLinkID {
+		return fmt.Errorf("%q is not the id of a node link", id) // the scope "" has every local den
+	}
 	if _, h := s.LocalNode(); h == nil {
 		return nil
 	}
-	ctx = runner.WithLink(ctx, id)
+	ctx = runner.WithReachableOnly(runner.WithLink(ctx, id))
 	var list []model.Den
 	if err := s.nodeCall(ctx, http.MethodGet, "/api/v1/dens", &list); err != nil {
 		s.log.Warn("list dens of a removed link; they are deleted at the next start", "link", id, "err", err)
@@ -921,9 +939,24 @@ func (s *Server) deleteLinkDens(ctx context.Context, id string) error {
 	}
 	var errs []error
 	for _, b := range list {
-		if err := s.nodeCall(ctx, http.MethodDelete, "/api/v1/dens/"+url.PathEscape(b.ID), nil); err != nil {
-			errs = append(errs, err)
+		fc, err := ReadFileConfig(s.home)
+		if err != nil {
+			return errors.Join(append(errs, fmt.Errorf("the other dens of link %s stay, because Knoll cannot read config.json: %w", id, err))...)
 		}
+		if hasLink(fc.Links, id) {
+			back := hub.Conflict("config.json has link %s again, so the other dens of the link stay", id)
+			return errors.Join(append(errs, back, deleteRemovedLinks(ctx, s.home, id))...)
+		}
+		err = s.nodeCall(ctx, http.MethodDelete, "/api/v1/dens/"+url.PathEscape(b.ID), nil)
+		var ne *nodeCallError
+		if errors.As(err, &ne) && ne.detail == model.DetailEngineNotReady {
+			s.log.Warn("the runtime of a den of a removed link does not run; the next start deletes the den", "link", id, "den", b.ID)
+			continue
+		}
+		errs = append(errs, err)
+	}
+	if err := withStore(s.home, func(st *store.Store) error { return st.EndRemovedLink(ctx, id) }); err != nil {
+		s.log.Warn("end the removal of a link; the next start tries again", "link", id, "err", err)
 	}
 	return errors.Join(errs...)
 }
@@ -1003,32 +1036,6 @@ func (s *Server) fillTeamsOnce(ctx context.Context) (done bool) {
 		return false
 	}
 	return done
-}
-
-// deleteOrphans deletes dens of links that no longer exist, for example
-// after `knoll link rm` while no server ran.
-func (s *Server) deleteOrphans(ctx context.Context) {
-	var list []model.Den
-	if err := s.nodeCall(ctx, http.MethodGet, "/api/v1/dens", &list); err != nil {
-		s.log.Debug("no orphan check", "err", err)
-		return
-	}
-	s.mu.Lock()
-	known := map[string]bool{HostLinkID: true}
-	for _, l := range s.links {
-		known[l.ID] = true
-	}
-	s.mu.Unlock()
-	for _, b := range list {
-		link := b.Labels[backend.LabelLink]
-		if link == "" || known[link] {
-			continue
-		}
-		s.log.Info("deleting a den of a removed link", "den", b.ID, "link", link)
-		if err := s.nodeCall(ctx, http.MethodDelete, "/api/v1/dens/"+url.PathEscape(b.ID), nil); err != nil {
-			s.log.Warn("delete den of a removed link", "den", b.ID, "err", err)
-		}
-	}
 }
 
 // UpdateSettings implements hub.Backend. Nil pointers and empty strings

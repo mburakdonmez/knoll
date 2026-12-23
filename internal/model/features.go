@@ -175,7 +175,8 @@ const (
 	HubFeatureUDP       = "udp"       // ForwardRequest.protocol and EntranceRequest.protocol udp
 	// HubFeatureUpgradeAll: /api/v1/updates/all... (upgrade every node, relay host and this machine).
 	HubFeatureUpgradeAll = "upgrade_all"
-	HubFeatureLinkURL    = "link_url" // PATCH /api/v1/links/{id}
+	HubFeatureLinkURL    = "link_url"   // PATCH /api/v1/links/{id}
+	HubFeatureLostLinks  = "lost_links" // /api/v1/lost-links...
 )
 
 // HubFeatureSince is NodeFeatureSince for local hubs.
@@ -186,6 +187,7 @@ var HubFeatureSince = map[string]string{
 	HubFeatureUDP:        "0.2.21",
 	HubFeatureUpgradeAll: "0.2.31",
 	HubFeatureLinkURL:    "0.3.2",
+	HubFeatureLostLinks:  "0.3.2",
 }
 
 // HubFeatures are the local hub features of this build, sorted.

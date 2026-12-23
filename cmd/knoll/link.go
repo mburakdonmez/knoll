@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -35,22 +36,26 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 	ls := &cobra.Command{
 		Use:     "ls",
 		Aliases: []string{"list"},
-		Short:   "List the links of this node",
-		Args:    cobra.NoArgs,
+		Short:   "List the links of this node, and the lost links",
+		Long: `Shows the links of this node. After them, it shows the lost links: dens of this
+node belong to them, but config.json does not have them, for example after a
+restore of an older file. Knoll keeps these dens.
+
+--json prints only the links.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
 			var links []model.NodeLink
-			var err error
-			running := false
-			if hub := localHub(ctx); hub != nil {
+			hub := localHub(ctx)
+			home, err := homePath()
+			if err != nil {
+				return err
+			}
+			running := hub != nil
+			if running {
 				links, err = hub.Links(ctx)
-				running = true
 			} else {
-				home, herr := homePath()
-				if herr != nil {
-					return herr
-				}
 				links, err = server.ReadLinks(home)
 			}
 			if err != nil {
@@ -59,6 +64,13 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), emptyIfNil(links))
 			}
+			defer func() {
+				lost, err := lostLinks(ctx, hub, home)
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Knoll cannot look for lost links: %v\n", err)
+				}
+				printLostLinks(cmd.OutOrStdout(), lost)
+			}()
 			if len(links) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No links. Add one with `knoll link add`.")
 				return nil
@@ -76,7 +88,7 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 						status += ": " + l.Error
 					}
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", l.ID, l.RelayURL, dash(l.TeamName), l.NodeID, dash(l.Profile), status)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", l.ID, l.RelayURL, label(dash(l.TeamName)), l.NodeID, dash(l.Profile), visible(status))
 			}
 			return tw.Flush()
 		},
@@ -146,7 +158,7 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), l)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Linked this node to team %s on %s (link %s).\n", dash(l.TeamName), l.RelayURL, l.ID)
+			fmt.Fprintf(cmd.OutOrStdout(), "Linked this node to team %s on %s (link %s).\n", label(dash(l.TeamName)), l.RelayURL, l.ID)
 			return nil
 		},
 	}
@@ -220,6 +232,9 @@ and deletes their dens.`,
 with all files in them. You cannot undo this. The command shows the number of
 dens and asks first.
 
+For a lost link (see "knoll link ls"), the command only deletes its dens. To
+keep them, use "knoll link move-dens".
+
 To change only the URL of the relay, use "knoll link set-url". It keeps the dens.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -239,6 +254,7 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 				if err := hub.DeleteLink(ctx, args[0]); err != nil {
 					return err
 				}
+				defer noteWaitingDens(ctx, cmd, hub, func(id string) bool { return id == args[0] })
 			} else {
 				home, err := homePath()
 				if err != nil {
@@ -258,8 +274,160 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 	}
 	rm.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
 	rm.Flags().BoolVar(&insecure, "insecure-relay", false, insecureHelp)
-	cmd.AddCommand(ls, add, setURL, rm)
+	cmd.AddCommand(ls, add, setURL, rm, moveDensCommand())
 	return cmd
+}
+
+// lostLinks are the lost links of the running hub, or of home when no server runs (hub is nil).
+// A hub that is too old to know them has none.
+func lostLinks(ctx context.Context, hub *apiclient.Client, home string) ([]model.LostLink, error) {
+	if hub == nil {
+		return server.LostLinks(ctx, home)
+	}
+	lost, err := hub.LostLinks(ctx)
+	if apiclient.IsNeedsUpgrade(err) {
+		return nil, nil
+	}
+	return lost, err
+}
+
+// noteWaitingDens says on stderr when dens of links that this command removed are still there. The removal is
+// done, so an error of this check is no error of the command.
+func noteWaitingDens(ctx context.Context, cmd *cobra.Command, hub *apiclient.Client, removedNow func(id string) bool) {
+	lost, err := lostLinks(ctx, hub, "")
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Knoll cannot make sure that the dens of the removed links are gone: %v\nRun `knoll link ls` to see them.\n", err)
+		return
+	}
+	for _, l := range lost {
+		if !removedNow(l.ID) {
+			continue
+		}
+		id, them := visible(l.ID), pronoun(l.Dens)
+		next := fmt.Sprintf("Knoll keeps %s as a lost link. To delete %s, run `knoll link rm %s`.", them, them, id)
+		if l.Removed {
+			next = "The next start of `knoll serve` deletes " + them + "."
+		}
+		fmt.Fprintln(cmd.ErrOrStderr(), densOfLink(l.Dens, "link "+id)+next)
+	}
+}
+
+func pronoun(dens int) string {
+	if dens == 1 {
+		return "it"
+	}
+	return "them"
+}
+
+func printLostLinks(w io.Writer, lost []model.LostLink) {
+	if len(lost) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nLost links: dens of this machine belong to them, but config.json does not have them.")
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tDENS\tSTATUS")
+	for _, l := range lost {
+		status := "lost: Knoll keeps the dens"
+		if l.Removed {
+			status = "removed: the next start of `knoll serve` deletes the dens"
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s\n", visible(l.ID), l.Dens, status)
+	}
+	tw.Flush()
+	fmt.Fprint(w, `
+To keep the dens, restore the config.json that has the link, or move them:
+  knoll link move-dens <lost id> --to <link id>
+  knoll link move-dens <lost id> --local
+To delete the dens: knoll link rm <lost id>
+`)
+}
+
+func moveDensCommand() *cobra.Command {
+	var to string
+	var local, yes bool
+	cmd := &cobra.Command{
+		Use:   "move-dens <lost link id> (--to <link id> | --local)",
+		Short: "Move the dens of a lost link to a link of this node, or make them local",
+		Long: `A lost link is a link id that dens of this node have, but that config.json does
+not have. "knoll link ls" shows the lost links. This command moves all dens of
+one lost link. It needs a running "knoll serve".
+
+With --to, the members of the team of that link can use the dens, with all files
+and recordings in them. So the command asks first, and all dens of the lost link
+must be stopped, and the runtime must know their containers. With --local, only
+this machine sees the dens. They can run.
+
+Knoll detaches the team secrets, and removes the den entrances that team members
+made. Secret values in files and in environment variables stay in the dens.`,
+		Example: `  knoll link ls
+  knoll link move-dens 3f9c2a1b7d4e --to 8a1d5c0e9b27
+  knoll link move-dens 3f9c2a1b7d4e --local`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			hub := localHub(ctx)
+			if hub == nil {
+				return errors.New("a move of dens needs a running server. Start `knoll serve`, then try again")
+			}
+			if !yes {
+				question, err := moveDensQuestion(ctx, hub, args[0], to)
+				if err != nil {
+					return err
+				}
+				if err := confirm(cmd, false, question); err != nil {
+					return err
+				}
+			}
+			n, err := hub.MoveLinkDens(ctx, args[0], model.MoveDensRequest{To: to, Local: local})
+			if err != nil {
+				return err
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), model.MoveDensResult{Dens: n})
+			}
+			where := "They are local dens now."
+			if to != "" {
+				where = "They belong to link " + to + " now."
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Moved the dens of lost link %s: %d. %s\n", args[0], n, where)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&to, "to", "", "the link that gets the dens (an id of `knoll link ls`)")
+	cmd.Flags().BoolVar(&local, "local", false, "make the dens local: no team sees them")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
+	cmd.MarkFlagsOneRequired("to", "local")
+	cmd.MarkFlagsMutuallyExclusive("to", "local")
+	return cmd
+}
+
+// moveDensQuestion tells who can use the dens after the move. The server checks the move again.
+func moveDensQuestion(ctx context.Context, hub *apiclient.Client, id, to string) (string, error) {
+	lost, err := hub.LostLinks(ctx)
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(lost, func(l model.LostLink) bool { return l.ID == id })
+	if i < 0 {
+		return "", fmt.Errorf("no lost link %q. Run `knoll link ls` to see the lost links", id)
+	}
+	text := densOfLink(lost[i].Dens, "lost link "+id)
+	if to == "" {
+		text += "The move makes them local dens. "
+	} else {
+		links, err := hub.Links(ctx)
+		if err != nil {
+			return "", err
+		}
+		i := slices.IndexFunc(links, func(l model.NodeLink) bool { return l.ID == to })
+		if i < 0 {
+			return "", fmt.Errorf("no link %q. Run `knoll link ls` to see the links", to)
+		}
+		text += fmt.Sprintf("After the move, the members of team %s on %s can use them, with all files and recordings in them. All dens must be stopped. ",
+			label(dash(links[i].TeamName)), visible(links[i].RelayURL))
+	}
+	return text + "Knoll detaches the team secrets and removes the entrances that team members made, but secret values in files and in environment variables stay in the dens. Move the dens?", nil
 }
 
 // serverDecidesHTTP explains a refusal of http by the running server to a user who allowed it for this command.
@@ -288,6 +456,15 @@ func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (
 	}
 	i := slices.IndexFunc(links, func(l model.NodeLink) bool { return l.ID == id })
 	if i < 0 {
+		lost, err := lostLinks(ctx, hub, home)
+		if err != nil {
+			return "", err
+		}
+		if i := slices.IndexFunc(lost, func(l model.LostLink) bool { return l.ID == id }); i >= 0 {
+			them := pronoun(lost[i].Dens)
+			return densOfLink(lost[i].Dens, "lost link "+id) + deletesDens(them, them) +
+				"To keep " + them + ", use `knoll link move-dens`. Delete " + them + "?", nil
+		}
 		return "", fmt.Errorf("no link %q. Run `knoll link ls` to see the links", id)
 	}
 	l := links[i]
