@@ -44,12 +44,87 @@ func TestBlocksRestart(t *testing.T) {
 }
 
 func TestWaitReason(t *testing.T) {
-	for state, want := range map[string]string{model.JobRunning: `The job "Build Desktop image" runs, `, model.JobQueued: `The job "Build Desktop image" waits in the queue, `} {
-		got := WaitReason(model.Job{Title: "Build Desktop image", State: state})
-		if !strings.HasPrefix(got, want) || !strings.Contains(got, "or cancel it") || !strings.Contains(got, "at most 6 hours") {
-			t.Errorf("%s: %q", state, got)
+	for _, tt := range []struct {
+		job  model.Job
+		want string
+	}{
+		{model.Job{Kind: model.JobImageBuild, Title: "Build Desktop image", State: model.JobRunning}, `The job "Build Desktop image" runs`},
+		{model.Job{Kind: model.JobImageBuild, Title: "Build Desktop image", State: model.JobQueued}, `The job "Build Desktop image" waits in the queue`},
+		// The name of a den is not for every team of the node.
+		{model.Job{Kind: model.JobDenClone, Title: "Clone dev to dev-copy", DenID: "b1", State: model.JobRunning}, "A den clone runs"},
+		{model.Job{Kind: "den_backup", Title: "Back up dev", DenID: "b1", State: model.JobQueued}, "A job of a den waits in the queue"},
+	} {
+		if got := Waiting(tt.job); got != tt.want {
+			t.Errorf("%+v: %q, want %q", tt.job, got, tt.want)
 		}
 	}
+	for left, want := range map[time.Duration]string{
+		RestartLimit:                 "at most 6 hours. ",
+		RestartLimit - time.Second:   "at most 6 hours. ",
+		5*time.Hour + 61*time.Second: "at most 5 hours 2 minutes. ",
+		time.Hour + time.Minute:      "at most 1 hour 1 minute. ",
+		time.Second:                  "at most 1 minute. ",
+	} {
+		got := WaitReason("A den clone runs", left)
+		if !strings.HasPrefix(got, "A den clone runs, ") || !strings.Contains(got, want) || !strings.Contains(got, "the restart cancels each job that still runs") {
+			t.Errorf("%s left: %q", left, got)
+		}
+	}
+}
+
+// The first refusal starts the wait of an update. More refusals and gaps between them do not start it again. The wait ends
+// with the version, and 24 hours after the last refusal.
+func TestUpdateWait(t *testing.T) {
+	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	at := func(h float64) time.Time { return start.Add(time.Duration(h * float64(time.Hour))) }
+	var w UpdateWait
+	if _, ok := w.End("0.3.1", start); ok || w.Over("0.3.1", start) {
+		t.Fatal("a new wait is not empty")
+	}
+	for _, h := range []float64{0, 1, 5.9} {
+		if end := w.Refuse("0.3.1", at(h)); !end.Equal(at(6)) || w.Over("0.3.1", at(h)) {
+			t.Fatalf("after %v hours: end %v, over %v", h, end, w.Over("0.3.1", at(h)))
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		from string
+		hour float64
+		over bool
+	}{
+		{"below the limit", "0.3.1", 5.99, false},
+		{"at the limit", "0.3.1", 6, true},
+		{"24 hours after the last refusal", "0.3.1", 29.9, true},
+		{"later", "0.3.1", 30, false},
+		{"after the update", "0.3.2", 7, false},
+		{"a clock that went back", "0.3.1", -1, false},
+	} {
+		if got := w.Over(tt.from, at(tt.hour)); got != tt.over {
+			t.Errorf("%s: over %v", tt.name, got)
+		}
+	}
+	if end := w.Refuse("0.3.1", at(31)); !end.Equal(at(37)) {
+		t.Errorf("a refusal after a day starts the wait again: %v", end)
+	}
+	if end := w.Refuse("0.3.2", at(32)); !end.Equal(at(38)) {
+		t.Errorf("a refusal of another version starts the wait again: %v", end)
+	}
+}
+
+// An update that waited long enough holds the queue although a job runs.
+func TestHoldOver(t *testing.T) {
+	q := New("n1")
+	defer q.Close()
+	g := newGate()
+	q.mustEnqueue(Spec{Kind: model.JobImageBuild, Title: "Build Desktop image", Run: g.run})
+	release, _, ok := q.Hold(true)
+	if !ok {
+		t.Fatal("the job blocks an update whose wait is over")
+	}
+	if _, err := q.Enqueue(Spec{Kind: model.JobImageBuild, Title: "Build Shell image"}); err == nil {
+		t.Fatal("the queue takes a job during the hold")
+	}
+	release()
 }
 
 // A job blocks the hold until the limit; a retry starts the time again.
@@ -63,11 +138,11 @@ func TestHoldLimit(t *testing.T) {
 	j := q.mustEnqueue(Spec{Kind: model.JobImageBuild, Title: "Build Desktop image", Run: g.run})
 	g.waitStarted(t)
 	add(RestartLimit - time.Second)
-	if _, by, ok := q.Hold(); ok || by.ID != j.ID {
+	if _, by, ok := q.Hold(false); ok || by.ID != j.ID {
 		t.Fatalf("before the limit: %+v %v", by, ok)
 	}
 	add(time.Second)
-	release, _, ok := q.Hold()
+	release, _, ok := q.Hold(false)
 	if !ok {
 		t.Fatal("a job at the limit still blocks")
 	}
@@ -79,7 +154,7 @@ func TestHoldLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.waitStarted(t)
-	if _, by, ok := q.Hold(); ok || by.ID != j.ID {
+	if _, by, ok := q.Hold(false); ok || by.ID != j.ID {
 		t.Fatalf("after the retry: %+v %v", by, ok)
 	}
 }
@@ -92,7 +167,7 @@ func TestHoldRefusesNewJobs(t *testing.T) {
 	failed := q.mustEnqueue(Spec{Kind: model.JobImageBuild, Title: "Build Shell image", Run: fails})
 	waitState(t, q, failed.ID, model.JobFailed)
 
-	release, _, ok := q.Hold()
+	release, _, ok := q.Hold(false)
 	if !ok {
 		t.Fatal("no job, and no hold")
 	}
@@ -137,7 +212,7 @@ func TestHoldIsAtomic(t *testing.T) {
 		wg.Go(func() {
 			_, err = q.Enqueue(Spec{Kind: model.JobImageBuild, Run: g.run})
 		})
-		wg.Go(func() { _, _, held = q.Hold() })
+		wg.Go(func() { _, _, held = q.Hold(false) })
 		wg.Wait()
 		if held == (err == nil) {
 			t.Fatalf("held %v, enqueue error %v", held, err)

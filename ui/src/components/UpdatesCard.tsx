@@ -14,6 +14,7 @@ import {
   DISMISSED_RUNS_KEY,
   INSTALLING_METHODS,
   methodLabel,
+  offersUpdate,
   recentRun,
   storedIds,
   storeId,
@@ -236,7 +237,7 @@ function AppSection({
               <InstallProgress status={status} />
             ) : status.state === 'downloading' ? (
               <DownloadProgress status={status} />
-            ) : status.state === 'available' || status.state === 'ready' ? (
+            ) : offersUpdate(status) ? (
               <UpdateOffer status={status} />
             ) : status.state === 'error' && status.error && status.error !== result?.result ? (
               <div className="callout error small update-error" role="alert">
@@ -539,7 +540,7 @@ function UpdateOffer({ status }: { status: UpdateStatus }) {
         <span className="spacer" />
         <UpdateAction status={status} />
       </div>
-      {status.state === 'ready' && status.error && (
+      {status.error && status.error !== status.run?.result && (
         <div className="callout warn small" role="alert" data-testid="update-waits">
           <span>{status.error}</span>
         </div>
@@ -566,7 +567,7 @@ function UpdateAction({ status }: { status: UpdateStatus }) {
   const target = useLocalUpgrade()
   const installs = INSTALLING_METHODS.includes(status.method) || (status.method === 'service' && status.state === 'available')
   const waitsForRestart = status.installed && status.method !== 'self'
-  if (installs && !waitsForRestart && (status.state === 'available' || status.state === 'ready')) {
+  if (installs && !waitsForRestart && offersUpdate(status)) {
     return <UpgradeButton target={target} small />
   }
   if (status.method === 'none' && status.release_url) {

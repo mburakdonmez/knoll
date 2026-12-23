@@ -37,6 +37,11 @@ export function methodLabel(s: UpdateStatus): string {
   return s.method_label || METHOD_LABEL[s.method] || s.method
 }
 
+/** The update can start: it is there, or it is downloaded and waited for a job (state error with waits_until). */
+export function offersUpdate(s: UpdateStatus): boolean {
+  return s.state === 'available' || s.state === 'ready' || (s.state === 'error' && !!s.waits_until && !!s.latest)
+}
+
 /** The header shows the badge: an update waits for the user. Auto mode installs it alone for the installing methods. */
 export function showUpdateBadge(s: UpdateStatus | undefined): boolean {
   if (!s || (s.state !== 'available' && s.state !== 'ready')) return false

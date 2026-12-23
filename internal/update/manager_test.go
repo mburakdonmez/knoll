@@ -437,7 +437,7 @@ func TestAutoModeOnDesktopInstallsAtQuit(t *testing.T) {
 func TestBusyEngineBlocksApply(t *testing.T) {
 	s := newCLISetup(t)
 	cfg := s.config()
-	cfg.FirstCheck = time.Hour
+	cfg.FirstCheck, cfg.Restart = time.Hour, s.restart // an install that restarts nothing does not wait
 	cfg.Busy = func(context.Context) string { return "The runtime Built-in (gVisor) is being set up" }
 	m := New(cfg)
 	defer m.Close()

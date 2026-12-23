@@ -58,6 +58,8 @@ export interface UpgradeTarget {
   danger?: boolean
   /** The node whose jobs the restart cancels: the confirm names them. */
   jobsRef?: string
+  /** The upgrade waited for jobs, until this time at most (UpdateStatus.waits_until). */
+  waitsUntil?: string
   /** Why it cannot upgrade from here at all (an old Knoll): the button stays, disabled, with this tooltip. */
   blocked?: string | null
   /** The upgrade that runs now: the button shows its progress. */

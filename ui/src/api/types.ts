@@ -722,6 +722,8 @@ export interface UpdateStatus {
   detail?: string
   last_check_at?: string
   error?: string
+  /** A job made the update wait, until this time at most. From then on, the next try runs it, and the restart cancels the jobs. */
+  waits_until?: string
   /** The release source needs a GitHub token. */
   auth_required?: boolean
   /** The new version is installed and waits for a restart. "ready" without it: downloaded, not installed. */

@@ -21,6 +21,7 @@ import (
 
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
 	"github.com/mburakdonmez/knoll/internal/forward"
+	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/portlink"
 	"github.com/mburakdonmez/knoll/internal/profiles"
@@ -128,6 +129,8 @@ type Hub struct {
 	activityMu    sync.Mutex
 	activityNodes map[string]activityNode // node ref → version and features
 	all           *allRunner              // the upgrade of all
+	waitsMu       sync.Mutex
+	waits         map[string]jobs.UpdateWait // node ref → the wait of an upgrade that the hub refuses for an old node
 }
 
 // New returns the Hub API handler.
@@ -140,7 +143,7 @@ func New(cfg Config) (*Hub, error) {
 		return nil, err
 	}
 	h := &Hub{b: cfg.Backend, instance: rand.Text(), profiles: ps, insecure: cfg.Insecure, log: cfg.Logger.With("component", "hub"), mux: http.NewServeMux(),
-		denTimeout: defaultDenTimeout, activityNodes: map[string]activityNode{}}
+		denTimeout: defaultDenTimeout, activityNodes: map[string]activityNode{}, waits: map[string]jobs.UpdateWait{}}
 	h.mux.HandleFunc("GET /api/v1/nodes", h.handleNodes)
 	h.mux.HandleFunc("GET /api/v1/dens", h.handleDens)
 	h.mux.HandleFunc("GET /api/v1/metrics/current", h.handleMetrics)
@@ -297,6 +300,7 @@ func (h *Hub) nodeList(ctx context.Context) []model.NodeSummary {
 		out = append(out, s)
 	}
 	for _, n := range h.relayNodes(ctx) {
+		h.showWait(&n)
 		if local != nil && n.ID == localID {
 			n.Via = "self"
 		}

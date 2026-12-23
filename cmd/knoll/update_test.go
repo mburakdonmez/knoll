@@ -3,11 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +23,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/update"
 )
@@ -25,6 +34,11 @@ import (
 type updateHost struct {
 	home string
 	jobs []model.Job // nil: a Knoll without a job list
+	// files are the files of the release v9.9.9 (default: SHA256SUMS without a signature), and onDownload runs before the
+	// download of its package.
+	files      map[string][]byte
+	onDownload func()
+	hang       chan struct{} // the running Knoll does not answer its nodes until it is closed
 
 	mu    sync.Mutex
 	calls []string // the requests to the running Knoll
@@ -32,11 +46,15 @@ type updateHost struct {
 
 func newUpdateHost(t *testing.T, plan update.Plan, service bool) *updateHost {
 	t.Helper()
-	h := &updateHost{home: tempDir(t)}
+	h := &updateHost{home: tempDir(t), files: map[string][]byte{"SHA256SUMS": []byte(strings.Repeat("0", 64) + "  knoll_9.9.9_amd64.deb\n")}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/mirror/") {
-			if r.URL.Path == "/mirror/download/v9.9.9/SHA256SUMS" {
-				w.Write([]byte(strings.Repeat("0", 64) + "  knoll_9.9.9_amd64.deb\n"))
+			name := path.Base(r.URL.Path)
+			if strings.HasSuffix(name, ".deb") && h.onDownload != nil {
+				h.onDownload()
+			}
+			if b, ok := h.files[name]; ok {
+				w.Write(b)
 				return
 			}
 			http.NotFound(w, r)
@@ -49,13 +67,20 @@ func newUpdateHost(t *testing.T, plan update.Plan, service bool) *updateHost {
 		case "/api/v1/settings":
 			json.NewEncoder(w).Encode(model.Settings{})
 		case "/api/v1/nodes":
+			if h.hang != nil {
+				<-h.hang
+				return
+			}
 			json.NewEncoder(w).Encode([]model.NodeSummary{{ID: "far", Ref: "me:t1:far", Via: "relay"}, {ID: "n1", Ref: "n1", Via: "local", Local: true}})
 		case "/api/v1/nodes/n1/api/v1/jobs":
-			if h.jobs == nil {
+			h.mu.Lock()
+			js := h.jobs
+			h.mu.Unlock()
+			if js == nil {
 				http.NotFound(w, r)
 				return
 			}
-			json.NewEncoder(w).Encode(h.jobs)
+			json.NewEncoder(w).Encode(js)
 		default:
 			http.NotFound(w, r)
 		}
@@ -170,13 +195,143 @@ func TestUpdateWaitsOnlyForARestart(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
 	system := update.Plan{Method: model.UpdateMethodSystem}
-	if err := waitsForJob(cmd, h.home, system, &update.RootStep{Units: []update.SystemUnit{{Name: "knoll.service"}}}); err == nil || !strings.Contains(err.Error(), "Clone dev to dev-copy") {
+	if err := waitsForJob(cmd, h.home, "0.0.0", system, &update.RootStep{Units: []update.SystemUnit{{Name: "knoll.service"}}}); err == nil || !strings.Contains(err.Error(), "A den clone runs") {
 		t.Fatalf("a system install that restarts a service: %v", err)
 	}
-	if err := waitsForJob(cmd, h.home, system, &update.RootStep{}); err != nil {
+	if err := waitsForJob(cmd, h.home, "0.0.0", system, &update.RootStep{}); err != nil {
 		t.Fatalf("a system install without a service: %v", err)
 	}
-	if err := waitsForJob(cmd, h.home, update.Plan{Method: model.UpdateMethodSelf}, nil); err != nil {
+	if err := waitsForJob(cmd, h.home, "0.0.0", update.Plan{Method: model.UpdateMethodSelf}, nil); err != nil {
 		t.Fatalf("a plain binary: %v", err)
+	}
+}
+
+// The limit of the wait counts for `knoll update` too: the first refusal starts it, and after 6 hours the update goes on
+// with a new job and tells what the restart cancels.
+func TestUpdateWaitsAtMostTheLimit(t *testing.T) {
+	h := newUpdateHost(t, debPlan, true)
+	now := time.Now()
+	h.jobs = []model.Job{{Kind: model.JobImageBuild, Title: "Build Desktop image", State: model.JobRunning, CreatedAt: now}}
+	if _, err := h.update(t); err == nil || !strings.Contains(err.Error(), "at most 6 hours") {
+		t.Fatalf("first try: %v", err)
+	}
+	w := update.ReadWait(h.home)
+	if _, ok := w.End(w.From, now.Add(time.Minute)); !ok {
+		t.Fatalf("the refusal is not noted: %+v", w)
+	}
+	w.First = now.Add(-7 * time.Hour)
+	b, _ := json.Marshal(w)
+	if err := os.WriteFile(filepath.Join(h.home, "updates", "wait.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := h.update(t)
+	if err == nil || !strings.Contains(err.Error(), "SHA256SUMS.sig") || !strings.Contains(stderr, jobs.WaitOver) {
+		t.Fatalf("after the limit: %v, %q", err, stderr)
+	}
+}
+
+// A job that starts while `knoll update` downloads stops the install. The updater lock belongs to this test, so nothing
+// installs also when the check is missing.
+func TestUpdateLooksForJobsAfterTheDownload(t *testing.T) {
+	h := newUpdateHost(t, debPlan, true)
+	release, err := update.LockUpdater(h.home, os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const deb = "knoll_9.9.9_amd64.deb"
+	sum := sha256.Sum256([]byte("package"))
+	sums := []byte(hex.EncodeToString(sum[:]) + "  " + deb + "\n")
+	h.files = map[string][]byte{deb: []byte("package"), "SHA256SUMS": sums, "SHA256SUMS.sig": []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sums)))}
+	h.jobs = []model.Job{}
+	h.onDownload = func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.jobs = []model.Job{{Kind: model.JobImageBuild, Title: "Build Desktop image", State: model.JobRunning, CreatedAt: time.Now()}}
+	}
+	prevSource, prevAccess := cliSource, cliDebAccess
+	t.Cleanup(func() { cliSource, cliDebAccess = prevSource, prevAccess })
+	cliSource = func(s update.Settings) *update.Source {
+		src := update.NewSource(s)
+		src.Keys = []ed25519.PublicKey{pub}
+		return src
+	}
+	cliDebAccess = func(*cobra.Command) update.DebAccess { return update.DebAccess{Way: update.DebRootHelper} }
+	stderr, err := h.update(t)
+	if err == nil || !strings.Contains(err.Error(), "Build Desktop image") || !strings.Contains(stderr, "checksum OK") {
+		t.Fatalf("update: %v\n%s", err, stderr)
+	}
+}
+
+// A running Knoll that hangs does not stop its update.
+func TestUpdateDoesNotWaitForAKnollThatHangs(t *testing.T) {
+	prev := jobCheckTimeout
+	jobCheckTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { jobCheckTimeout = prev })
+	h := newUpdateHost(t, debPlan, true)
+	h.hang = make(chan struct{})
+	defer close(h.hang)
+	begun := time.Now()
+	stderr, err := h.update(t)
+	if err == nil || !strings.Contains(err.Error(), "SHA256SUMS.sig") || !strings.Contains(stderr, "cannot read the jobs") {
+		t.Fatalf("update: %v, %q", err, stderr)
+	}
+	if took := time.Since(begun); took > 20*time.Second {
+		t.Fatalf("the check took %s", took)
+	}
+}
+
+// The follow of `knoll relay upgrade` ends with the new version, and at once with the reason of a relay host whose install
+// waits for a job.
+func TestWaitRelayEnds(t *testing.T) {
+	reason := jobs.WaitReason(`The job "Build Desktop image" runs`, time.Hour)
+	for _, tt := range []struct {
+		name string
+		last model.UpdateStatus
+		want string // in the error; "": the new version runs
+	}{
+		{"new version", model.UpdateStatus{Current: "0.3.3", State: model.UpdateIdle}, ""},
+		{"a job stops the install", model.UpdateStatus{Current: "0.3.2", Latest: "0.3.3", State: model.UpdateError, Error: reason}, reason},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			asked := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if asked++; asked == 1 {
+					json.NewEncoder(w).Encode(model.UpdateStatus{Current: "0.3.2", Latest: "0.3.3", State: model.UpdateDownloading})
+					return
+				}
+				json.NewEncoder(w).Encode(tt.last)
+			}))
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			got, err := waitRelay(ctx, apiclient.New(srv.URL, "tok"), "0.3.3", io.Discard)
+			if tt.want == "" && (err != nil || got != "0.3.3") || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) || ctx.Err() != nil {
+				t.Fatalf("%q, %v", got, err)
+			}
+		})
+	}
+}
+
+// The user learns before the question that the upgrade does not wait for jobs any more.
+func TestNoteWaitOver(t *testing.T) {
+	past, future := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+	for _, tt := range []struct {
+		st   *model.UpdateStatus
+		note bool
+	}{{nil, false}, {&model.UpdateStatus{}, false}, {&model.UpdateStatus{WaitsUntil: &future}, false}, {&model.UpdateStatus{WaitsUntil: &past}, true}} {
+		var b bytes.Buffer
+		noteWaitOver(&b, tt.st)
+		if (b.String() == jobs.WaitOver+".\n") != tt.note || !tt.note && b.Len() != 0 {
+			t.Errorf("%+v: %q", tt.st, b.String())
+		}
 	}
 }

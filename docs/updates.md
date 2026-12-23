@@ -16,21 +16,29 @@ The desktop app installs in auto mode only when you quit it, so an update never 
 
 ### Jobs that run during an update
 
-A restart of Knoll cancels the jobs of the node, and they do not come back. So an update does not start while such a job runs or waits: a runtime job, a download, load or build of a den image, or a den clone. A recording does not count, because it continues in a new part after the restart.
+A restart of Knoll cancels the jobs of the node, and they do not come back. So an update that restarts Knoll does not start while such a job runs or waits: a runtime job, a download, load or build of a den image, or a den clone. A recording does not count, because it continues in a new part after the restart.
 
 | Update | What happens while such a job runs or waits |
 |---|---|
-| **Update now**, **Upgrade** and `knoll node upgrade` | The update does not start, and the error names the job. The dialog names the jobs before you select the button. |
-| A job starts while the update downloads | The update stays downloaded and nothing restarts. The error names the job. Start the update again after the job. |
-| Mode **Auto** with `knoll serve` | The next check installs the update (every 6 hours), when no such job runs. |
+| **Update now**, **Upgrade** and `knoll node upgrade` | The update does not start, and the error tells which job. The dialog names the jobs before you select the button. |
+| A job starts while the update downloads | Nothing restarts, and the update ends with the reason. The download stays. Start the update again after the job. The reason goes away when the job ends. |
+| Mode **Auto** with an install that restarts Knoll (a `.deb`, or a system install with services) | The first check without such a job installs the update. Knoll checks every 6 hours. |
+| Mode **Auto** with another `knoll serve` | The update does not wait. It only replaces the files, and the new version runs from the next start. |
 | Mode **Auto** with the desktop app | The app installs at the next quit without such a job. The quit itself cancels the job, as every quit does. |
 | `knoll update` | Refuses only when the update restarts the running Knoll: a `.deb` with an active `knoll.service`, or a system install with services. `--yes` does not change this. See [The `knoll update` command](#the-knoll-update-command). |
 
 To update at once, cancel the job in the **Jobs** panel or with `knoll job cancel`.
 
-An update waits at most 6 hours for one job. The time starts when the job starts, or when it goes into the queue while it waits. A retry starts the time again. After this time the update runs, and the restart cancels the job.
+**The limit.** An update waits at most 6 hours. The time starts at the first refusal, and new jobs do not start it again. After this time, the next try updates, and the restart cancels each job that still runs. The refusal and the dialog tell how long the update still waits, or that the restart now cancels the jobs. Knoll forgets the wait after the update, and 24 hours after the last refusal. A single job also has a limit: when it runs, or waits in the queue, for more than 6 hours, no update waits for it. A retry of the job starts its time again.
 
-From the last check until the restart, Knoll refuses new jobs of these kinds: "Knoll installs an update and restarts, so the job … cannot start now. Try again after the update." When the update fails or needs no restart, Knoll takes new jobs again.
+Every team that shares the node can read the reason. So it says only "A den clone runs", without the names of the dens. The **Jobs** panel shows the names to the users who may see the den.
+
+From its last check until the restart, Knoll refuses new jobs of these kinds: "Knoll installs an update and restarts, so the job … cannot start now. Try again after the update." When the update fails, Knoll takes new jobs again. `knoll update` cannot do this: the restart cancels a job that starts after its last check.
+
+Knoll does not see these jobs:
+
+- **A den clone from another node.** Only the node of the source den has the job. An update of the target node does not wait, and the clone fails. Start the clone again.
+- **The jobs of other Knoll services on the machine.** A system install restarts each service that runs its binary. The update looks only at the jobs of the Knoll that runs it.
 
 The download of an update is a node job (`Download Knoll 0.3.0`). It shows in the **Jobs** panel and in `knoll job ls`. A cancel of the job stops the download, and the update shows as available again.
 
@@ -128,7 +136,7 @@ Two rows of a node table run another upgrade of the same kind:
 3. The target checks for the newest release of its channel first, one check for each upgrade, so that one upgrade reaches it also when the scheduled check of the target is older than the release. The target queues one job, `Update Knoll to <version>`, in the **Jobs** panel. The job downloads and checks the release, and installs it. The dialog shows its progress with the version that the target installs (see [The progress view](#the-progress-view)). When the check fails, the target installs the newest version that it knows.
 4. The target restarts into the new version. A node keeps its node id, and its links connect again. Dens keep running.
 
-While a job runs or waits on the target that the restart cancels, the target answers 409 `conflict` with the name of the job (see [Jobs that run during an update](#jobs-that-run-during-an-update)). Knoll 0.3.1 and older look only at runtime jobs. For such a node, your Knoll looks at the jobs of the node before it sends the upgrade, and gives the same answer. It cannot do this for an older relay host, or when you upgrade through a relay without a local Knoll: read the jobs in the dialog.
+While a job runs or waits on the target that the restart cancels, the target answers 409 `conflict` with the reason (see [Jobs that run during an update](#jobs-that-run-during-an-update)). Knoll 0.3.1 and older refuse only for a runtime job. For such a node, your Knoll (`knoll serve` or the app) looks at the jobs of the node before it sends the upgrade. It gives the same answer with the same limit, and it keeps the start of the wait in memory. Nobody looks at the other jobs in two cases: an older relay host, and an upgrade of an older node through a relay without a Knoll on your machine. Then look at the jobs first: in the upgrade dialog, or with `knoll job ls --node <node>`.
 
 When the target cannot upgrade now, it answers 409 `manual_update` with the reason. The dialog shows the reason and the action that removes it, then starts the upgrade again by itself:
 
@@ -168,7 +176,7 @@ The error also has `command` (`brew upgrade --cask …`) for the CLI.
    1. The nodes, three at a time.
    2. The relay hosts and the nodes that restart a relay, one at a time. A node that also runs a relay upgrades once, as the relay ("with node <name>").
    3. This machine, last. Knoll restarts, and the app loads again.
-3. Each running target shows its progress in its row. A failed target does not stop the others. **Cancel the rest** cancels the targets that did not start; the running ones go on to their end.
+3. Each running target shows its progress in its row. A failed target does not stop the others. A target with a job that its restart cancels fails with the reason, until its wait is over (see [Jobs that run during an update](#jobs-that-run-during-an-update)). **Cancel the rest** cancels the targets that did not start; the running ones go on to their end.
 4. At the end, the dialog shows the summary: upgraded, failed with the error, canceled, and skipped with the reason. **Try again** on a failed or canceled target runs it again.
 
 Each relay restart drops its nodes and users for a few seconds. Your Knoll keeps the run in `updates/upgrade-all.json` while this machine upgrades, so after the restart **Relay and nodes** shows **Last upgrade of all** with the summary.
@@ -255,7 +263,9 @@ knoll update --channel beta     # use the beta channel once
 knoll update --version 0.3.1    # install this version, also an older one
 ```
 
-An update of the `.deb` restarts `knoll.service`, and an update of a system install restarts its services. Then `knoll update` first asks the running Knoll for its jobs. It refuses while a job runs or waits that the restart cancels, also with `--yes`. It looks again after the download. When Knoll does not answer or has no job list, the update goes on. `knoll update` cannot see the jobs of a service that has another home folder. The other installs do not restart Knoll, so they do not wait.
+An update of the `.deb` restarts `knoll.service`, and an update of a system install restarts its services. Then `knoll update` asks the running Knoll for its jobs: before the question, and again after the download. It refuses while a job runs or waits that the restart cancels, also with `--yes`. It waits at most 6 hours from the first refusal. After that, it tells you that the restart cancels the jobs, and it updates. When Knoll does not answer within 5 seconds, or has no job list, the update goes on.
+
+`knoll update` cannot stop new jobs: the restart cancels a job that starts after the second look. It also cannot see the jobs of a service that has another home folder. The other installs do not restart Knoll, so they do not wait.
 
 After the update, `knoll update` tells you when a `knoll serve` runs on this machine. Restart it (or its service) to use the new version.
 
@@ -302,7 +312,7 @@ Local hub only, with the local token. A relay does not serve these endpoints.
 |---|---|---|
 | GET | `/api/v1/updates` | `model.UpdateStatus` |
 | POST | `/api/v1/updates/check` | `model.UpdateStatus` after the check |
-| POST | `/api/v1/updates/apply` | `model.UpdateStatus` at once; poll `GET` while `state` is `downloading` or `installing`. 409 for a folder that Knoll cannot write, a job that runs or waits and that the restart cancels (`conflict`, the message names the job), and a relay host. When a job starts during the download, `state` goes back to `ready` and `error` names the job. |
+| POST | `/api/v1/updates/apply` | `model.UpdateStatus` at once; poll `GET` while `state` is `downloading` or `installing`. 409 for a folder that Knoll cannot write, a job that runs or waits and that the restart cancels (`conflict`, the message tells which job), and a relay host. When a job starts during the download, `state` is `error` and `error` has the reason. The download stays, and `state` is `ready` when the job ended. `waits_until` is the end of the wait, after a refusal. |
 | GET | `/api/v1/updates/releases` | `model.LatestReleases` `{stable, beta, checked_at, error}`: the newest version of each channel, read with the token of this Knoll (kept 30 minutes). 404 without an updater. |
 Remote upgrades use `POST /api/v1/upgrade` on the Node API (action `upgrade`) and `POST /api/v1/admin/upgrade` on the relay (operator). Both run the same upgrade as `POST /api/v1/updates/apply`. For a relay node and for the relay host of a profile, the local hub adds `{version, from_hub: true}`; the relay host takes the files with `PUT /api/v1/admin/upgrade/files/{name}?version=` (operator, relay feature `update_token`). A node whose check fails answers `hub_files`, and the hub sends each file with `PUT /api/v1/upgrade/files/{name}?version=` (action `upgrade`). See [ARCHITECTURE.md](ARCHITECTURE.md#versions-and-upgrades). A Homebrew formula, a Homebrew cask (feature `upgrade_cask`, see [The desktop app from Homebrew](#the-desktop-app-from-homebrew-cask)) and a `.deb` or system install with the root helper upgrade remotely as one job, then restart. A `.deb` or a system install that needs a password, a container, and a cask in the cases of that section answer `manual_update` with the reason and, for the CLI, the command: `needs_token` when a GitHub token removes the reason (also for a release source that needs one), `root_setup` when root access does.
 

@@ -32,6 +32,7 @@ function nodeTarget(client: ApiClient, jobs: JobsState | null, node: NodeSummary
     notes: nodeNotes(node),
     confirmLabel: 'Upgrade',
     jobsRef: ref,
+    waitsUntil: node.update?.waits_until,
     blocked: upgradeBlocked(node),
     start: async () => {
       const res = await client.upgradeNode(ref, next)
@@ -59,6 +60,7 @@ function hostNodeTarget(api: RelayApi, jobs: JobsState | null, node: NodeSummary
     confirmLabel: 'Upgrade',
     danger: true,
     jobsRef: ref,
+    waitsUntil: st?.waits_until,
     blocked: upgradeBlocked(node),
     running: job ? { kind: 'relay', api, jobId: job.id } : runs ? { kind: 'relay', api, jobId: st?.run?.state === 'running' ? st.run.id : undefined } : undefined,
     start: async (): Promise<UpgradeStarted> => {
@@ -154,6 +156,7 @@ export function useRelayUpgrade(view: RelayView, onStarted?: () => void): Upgrad
     confirmLabel: 'Upgrade relay',
     danger: true,
     jobsRef: own && (own.ref || own.id),
+    waitsUntil: st.waits_until,
     blocked: relayBlocked(info, st, v, files),
     running: runs ? { kind: 'relay', api: view.api, jobId: st.run?.state === 'running' ? st.run.id : undefined } : undefined,
     start: async (): Promise<UpgradeStarted> => {
@@ -197,6 +200,7 @@ export function useLocalUpgrade(): UpgradeTarget | null {
     notes: [CONFIRM_NOTE[st.method] ?? 'Knoll installs the new version.'],
     confirmLabel: restart ? 'Restart to update' : st.method === 'service' ? 'Install' : 'Update now',
     jobsRef: node && (node.ref || node.id),
+    waitsUntil: st.waits_until,
     running: runs ? { kind: 'local' } : undefined,
     start: async () => {
       const res = await client.applyUpdate()

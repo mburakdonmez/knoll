@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -44,7 +45,9 @@ until you restart it (or its service). A .deb install restarts knoll.service, an
 system install restarts its services. Such an update does not start while the running
 Knoll has a job that the restart cancels, for example a build of a den image, also with
 --yes. Wait until the job ends, or cancel it (knoll job cancel). An update waits at
-most 6 hours for a job.`,
+most 6 hours, from the first refusal. After that, it runs and the restart cancels the
+job. knoll update looks for jobs before the question and again before the install. A
+job that starts after that is lost.`,
 		Args: cobra.NoArgs,
 		RunE: runUpdate,
 	}
@@ -91,7 +94,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("this is a development build (%s): give --version to install a release", buildinfo.Version)
 	}
 
-	src := update.NewSource(settings)
+	src := cliSource(settings)
 	var rel *update.Release
 	if want != "" {
 		v, ok := update.ParseVersion(want)
@@ -138,7 +141,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		case model.UpdateMethodHomebrew:
 			fmt.Fprintf(out, "Method: Homebrew (%s). `knoll update` runs brew update, then %s.\n", plan.Brew.Brew, plan.Command(""))
 		case model.UpdateMethodDeb:
-			a := update.ChooseDebAccess(cmd.Context(), nil, update.HostDebSystem(cliRoot, stdinTerminal(cmd)), true)
+			a := cliDebAccess(cmd)
 			fmt.Fprintf(out, "Method: Debian package. `knoll update` downloads the .deb and installs it with %s.\n", debWay(a))
 		case model.UpdateMethodSystem:
 			root := cliRootStep(cmd, plan, home)
@@ -158,7 +161,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 	if plan.Method == model.UpdateMethodSystem {
 		root = cliRootStep(cmd, plan, home)
 	}
-	if err := waitsForJob(cmd, home, plan, root); err != nil {
+	if err := waitsForJob(cmd, home, current.String(), plan, root); err != nil {
 		return err
 	}
 	if err := confirm(cmd, yes, fmt.Sprintf("Update %s to v%s?", what, rel.Version)); err != nil {
@@ -210,7 +213,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 		if plan.Method == model.UpdateMethodDeb {
-			a := update.ChooseDebAccess(cmd.Context(), nil, update.HostDebSystem(cliRoot, stdinTerminal(cmd)), true)
+			a := cliDebAccess(cmd)
 			if a.Way == update.DebSetup {
 				fmt.Fprintln(errOut, "Setting up the root access of Knoll (asks for your password once)")
 				if err := cliRoot.Run(cmd.Context(), nil, true, stdinTerminal(cmd)); err != nil {
@@ -256,7 +259,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		req.File = filepath.Join(home, "updates", rel.Version.String(), asset)
 	}
 	defer os.RemoveAll(update.UpdaterDir(home, req.ID))
-	if err := waitsForJob(cmd, home, plan, root); err != nil { // a job can start during the download
+	if err := waitsForJob(cmd, home, current.String(), plan, root); err != nil { // a job can start during the download
 		return err
 	}
 	if exe != "" {
@@ -290,13 +293,22 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 	return updated(cmd, out, home, rel.Version, done)
 }
 
-// waitsForJob is why this update must not run now: it restarts the running Knoll of home, which has a job that the
-// restart cancels. The rule is the one of Update now. A Knoll that does not answer, or that has no job list, has no
-// job to wait for.
-func waitsForJob(cmd *cobra.Command, home string, plan update.Plan, root *update.RootStep) error {
+// jobCheckTimeout is the time of one look at the jobs of the running Knoll: one that hangs must not stop its update.
+var jobCheckTimeout = 5 * time.Second
+
+// waitsForJob is why the update of version from must not run now: it restarts the running Knoll of home, which has a job
+// that the restart cancels. The rule and the limit are the ones of Update now. A Knoll that does not answer in time, or
+// that has no job list, has no job to wait for. The running Knoll still takes new jobs after this look.
+func waitsForJob(cmd *cobra.Command, home, from string, plan update.Plan, root *update.RootStep) error {
 	ctx := cmd.Context()
 	restarts := root != nil && len(root.Units) > 0 || plan.Method == model.UpdateMethodDeb && update.UserServiceActive(ctx, cliRun)
 	if !restarts {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, jobCheckTimeout)
+	defer cancel()
+	unknown := func(err error) error {
+		fmt.Fprintln(cmd.ErrOrStderr(), "knoll: cannot read the jobs of the running Knoll:", err)
 		return nil
 	}
 	api, err := runningServer(ctx, home)
@@ -305,7 +317,7 @@ func waitsForJob(cmd *cobra.Command, home string, plan update.Plan, root *update
 	}
 	var nodes []model.NodeSummary
 	if err := api.do(ctx, http.MethodGet, "/api/v1/nodes", nil, &nodes); err != nil {
-		return nil
+		return unknown(err)
 	}
 	i := slices.IndexFunc(nodes, func(n model.NodeSummary) bool { return n.Via == apiclient.ViaLocal })
 	if i < 0 {
@@ -313,13 +325,18 @@ func waitsForJob(cmd *cobra.Command, home string, plan update.Plan, root *update
 	}
 	var js []model.Job
 	if err := api.do(ctx, http.MethodGet, "/api/v1/nodes/"+url.PathEscape(nodes[i].ID)+"/api/v1/jobs", nil, &js); err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), "knoll: cannot read the jobs of the running Knoll:", err)
+		return unknown(err)
+	}
+	now := time.Now()
+	j, ok := jobs.RestartBlocker(js, now)
+	switch {
+	case !ok:
+		return nil
+	case update.ReadWait(home).Over(from, now):
+		fmt.Fprintln(cmd.ErrOrStderr(), jobs.WaitOver+".")
 		return nil
 	}
-	if j, ok := jobs.RestartBlocker(js, time.Now()); ok {
-		return errors.New(jobs.WaitReason(j))
-	}
-	return nil
+	return update.Refuse(home, from, jobs.Waiting(j), now)
 }
 
 // updated ends a successful `knoll update`.
@@ -391,7 +408,8 @@ func serveNotice(cmd *cobra.Command, out io.Writer, home string, v update.Versio
 	}
 }
 
-// cliPlan is how this knoll was installed, and cliRun runs systemctl (nil: update.ExecRunner). Tests replace them.
+// cliPlan is how this knoll was installed, cliSource reads the releases, cliDebAccess is how the .deb gets root, and
+// cliRun runs systemctl (nil: update.ExecRunner). Tests replace them.
 var (
 	cliPlan = func() (update.Plan, error) {
 		env, err := update.HostEnv(false, "")
@@ -399,6 +417,10 @@ var (
 			return update.Plan{}, err
 		}
 		return update.Detect(env), nil
+	}
+	cliSource    = update.NewSource
+	cliDebAccess = func(cmd *cobra.Command) update.DebAccess {
+		return update.ChooseDebAccess(cmd.Context(), nil, update.HostDebSystem(cliRoot, stdinTerminal(cmd)), true)
 	}
 	cliRun update.Runner
 )

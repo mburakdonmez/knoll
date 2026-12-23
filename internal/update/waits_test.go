@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,13 +28,15 @@ type waitQueue struct {
 
 func newWaitQueue(t *testing.T) *waitQueue {
 	q := &waitQueue{t: t}
-	q.Queue = jobs.New("n1", jobs.WithClock(func() time.Time {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		return time.Now().Add(q.add)
-	}))
+	q.Queue = jobs.New("n1", jobs.WithClock(q.now))
 	t.Cleanup(q.Close)
 	return q
+}
+
+func (q *waitQueue) now() time.Time {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return time.Now().Add(q.add)
 }
 
 func (q *waitQueue) forward(d time.Duration) {
@@ -74,12 +77,13 @@ func (q *waitQueue) end(id string) model.Job {
 	return j
 }
 
-// refusal checks that err is the 409 of an update that waits for the job title.
-func refusal(t *testing.T, err error, title string) {
+// refusal checks that err is the 409 of an update that waits for what (jobs.Waiting), or for the job with that title.
+func refusal(t *testing.T, err error, what string) {
 	t.Helper()
 	var ce *ConflictError
-	if !errors.As(err, &ce) || ce.HTTPStatus() != 409 || ce.ErrorCode() != model.ErrConflict || !strings.Contains(ce.Msg, fmt.Sprintf("%q", title)) {
-		t.Fatalf("want a refusal that names %q, got %v", title, err)
+	if !errors.As(err, &ce) || ce.HTTPStatus() != 409 || ce.ErrorCode() != model.ErrConflict ||
+		!strings.HasPrefix(ce.Msg, what) && !strings.Contains(ce.Msg, fmt.Sprintf("%q", what)) {
+		t.Fatalf("want a refusal that names %q, got %v", what, err)
 	}
 }
 
@@ -97,12 +101,14 @@ func TestUpgradeWaitsForJobs(t *testing.T) {
 		up := func() (model.UpgradeResponse, error) { return m.Upgrade(context.Background(), Request{By: by}) }
 
 		_, endRec := q.block(model.JobRecording, "Record dev")
-		for _, j := range []struct{ kind, title string }{
-			{model.JobImageBuild, "Build Desktop image"}, {model.JobImageDownload, "Download Desktop image"}, {model.JobDenClone, "Clone dev to dev-copy"},
+		for _, j := range []struct{ kind, title, what string }{
+			{model.JobImageBuild, "Build Desktop image", "Build Desktop image"},
+			{model.JobImageDownload, "Download Desktop image", "Download Desktop image"},
+			{model.JobDenClone, "Clone dev to dev-copy", "A den clone runs"},
 		} {
 			_, end := q.block(j.kind, j.title)
 			_, err := up()
-			refusal(t, err, j.title)
+			refusal(t, err, j.what)
 			end()
 		}
 		// The load waits behind a build that is past the limit: the queued job alone blocks.
@@ -196,8 +202,9 @@ func TestInstalledUpdateWaitsForJobs(t *testing.T) {
 	}
 }
 
-// A job starts while the update downloads: the update stays ready, nothing restarts, and the error names the
-// job. The next click installs it.
+// A job starts while the update downloads: nothing restarts, and the error names the job. The state is error, so a
+// client that follows the update ends, also an older one. The download stays, also after a check. The reason goes with
+// the job, and the next click installs the update.
 func TestJobStartsDuringTheDownload(t *testing.T) {
 	s := newCLISetup(t)
 	q := newWaitQueue(t)
@@ -207,6 +214,7 @@ func TestJobStartsDuringTheDownload(t *testing.T) {
 	s.repo.token = "ghp_private" // the job reads the files of the hub, so the test sees the download
 	m := New(cfg)
 	defer m.Close()
+	m.waitPoll = 5 * time.Millisecond
 	var end func()
 	files := func(ctx context.Context, name string) (io.ReadCloser, int64, error) {
 		if name == s.plan.Asset(v0291) {
@@ -225,10 +233,15 @@ func TestJobStartsDuringTheDownload(t *testing.T) {
 			t.Errorf("the %s does not name the job: %q", what, text)
 		}
 	}
-	if j.State != model.JobFailed || st.State != model.UpdateReady || st.Installed || s.launched() != nil || len(ListRuns(s.home)) != 0 {
+	if j.State != model.JobFailed || st.State != model.UpdateError || st.WaitsUntil == nil || st.Installed || s.launched() != nil || len(ListRuns(s.home)) != 0 {
 		t.Fatalf("job %+v, status %+v", j, st)
 	}
+	s.repo.token = ""
+	if st, _ := m.Check(context.Background()); st.State != model.UpdateError || !strings.Contains(st.Error, `"Build Desktop image"`) || !m.readyAtQuit() {
+		t.Fatalf("after a check: %+v", st)
+	}
 	end()
+	waitFor(t, "the end of the reason", func() bool { st := m.Status(); return st.State == model.UpdateReady && st.Error == "" })
 	res, err = m.Upgrade(context.Background(), Request{By: ByNode, Version: v0291, Files: files})
 	if err != nil {
 		t.Fatal(err)
@@ -244,8 +257,8 @@ func (q *waitQueue) enqueues() bool {
 	return err == nil
 }
 
-// From the last check on, the queue refuses new jobs. Each end without a restart opens it again: a failed run,
-// an updater that does not start, and an install that needs no restart.
+// From the last check on, the queue refuses new jobs. Each end without a restart opens it again: a failed run, and an
+// updater that does not start. An install that restarts nothing does not wait for jobs, and the queue stays open.
 func TestInstallHoldsTheQueue(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -278,6 +291,9 @@ func TestInstallHoldsTheQueue(t *testing.T) {
 				took = took || q.enqueues()
 				return tt.start(s)
 			}
+			if !tt.restart {
+				q.block(model.JobImageBuild, "Build Desktop image")
+			}
 			m := New(cfg)
 			defer m.Close()
 			res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
@@ -287,8 +303,8 @@ func TestInstallHoldsTheQueue(t *testing.T) {
 			if j := q.end(res.Job.ID); j.State != tt.state {
 				t.Fatalf("job %+v", j)
 			}
-			if took {
-				t.Error("the queue took a build while the updater ran")
+			if took == tt.restart {
+				t.Errorf("the queue took a build while the updater ran: %v, with a restart: %v", took, tt.restart)
 			}
 			if !q.enqueues() {
 				t.Error("the queue stays closed after the run")
@@ -377,16 +393,17 @@ func TestAutoDebWaitsForJobs(t *testing.T) {
 	go m.Run(ctx)
 	var j model.Job
 	waitFor(t, "an update that ends", func() bool {
-		i := slices.IndexFunc(q.List(), func(x model.Job) bool { return x.Kind == model.JobAppUpdate && x.State != model.JobRunning })
+		js := q.List()
+		i := slices.IndexFunc(js, func(x model.Job) bool { return x.Kind == model.JobAppUpdate && x.State != model.JobRunning })
 		if i >= 0 {
-			j = q.List()[i]
+			j = js[i]
 		}
 		return i >= 0
 	})
 	if got := h.installed(); len(got) != 0 || j.State == model.JobDone {
 		t.Fatalf("installed %q under a build: %+v", got, j)
 	}
-	if !strings.Contains(j.Error, `"Build Desktop image"`) || !strings.Contains(j.Error, "The next check installs the update") {
+	if !strings.Contains(j.Error, `"Build Desktop image"`) || !strings.Contains(j.Error, "A later check installs the update") {
 		t.Fatalf("job %+v", j)
 	}
 	end()
@@ -435,8 +452,7 @@ func TestAtQuitWaitsForJobs(t *testing.T) {
 	}
 }
 
-// Without a job, an update makes the same steps as before: one look at the engines at the click and one before
-// the install, and no wait.
+// Without a job, an update does not wait. It looks at the runtimes two times: at the click and before the install.
 func TestUpgradeWithoutJobs(t *testing.T) {
 	s := newCLISetup(t)
 	q := newWaitQueue(t)
@@ -458,5 +474,199 @@ func TestUpgradeWithoutJobs(t *testing.T) {
 	defer mu.Unlock()
 	if looks != 2 || len(s.launches) != 1 {
 		t.Fatalf("%d looks, launches %+v", looks, s.launches)
+	}
+}
+
+// Jobs that follow each other, with an overlap or a gap, and a runtime that never ends its start keep an update away for
+// 6 hours, not longer. Then the next try installs, and the restart cancels the job that runs.
+func TestUpgradeWaitsAtMostTheLimit(t *testing.T) {
+	for _, jobless := range []bool{false, true} {
+		s := newCLISetup(t)
+		q := newWaitQueue(t)
+		cfg := s.config()
+		cfg.FirstCheck, cfg.Jobs, cfg.Restart, cfg.Now = time.Hour, q.Queue, s.restart, q.now
+		if jobless {
+			cfg.Busy = func(context.Context) string { return "The runtime Docker is being set up" }
+		}
+		m := New(cfg)
+		defer m.Close()
+		var until time.Time
+		end := func() {}
+		for hour := range 6 {
+			if !jobless {
+				before := end
+				_, end = q.block(model.JobDenClone, fmt.Sprintf("Clone dev to copy-%d", hour))
+				before() // the two clones overlap
+			}
+			_, err := m.Apply(context.Background())
+			refusal(t, err, map[bool]string{true: "The runtime Docker is being set up", false: "A den clone runs"}[jobless])
+			st := m.Status()
+			if st.WaitsUntil == nil || hour > 0 && !st.WaitsUntil.Equal(until) {
+				t.Fatalf("after %d hours: the wait ends at %v, before: %v", hour, st.WaitsUntil, until)
+			}
+			until = *st.WaitsUntil
+			if want := fmt.Sprintf("at most %d hour", 6-hour); !strings.Contains(err.Error(), want) {
+				t.Fatalf("after %d hours: %v", hour, err)
+			}
+			if hour%2 == 1 {
+				end() // a gap before the next clone
+				end = func() {}
+			}
+			q.forward(time.Hour)
+		}
+		if !jobless {
+			q.block(model.JobDenClone, "Clone dev to last")
+		}
+		res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
+		if err != nil {
+			t.Fatalf("after the limit: %v", err)
+		}
+		if j := q.end(res.Job.ID); j.State != model.JobDone || s.launched() == nil {
+			t.Fatalf("after the limit: %+v", j)
+		}
+	}
+}
+
+// The wait is a file: a new process goes on with it (the desktop app quits between two tries). It ends with the version,
+// and 24 hours after the last refusal, so an old refusal does not cancel a new job.
+func TestWaitOutlivesTheProcess(t *testing.T) {
+	s := newCLISetup(t)
+	q := newWaitQueue(t)
+	_, end := q.block(model.JobImageBuild, "Build Desktop image")
+	defer end()
+	start := func(version string) *Manager {
+		cfg := s.config()
+		cfg.FirstCheck, cfg.Jobs, cfg.Restart, cfg.Now, cfg.Version = time.Hour, q.Queue, s.restart, q.now, version
+		m := New(cfg)
+		t.Cleanup(m.Close)
+		return m
+	}
+	refused := func(m *Manager) time.Time {
+		t.Helper()
+		if err := m.waits(context.Background()); err == nil {
+			t.Fatal("the update does not wait")
+		}
+		return *m.Status().WaitsUntil
+	}
+	first := refused(start("v0.2.90"))
+	q.forward(5 * time.Hour)
+	m := start("v0.2.90")
+	if got := refused(m); !got.Equal(first) {
+		t.Fatalf("a new process waits until %v, not %v", got, first)
+	}
+	if st := start("v0.2.91").Status(); st.WaitsUntil != nil {
+		t.Fatalf("the new version still waits: %v", st.WaitsUntil)
+	}
+	q.forward(23 * time.Hour)
+	q.block(model.JobImageBuild, "Build Shell image")
+	if err := m.waits(context.Background()); err != nil {
+		t.Fatalf("after the limit: %v", err)
+	}
+	q.forward(2 * time.Hour)
+	q.block(model.JobDenClone, "Clone dev to dev-copy")
+	if got := refused(m); !got.After(first.Add(24 * time.Hour)) {
+		t.Fatalf("an old refusal still counts: %v", got)
+	}
+}
+
+// One update owns the state from the click until the end of its install: a second click between the download and the
+// start of the updater is refused.
+func TestSecondClickBeforeTheInstall(t *testing.T) {
+	s := newPkgSetup(t, debTestPlan)
+	h := &debHelper{sock: rootSocket(t)}
+	h.serve(t)
+	s.root.Client = &roothelper.Client{Path: h.sock}
+	s.setSys(DebSystem{RootHelper: true})
+	q := newWaitQueue(t)
+	cfg := s.config()
+	cfg.FirstCheck, cfg.Jobs = time.Hour, q.Queue
+	entered, goOn := make(chan struct{}), make(chan struct{})
+	var paused atomic.Bool
+	cfg.Busy = func(context.Context) string {
+		// Stop at the look before the install, not at the one of the click.
+		if slices.ContainsFunc(q.List(), func(j model.Job) bool { return j.Kind == model.JobAppUpdate }) && paused.CompareAndSwap(false, true) {
+			close(entered)
+			<-goOn
+		}
+		return ""
+	}
+	m := New(cfg)
+	defer m.Close()
+	res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	_, err = m.Upgrade(context.Background(), Request{By: ByNode})
+	close(goOn)
+	if err == nil || !strings.Contains(err.Error(), "An update of Knoll runs already") {
+		t.Errorf("second click: %v", err)
+	}
+	q.end(res.Job.ID)
+	if n, runs := len(h.installed()), len(ListRuns(s.home)); n != 1 || runs != 1 {
+		t.Fatalf("%d installs, %d runs", n, runs)
+	}
+}
+
+// startsDuringDownload runs an upgrade of a server or an app during whose download a build starts, and returns the
+// manager, the end of the build and the error of the update job.
+func startsDuringDownload(t *testing.T, s *cliSetup, q *waitQueue, by Caller, change func(*Config)) (m *Manager, end func(), why string) {
+	t.Helper()
+	cfg := s.config()
+	cfg.FirstCheck, cfg.Jobs, cfg.Restart = time.Hour, q.Queue, s.restart
+	change(&cfg)
+	hub := &hubFiles{repo: s.repo, rel: s.repo.find("v0.2.91")}
+	s.repo.token = "ghp_private"
+	SaveSettings(s.home, model.UpdateModeAuto, "", nil)
+	m = New(cfg)
+	t.Cleanup(m.Close)
+	res, err := m.Upgrade(context.Background(), Request{By: by, Version: v0291, Files: func(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+		if name == s.plan.Asset(v0291) {
+			_, end = q.block(model.JobImageBuild, "Build Desktop image")
+		}
+		return hub.open(ctx, name)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	why = q.end(res.Job.ID).Error
+	return m, end, why
+}
+
+// A relay host installs only when its operator asks, so its refusal does not promise a later check.
+func TestRelayHostDoesNotPromiseACheck(t *testing.T) {
+	for _, relay := range []bool{true, false} {
+		s := newCLISetup(t)
+		by := map[bool]Caller{true: ByRelay, false: ByNode}[relay]
+		_, _, why := startsDuringDownload(t, s, newWaitQueue(t), by, func(c *Config) { c.RelayHost = func() bool { return relay } })
+		if strings.Contains(why, "A later check installs the update") == relay || !strings.Contains(why, `"Build Desktop image"`) {
+			t.Errorf("relay host %v: %q", relay, why)
+		}
+	}
+}
+
+// An update of the desktop app that waits for a job installs at the quit, when the job ended.
+func TestAtQuitInstallsAWaitingUpdate(t *testing.T) {
+	s := newCLISetup(t)
+	starts := make(chan string, 1)
+	m, end, _ := startsDuringDownload(t, s, newWaitQueue(t), ByNode, func(c *Config) {
+		c.Desktop, c.Quit = true, func() {}
+		c.StartUpdater = func(_, id string) error {
+			f, err := ReadRun(s.home, id)
+			if err != nil {
+				return err
+			}
+			f.UpdaterPID = os.Getpid()
+			starts <- id
+			return WriteRun(s.home, f)
+		}
+	})
+	if st := m.Status(); st.State != model.UpdateError {
+		t.Fatalf("status %+v", st)
+	}
+	end()
+	m.AtQuit()()
+	if len(starts) != 1 {
+		t.Fatal("the quit does not install the update")
 	}
 }

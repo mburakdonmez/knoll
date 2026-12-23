@@ -120,19 +120,18 @@ func (m *Manager) installWith(mode runMode) installFunc {
 				return waitReady(&ManualError{Msg: systemDetail(root, RootManual), Command: ManualCommand, RootSetup: true})
 			}
 		}
-		release, err := m.hold(ctx)
-		if err != nil {
-			next := "The update is downloaded and ready to install"
-			if m.settings().Mode == model.UpdateModeAuto && !m.cfg.Desktop {
-				next = "The next check installs the update"
+		release := func() {}
+		if m.restarts(mode) {
+			var err error
+			if release, err = m.hold(ctx); err != nil {
+				return m.wait(id, err)
 			}
-			return waitReady(m.fail(fmt.Errorf("%w. %s", err, next)))
 		}
 		if err := m.startRun(id, mode, root); err != nil {
 			release()
 			return err
 		}
-		err = m.follow(ctx, id, mode, report)
+		err := m.follow(ctx, id, mode, report)
 		if ctx.Err() != nil {
 			go m.releaseAfter(id, release) // a cancel of the job does not stop the updater
 		} else {

@@ -55,6 +55,9 @@ type UpdateStatus struct {
 	Detail      string     `json:"detail,omitempty"`       // one short line on the method, for example "Installed with Homebrew"
 	LastCheckAt *time.Time `json:"last_check_at,omitempty"`
 	Error       string     `json:"error,omitempty"`
+	// WaitsUntil: a job made the update wait, and the update waits until this time at most. From then on, the next
+	// try runs it, and the restart cancels the jobs that still run. Absent: no update waited in the last 24 hours.
+	WaitsUntil *time.Time `json:"waits_until,omitempty"`
 	// AuthRequired: the release source answered 401/403/404 without a token. The UI shows the token field.
 	AuthRequired bool `json:"auth_required,omitempty"`
 	// RootSetup: the install needs root, and the root helper is not set up yet. Update now sets it up

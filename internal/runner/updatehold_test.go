@@ -13,7 +13,7 @@ import (
 
 func hold(t *testing.T, q *jobs.Queue) (release func()) {
 	t.Helper()
-	release, by, ok := q.Hold()
+	release, by, ok := q.Hold(false)
 	if !ok {
 		t.Fatalf("job %+v blocks", by)
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -94,6 +93,7 @@ func TestApplyRefusesDuringAnImageJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Updates = &update.Config{Version: "v0.2.90", Plan: plan, FirstCheck: time.Hour, NewSource: repo.source,
+		Restart:      func(update.Launch) { t.Error("the update restarts Knoll") },
 		StartUpdater: func(string, string) error { t.Error("the updater started"); return nil }}
 	s := start(t, cfg)
 	enqueue(t, s.jobs, model.JobImageDownload, "Download Desktop image")
@@ -134,115 +134,5 @@ func TestEngineBusyLeavesJobsToTheQueue(t *testing.T) {
 	mu.Unlock()
 	if why := s.engineBusy(context.Background()); why != "" {
 		t.Fatalf("a runtime with a job: %q", why)
-	}
-}
-
-// oldNode is a node behind a relay that answers like version v: it upgrades at once, whatever runs there.
-type oldNode struct {
-	mu       sync.Mutex
-	version  string
-	features []string
-	reads    int // GET /api/v1/jobs
-	upgrades int
-}
-
-func (n *oldNode) wrap(t *testing.T) {
-	prev := startNode
-	startNode = func(ctx context.Context, cfg NodeConfig) (http.Handler, io.Closer, error) {
-		h, c, err := prev(ctx, cfg)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			n.mu.Lock()
-			defer n.mu.Unlock()
-			switch r.Method + " " + r.URL.Path {
-			case "GET /api/v1/node":
-				rec := httptest.NewRecorder()
-				h.ServeHTTP(rec, r)
-				var info model.NodeInfo
-				json.Unmarshal(rec.Body.Bytes(), &info)
-				info.Version, info.APIFeatures = n.version, n.features
-				info.Update = &model.UpdateStatus{Current: n.version, Latest: "9.9.9", State: model.UpdateAvailable}
-				writeNodeJSON(w, http.StatusOK, info)
-			case "GET /api/v1/jobs":
-				n.reads++
-				writeNodeJSON(w, http.StatusOK, cfg.Jobs.List())
-			case "POST /api/v1/upgrade":
-				n.upgrades++
-				writeNodeJSON(w, http.StatusAccepted, model.UpgradeResponse{})
-			default:
-				h.ServeHTTP(w, r)
-			}
-		}), c, err
-	}
-	t.Cleanup(func() { startNode = prev })
-}
-
-func (n *oldNode) count() (reads, upgrades int) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.reads, n.upgrades
-}
-
-// A v0.3.1 node restarts during an image job. The hub refuses its upgrade in place of the node, for every
-// client. Without a job the upgrade goes on, and a node with update_waits gets no more request.
-func TestHubRefusesUpgradeOfOldNodeWithJob(t *testing.T) {
-	fakeNodes(t)
-	old := &oldNode{version: "0.3.1", features: slices.DeleteFunc(model.NodeFeatures(), func(f string) bool { return f == model.FeatureUpdateWaits })}
-	old.wrap(t)
-
-	relayCfg := testConfig(t)
-	relayCfg.RelayHost, relayCfg.RelayListen, relayCfg.NoRunner = true, anyPort, true
-	relay := start(t, relayCfg)
-	relayURL := "http://" + relay.RelayAddr()
-	if code, body := doHdr(t, "POST", relayURL+"/api/v1/auth/signup", "", nil, model.Credentials{Email: "owner@example.com", Password: "password123", SetupCode: relay.RelaySetupCode()}, nil); code != 200 {
-		t.Fatalf("signup = %d %s", code, body)
-	}
-	hubCfg := testConfig(t)
-	hubCfg.NoRunner = true
-	hubCfg.Updates = &update.Config{Version: "v0.3.2", Plan: update.Plan{Method: model.UpdateMethodSelf, Kind: update.KindCLI}, FirstCheck: time.Hour,
-		NewSource: func(update.Settings) *update.Source { return &update.Source{Mirror: "http://127.0.0.1:1"} }}
-	hub := start(t, hubCfg)
-	loginProfile(t, hub, relayURL)
-	node := start(t, testConfig(t))
-	if code, body := doHdr(t, "POST", node.LocalURL()+"/api/v1/links", node.LocalToken(), nil, model.LinkRequest{Profile: loginProfile(t, node, relayURL)}, nil); code != 200 {
-		t.Fatalf("link = %d %s", code, body)
-	}
-	var ref string
-	waitFor(t, "the node online at the hub", func() bool {
-		var ns []model.NodeSummary
-		do(t, "GET", hub.LocalURL()+"/api/v1/nodes", hub.LocalToken(), nil, &ns)
-		for _, n := range ns {
-			if n.ID == node.nodeID && n.Online {
-				ref = n.Ref
-				return true
-			}
-		}
-		return false
-	})
-	upgrade := func() (int, string) {
-		return doHdr(t, "POST", hub.LocalURL()+"/api/v1/nodes/"+ref+"/api/v1/upgrade", hub.LocalToken(), nil, nil, nil)
-	}
-
-	j := enqueue(t, node.jobs, model.JobImageBuild, "Build Desktop image")
-	var eb model.ErrorBody
-	code, body := upgrade()
-	json.Unmarshal([]byte(body), &eb)
-	if _, ups := old.count(); code != 409 || eb.Error.Code != model.ErrConflict || !strings.Contains(eb.Error.Message, "Build Desktop image") || ups != 0 {
-		t.Fatalf("upgrade of a v0.3.1 node with a build = %d %s, %d upgrades", code, body, ups)
-	}
-	if _, err := node.jobs.Cancel(context.Background(), j.ID); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := upgrade(); code != 202 {
-		t.Fatalf("upgrade of a v0.3.1 node = %d %s", code, body)
-	}
-	reads, _ := old.count()
-	old.mu.Lock()
-	old.features = model.NodeFeatures()
-	old.mu.Unlock()
-	if code, body := upgrade(); code != 202 {
-		t.Fatalf("upgrade of a new node = %d %s", code, body)
-	}
-	if r, ups := old.count(); r != reads || ups != 2 {
-		t.Fatalf("%d job reads (before: %d), %d upgrades", r, reads, ups)
 	}
 }

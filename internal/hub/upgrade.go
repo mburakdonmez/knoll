@@ -41,9 +41,9 @@ type remote struct {
 	files   string // PUT <files><name>?version=: a release file for its upgrade job
 	// call sends one request to it with the session of the profile and records the answer.
 	call func(r *http.Request, method, path string, body []byte) *recorder
-	// status is its update status (nil when it does not answer). oldJobs are the jobs of a node that restarts
-	// without a check of all its jobs (no feature update_waits).
-	status func(r *http.Request) (st *model.UpdateStatus, oldJobs []model.Job)
+	// status is its update status (nil when it does not answer). waits is why the hub refuses the upgrade in place of
+	// a node that restarts without a look at all its jobs (no feature update_waits), or "".
+	status func(r *http.Request) (st *model.UpdateStatus, waits string)
 }
 
 // nodeRemote is the relay node with the unescaped ref <profile>:<team>:<node>.
@@ -56,7 +56,7 @@ func (h *Hub) nodeRemote(e profiles.Entry, team, node, ref string) remote {
 				h.proxyRelay(w, r, e, team, "/api/v1/nodes/"+url.PathEscape(node)+path)
 			})
 		},
-		status: func(r *http.Request) (*model.UpdateStatus, []model.Job) {
+		status: func(r *http.Request) (*model.UpdateStatus, string) {
 			get := func(path string, v any) bool {
 				return h.getJSON(r, func(w http.ResponseWriter, r *http.Request) {
 					h.proxyRelay(w, r, e, team, "/api/v1/nodes/"+url.PathEscape(node)+path)
@@ -64,14 +64,42 @@ func (h *Hub) nodeRemote(e profiles.Entry, team, node, ref string) remote {
 			}
 			var info model.NodeInfo
 			if !get("/api/v1/node", &info) {
-				return nil, nil
+				return nil, ""
 			}
 			var js []model.Job
-			if !model.HasFeature(info.Version, info.APIFeatures, model.FeatureUpdateWaits) {
-				get("/api/v1/jobs", &js) // no answer: the upgrade goes on, as before
+			if model.HasFeature(info.Version, info.APIFeatures, model.FeatureUpdateWaits) || !get("/api/v1/jobs", &js) {
+				return info.Update, "" // no answer: the upgrade goes on, as before
 			}
-			return info.Update, js
+			return info.Update, h.oldNodeWaits(NodeRef(e.Name, team, node), info.Version, js)
 		},
+	}
+}
+
+// oldNodeWaits is the refusal of the upgrade of the old node ref with the jobs js, or "": the rule and the limit of a
+// newer node (update.Manager). The hub keeps the wait in memory.
+func (h *Hub) oldNodeWaits(ref, version string, js []model.Job) string {
+	now := time.Now()
+	j, ok := jobs.RestartBlocker(js, now)
+	if !ok {
+		return ""
+	}
+	h.waitsMu.Lock()
+	defer h.waitsMu.Unlock()
+	w := h.waits[ref]
+	if w.Over(version, now) {
+		return ""
+	}
+	end := w.Refuse(version, now)
+	h.waits[ref] = w
+	return jobs.WaitReason(jobs.Waiting(j), end.Sub(now))
+}
+
+// showWait puts the wait of oldNodeWaits in the update status of n, as a newer node does.
+func (h *Hub) showWait(n *model.NodeSummary) {
+	h.waitsMu.Lock()
+	defer h.waitsMu.Unlock()
+	if end, ok := h.waits[n.Ref].End(n.Version, time.Now()); ok && n.Update != nil && n.Update.WaitsUntil == nil {
+		n.Update.WaitsUntil = &end
 	}
 }
 
@@ -86,12 +114,12 @@ func (h *Hub) relayRemote(e profiles.Entry) remote {
 		call: func(r *http.Request, method, path string, body []byte) *recorder {
 			return h.record(r, method, body, proxy(path))
 		},
-		status: func(r *http.Request) (*model.UpdateStatus, []model.Job) {
+		status: func(r *http.Request) (*model.UpdateStatus, string) {
 			var st model.UpdateStatus
 			if !h.getJSON(r, proxy("/api/v1/admin/update"), &st) {
-				return nil, nil
+				return nil, ""
 			}
-			return &st, nil
+			return &st, ""
 		},
 	}
 }
@@ -111,9 +139,9 @@ func (h *Hub) upgradeRemote(w http.ResponseWriter, r *http.Request, rel Releases
 	// A body that is not JSON goes to the target as it is: it answers it.
 	if len(bytes.TrimSpace(body)) == 0 || json.Unmarshal(body, &req) == nil {
 		if !req.FromHub {
-			st, oldJobs := t.status(r)
-			if j, ok := jobs.RestartBlocker(oldJobs, time.Now()); ok {
-				writeError(w, http.StatusConflict, model.ErrConflict, jobs.WaitReason(j))
+			st, waits := t.status(r)
+			if waits != "" {
+				writeError(w, http.StatusConflict, model.ErrConflict, waits)
 				return
 			}
 			if files, req.Version = h.offer(r, rel, st); files != nil {

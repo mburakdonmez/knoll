@@ -509,7 +509,7 @@ func (m *Manager) useHub(ctx context.Context, v Version, files FilesFunc) (undo 
 	defer m.opMu.Unlock()
 	m.mu.Lock()
 	busy := m.installed || (m.rel != nil && !m.rel.files) ||
-		m.state == model.UpdateDownloading || m.state == model.UpdateInstalling || m.state == model.UpdateChecking || m.state == model.UpdateReady
+		m.updating() || m.downloaded()
 	m.mu.Unlock()
 	if busy {
 		return nil

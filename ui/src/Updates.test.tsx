@@ -120,7 +120,8 @@ describe('updates card', () => {
     fireEvent.click(within(c).getByRole('button', { name: 'Update now' }))
     const dialog = await screen.findByRole('dialog', { name: 'Upgrade Knoll' })
     const jobs = await within(dialog).findByTestId('upgrade-jobs')
-    expect(jobs.textContent).toContain('The restart cancels “Build Desktop image”. Wait until the job ends, or cancel it in the Jobs panel')
+    expect(jobs.textContent).toContain('The restart cancels “Build Desktop image”. Wait until the job ends, or cancel it in the Jobs panel, then upgrade.')
+    expect(jobs.textContent).toContain('The upgrade waits at most 6 hours. After that, it runs and the restart cancels the job.')
     expect(jobs.textContent).toContain('does not wait for “Clone dev to dev-copy”: more than 6 hours passed')
     expect(jobs.textContent).not.toContain('Record dev')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Update now' }))
@@ -130,6 +131,24 @@ describe('updates card', () => {
     expect(within(panel).getByText('Build Desktop image')).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: 'Upgrade Knoll' })).toBeNull()
     fireEvent.click(within(panel).getByRole('button', { name: 'Close jobs' }))
+  })
+
+  // The update waited already: the dialog tells the rest of the wait, or that the restart now cancels the jobs.
+  it.each([
+    { left: 90, jobs: 2, text: 'The restart cancels “Build A” and “Build B”. Wait until the jobs end, or cancel them in the Jobs panel, then upgrade. The upgrade waits at most 1 hour 30 minutes.' },
+    { left: -1, jobs: 3, text: 'The restart cancels “Build A”, “Build B” and “Build C”. The upgrade waited 6 hours for jobs and does not wait longer.' },
+  ])('tells how long the update still waits: $left minutes', async ({ left, jobs: n, text }) => {
+    const now = new Date().toISOString()
+    const builds = ['A', 'B', 'C'].slice(0, n).map((x) => job({ id: x, title: `Build ${x}`, started_at: now, created_at: now }))
+    localApp('/settings', {
+      'GET /api/v1/nodes': () => json(200, [LOCAL_NODE]),
+      'GET /api/v1/nodes/n1/api/v1/jobs': () => json(200, builds),
+      'GET /api/v1/updates': () => json(200, status({ waits_until: new Date(Date.now() + left * 60_000).toISOString() })),
+    })
+    const c = await card()
+    fireEvent.click(within(c).getByRole('button', { name: 'Update now' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Upgrade Knoll' })
+    expect((await within(dialog).findByTestId('upgrade-jobs')).textContent).toContain(text)
   })
 
   it('shows no jobs in the dialog when none blocks', async () => {
@@ -144,14 +163,20 @@ describe('updates card', () => {
     expect(within(dialog).queryByTestId('upgrade-jobs')).toBeNull()
   })
 
-  // A job started during the download: the update stays ready, and the progress view and the card end with the reason.
+  // A job started during the download: the progress view and the card end with the reason, not with the result of an
+  // older run, and the card still offers the update.
   it('shows why a downloaded update waits', async () => {
     const reason = 'The job "Build Desktop image" runs. The update is downloaded and ready to install'
     let st = status()
     localApp('/settings', {
       'GET /api/v1/updates': () => json(200, st),
       'POST /api/v1/updates/apply': () => {
-        st = status({ state: 'ready', error: reason })
+        st = status({
+          state: 'error',
+          error: reason,
+          waits_until: new Date(Date.now() + 3_600_000).toISOString(),
+          run: { id: 'job_old', from: '0.2.2', to: status().latest!, state: 'failed', result: 'Update failed', progress: { step: '', percent: 1 }, started_at: '2026-01-01T10:00:00Z' },
+        })
         return json(200, status({ state: 'downloading', progress: { step: '', percent: 1 } }))
       },
     })
@@ -162,7 +187,7 @@ describe('updates card', () => {
     await waitFor(() => expect(within(dialog).getByTestId('upgrade-progress').dataset.phase).toBe('failed'), { timeout: 4000 })
     expect(within(dialog).getByTestId('upgrade-progress').textContent).toContain(reason)
     expect(within(c).getByTestId('update-waits').textContent).toContain(reason)
-    expect(within(c).getByRole('button', { name: 'Restart to update' })).toBeTruthy()
+    expect(within(c).getByRole('button', { name: 'Update now' })).toBeTruthy()
   })
 
   it('updates Homebrew with the same button, and shows no command to copy', async () => {

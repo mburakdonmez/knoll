@@ -791,7 +791,7 @@ func statusDone(st model.UpdateStatus, t model.UpgradeAllTarget, run string, pro
 		}
 	}
 	switch {
-	case st.State == model.UpdateError, st.State == model.UpdateReady && st.Error != "": // ready: a job made the install wait
+	case st.State == model.UpdateError:
 		return false, fmt.Errorf("%s", firstOf(st.Error, "The update failed."))
 	case st.Installed && st.Command != "":
 		return false, fmt.Errorf("Installed %s: run on that machine: %s", vLabel(t.To), st.Command)

@@ -46,26 +46,97 @@ func RestartBlocker(js []model.Job, now time.Time) (model.Job, bool) {
 	return model.Job{}, false
 }
 
-// WaitReason says why an update waits for j, and what the user can do.
-func WaitReason(j model.Job) string {
-	does := "runs"
-	if j.State == model.JobQueued {
-		does = "waits in the queue"
+// Waiting says which job an update waits for. A node shows these words to every team that shares it, so a job of a den
+// has no names of dens: only the callers who may see the den see its title in the job list.
+func Waiting(j model.Job) string {
+	what := fmt.Sprintf("The job %q", j.Title)
+	switch {
+	case j.Kind == model.JobDenClone:
+		what = "A den clone"
+	case j.DenID != "":
+		what = "A job of a den"
 	}
-	return fmt.Sprintf("The job %q %s, and a restart of Knoll cancels it. Wait until the job ends, or cancel it, then update. "+
-		"An update waits at most %.0f hours for a job", j.Title, does, RestartLimit.Hours())
+	if j.State == model.JobQueued {
+		return what + " waits in the queue"
+	}
+	return what + " runs"
+}
+
+// WaitReason is the refusal of an update: what it waits for (Waiting), what the user can do, and what happens after left,
+// the rest of the wait.
+func WaitReason(what string, left time.Duration) string {
+	return fmt.Sprintf("%s, and a restart of Knoll cancels it. Wait until it ends, or cancel it, then update again. "+
+		"The update waits at most %s. After that, it runs at the next try, and the restart cancels each job that still runs", what, hoursMinutes(left))
+}
+
+// WaitOver is what a user must know before an update whose wait is over.
+const WaitOver = "The update waited 6 hours for jobs and does not wait longer: the restart cancels each job that still runs"
+
+// hoursMinutes is d as "5 hours 1 minute", rounded up.
+func hoursMinutes(d time.Duration) string {
+	m := max(int((d+time.Minute-1)/time.Minute), 1)
+	unit := func(n int, name string) string {
+		if n == 1 {
+			return "1 " + name
+		}
+		return fmt.Sprintf("%d %ss", n, name)
+	}
+	switch {
+	case m < 60:
+		return unit(m, "minute")
+	case m%60 == 0:
+		return unit(m/60, "hour")
+	}
+	return unit(m/60, "hour") + " " + unit(m%60, "minute")
+}
+
+// waitMemory is how long an UpdateWait lasts after its last refusal: an old one must not cancel new jobs without a word.
+const waitMemory = 24 * time.Hour
+
+// UpdateWait is the wait of one update for jobs. Its first refusal starts the time, and the update waits RestartLimit
+// from there, whatever jobs come: neither a new job nor a gap between two jobs starts the time again. So nobody who can
+// start jobs keeps an update away. The wait ends with the version From, and waitMemory after the last refusal.
+type UpdateWait struct {
+	From  string    `json:"from"` // the version that waits for its update
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+}
+
+// End is the end of the wait of version from. ok is false when no update of it waits.
+func (w UpdateWait) End(from string, now time.Time) (end time.Time, ok bool) {
+	if w.First.IsZero() || w.From != from || w.First.After(now) || now.Sub(w.Last) > waitMemory {
+		return time.Time{}, false
+	}
+	return w.First.Add(RestartLimit), true
+}
+
+// Over reports whether the update of version from waited long enough: it runs now, and the restart cancels the jobs.
+func (w UpdateWait) Over(from string, now time.Time) bool {
+	end, ok := w.End(from, now)
+	return ok && !now.Before(end)
+}
+
+// Refuse notes a refusal, and returns the end of the wait.
+func (w *UpdateWait) Refuse(from string, now time.Time) time.Time {
+	now = now.Round(0) // the wall clock: the machine can sleep during the wait
+	if _, ok := w.End(from, now); !ok {
+		w.From, w.First = from, now
+	}
+	w.Last = now
+	return w.First.Add(RestartLimit)
 }
 
 // RestartBlocker is the first running or queued job that an update must wait for.
 func (q *Queue) RestartBlocker() (model.Job, bool) { return RestartBlocker(q.List(), q.now()) }
 
-// Hold is the last check before an install or a restart. When a job blocks it, ok is false and blocker is that job.
-// Else the queue refuses each new job that a restart loses, from the same step on until release: no job can start
+// Hold is the last check before an install or a restart. When a job blocks it, ok is false and blocker is that job. over:
+// the update waited long enough (UpdateWait.Over), so no job blocks it.
+// With ok, the queue refuses each new job that a restart loses, from the same step on until release: no job can start
 // between the check and the restart. Call release when no restart comes.
-func (q *Queue) Hold() (release func(), blocker model.Job, ok bool) {
+func (q *Queue) Hold(over bool) (release func(), blocker model.Job, ok bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if j, blocked := RestartBlocker(q.list(), q.now()); blocked {
+	if j, blocked := RestartBlocker(q.list(), q.now()); blocked && !over {
 		return nil, j, false
 	}
 	q.holds++

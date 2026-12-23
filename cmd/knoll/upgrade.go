@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/profiles"
 )
@@ -60,7 +61,10 @@ the same upgrade as ` + "`knoll relay upgrade`" + `, for the relay operator only
 
 The node refuses while it has a job that the restart cancels, for example a build
 of a den image. Wait until the job ends, or cancel it with
-` + "`knoll job cancel`" + `. An update waits at most 6 hours for a job.`,
+` + "`knoll job cancel`" + `. The upgrade waits at most 6 hours, from the first refusal.
+After that, it runs and the restart cancels the job. A node with
+Knoll 0.3.1 or older refuses only for a runtime job. The Knoll of this machine
+(knoll serve or the app) looks at all jobs of such a node first.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
@@ -92,6 +96,7 @@ of a den image. Wait until the job ends, or cancel it with
 			if target != "" {
 				question = fmt.Sprintf("Upgrade node %s from %s to v%s?", n.Name, vVersion(n.Version), target)
 			}
+			noteWaitOver(cmd.ErrOrStderr(), n.Update)
 			if err := confirm(cmd, yes, question); err != nil {
 				return err
 			}
@@ -146,8 +151,8 @@ func waitUpgrade(ctx context.Context, c *apiclient.Client, ref string, job *mode
 	jobDone := job == nil
 	for {
 		if !jobDone {
-			jobs, err := c.Jobs(ctx, ref)
-			got, missing := apiclient.PickJobs(jobs, []string{job.ID})
+			js, err := c.Jobs(ctx, ref)
+			got, missing := apiclient.PickJobs(js, []string{job.ID})
 			switch {
 			case err != nil || missing != "":
 				jobDone = true // the node restarts
@@ -281,7 +286,13 @@ func relayUpgradeCmd() *cobra.Command {
 relay host runs the same upgrade as a node: with a running ` + "`knoll serve`" + ` on this
 machine, the upgrade goes through it, and the relay host gets the release files
 of this machine when it cannot read the releases itself. Every node and user
-loses the relay while it restarts.`,
+loses the relay while it restarts.
+
+The relay host refuses while it has a job that the restart cancels, for example a build
+of a den image. Wait until the job ends, or cancel it with
+` + "`knoll job cancel`" + `. The upgrade waits at most 6 hours, from the first refusal.
+After that, it runs and the restart cancels the job. A relay host with
+Knoll 0.3.1 or older refuses only for a runtime job.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
@@ -326,6 +337,9 @@ func runRelayUpgrade(cmd *cobra.Command, yes bool, node string) error {
 		question = fmt.Sprintf("Node %s also runs the relay %s: it upgrades as the relay. Upgrade it from %s to %s? The relay restarts too, and every node and user loses it for a few seconds.",
 			node, c.BaseURL(), vVersion(info.Version), to)
 	}
+	if st, err := c.RelayUpdate(ctx); err == nil {
+		noteWaitOver(cmd.ErrOrStderr(), st)
+	}
 	if err := confirm(cmd, yes, question); err != nil {
 		return err
 	}
@@ -352,6 +366,13 @@ func runRelayUpgrade(cmd *cobra.Command, yes bool, node string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Relay %s runs Knoll %s.\n", c.BaseURL(), vVersion(got))
 	return nil
+}
+
+// noteWaitOver tells the user before the question that the upgrade does not wait for jobs any more.
+func noteWaitOver(w io.Writer, st *model.UpdateStatus) {
+	if st != nil && st.WaitsUntil != nil && !time.Now().Before(*st.WaitsUntil) {
+		fmt.Fprintln(w, jobs.WaitOver+".")
+	}
 }
 
 // printRefusal prints a 409 manual_update of an upgrade of name (a node or the relay host): the reason,
