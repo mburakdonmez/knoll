@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
@@ -64,6 +65,17 @@ func (en *entranceNode) handler() http.Handler {
 		en.emu.Lock()
 		defer en.emu.Unlock()
 		json.NewEncoder(w).Encode(en.list)
+	})
+	mux.HandleFunc("GET /api/v1/dens/{id}/entrances/{eid}/hold", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		if r.PathValue("eid") == "be_00000000dead" {
+			return // a node that goes away
+		}
+		c.Close(websocket.StatusNormalClosure, "the entrance ended")
 	})
 	echo := func(w http.ResponseWriter, r *http.Request) {
 		en.emu.Lock()
@@ -158,6 +170,21 @@ func newEntranceTeam(t *testing.T) *entranceTeam {
 	et.db = create(et.owner, "n2", "db")
 	et.listenPath = "/api/v1/nodes/n1/api/v1/dens/" + et.app + "/entrances"
 	return et
+}
+
+// The close status of a node tells the end of an entrance from a cut: the relay must keep it.
+func TestEntranceHoldCloseThroughRelay(t *testing.T) {
+	et := newEntranceTeam(t)
+	c := apiclient.New(et.tr.srv.URL, et.mem.Token)
+	for eid, ended := range map[string]bool{"be_000000000001": true, "be_00000000dead": false} {
+		h, err := c.HoldDenEntrance(t.Context(), "n1", et.app, eid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if <-h.Done(); h.Ended() != ended {
+			t.Fatalf("hold of %s: ended = %v", eid, h.Ended())
+		}
+	}
 }
 
 func (et *entranceTeam) grantRows() int {

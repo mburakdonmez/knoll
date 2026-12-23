@@ -120,6 +120,15 @@ func (h *Hub) AddDen(node string, b model.Den) {
 	h.dens[node] = append(h.dens[node], &b)
 }
 
+// UpdateDen changes den id of a node.
+func (h *Hub) UpdateDen(node, id string, change func(*model.Den)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if b, _ := h.lookup(node, id); b != nil {
+		change(b)
+	}
+}
+
 // SetExec sets what exec returns. The default echoes the command on stdout with exit code 0.
 func (h *Hub) SetExec(f func(model.ExecRequest) model.ExecResult) {
 	h.mu.Lock()

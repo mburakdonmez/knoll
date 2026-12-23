@@ -55,6 +55,26 @@ func (t *Target) WithProgram(program, agent string) *Target {
 	return &cp
 }
 
+// Refresh reads the address and the token of the local hub again: a restart
+// of `knoll serve` can change both. A --url target keeps its URL and token,
+// and an explicit token stays.
+func (t *Target) Refresh() error {
+	if t.Kind != TargetLocal {
+		return nil
+	}
+	c, err := FromHome(t.opts.Home)
+	if err != nil {
+		return err
+	}
+	cp := *t.Client
+	cp.baseURL = c.baseURL
+	if t.opts.Token == "" {
+		cp.token = c.token
+	}
+	t.Client = &cp
+	return nil
+}
+
 // LocalHub reports whether the target is the local listener of `knoll
 // serve`, which can write local recordings. A --url target asks GET /me.
 func (t *Target) LocalHub(ctx context.Context) bool {

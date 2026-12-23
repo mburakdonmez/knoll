@@ -60,6 +60,36 @@ func echoThrough(t *testing.T, port int) {
 	}
 }
 
+// A client tells a restarted hub from a removed forward: each hub has its own
+// instance, and a hub that stops does not say that a forward is gone.
+func TestHubInstanceAndStop(t *testing.T) {
+	seen := map[string]bool{}
+	for range 2 {
+		h, err := New(Config{Backend: &fakeBackend{}, Home: tempHome(t), Logger: quiet()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &env{t: t, hub: testServer(t, h), h: h}
+		for range 2 {
+			var me model.Me
+			if code, body := e.do("GET", "/api/v1/me", nil, &me); code != 200 || me.Instance == "" {
+				t.Fatalf("me: %d %s", code, body)
+			}
+			seen[me.Instance] = true
+		}
+		if code, body := e.do("GET", "/api/v1/local/forwards/abc", nil, nil); code != http.StatusNotFound {
+			t.Fatalf("a hub that runs: %d %s", code, body)
+		}
+		h.Close()
+		if code, body := e.do("GET", "/api/v1/local/forwards/abc", nil, nil); code != http.StatusServiceUnavailable {
+			t.Fatalf("a hub that stops: %d %s", code, body)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("want one instance for each hub, got %v", seen)
+	}
+}
+
 func TestForwardsAPI(t *testing.T) {
 	node := apiclienttest.New(t, "tok")
 	node.AddNode(model.NodeSummary{ID: "n1", Name: "laptop", Local: true, Online: true})

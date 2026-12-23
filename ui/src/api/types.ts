@@ -634,6 +634,8 @@ export interface Me {
   version: string
   /** Local hub: its API features (see HUB_FEATURE_SINCE in lib/features). Absent on a relay. */
   api_features?: string[] | null
+  /** Local hub: a random id of the hub process, new after each restart. */
+  instance?: string
   /** Relay: the user is the operator of this relay. */
   operator?: boolean
   /** Relay: the user has no password yet (created by the operator, or after a reset). */

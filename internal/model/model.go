@@ -386,6 +386,10 @@ type Me struct {
 	Version string `json:"version"`
 	// APIFeatures of the local hub (HubFeatures); empty on a relay.
 	APIFeatures []string `json:"api_features,omitempty"`
+	// Instance is a random id of the local hub process: a new value means that
+	// the hub restarted and lost its ephemeral forwards. Empty on a relay and
+	// on a hub of Knoll 0.3.1 and older.
+	Instance string `json:"instance,omitempty"`
 	// Operator: the user is the operator of this relay (--owner-email).
 	Operator bool `json:"operator,omitempty"`
 	// NoPassword: the user has no password yet (made by the operator, or

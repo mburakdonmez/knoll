@@ -73,8 +73,10 @@ func denForwardCmd() *cobra.Command {
 			"so the Knoll UI and `knoll den forwards` show the forward. A port that is not enabled is enabled first.\n" +
 			"Without a local port the hub takes the den port when it is free, else the next free port.\n" +
 			"Add /udp for a UDP port (Knoll 0.2.21 or newer on the node; the den needs perl or python3).\n" +
-			"Without --persist the forward ends with this command (Ctrl-C). With --persist the hub keeps it,\n" +
-			"also after a restart: stop it with `knoll den forwards stop <id>`.\n" +
+			"Without --persist the forward ends with this command (Ctrl-C). When the hub restarts, the command makes the\n" +
+			"forward again on the same local port. It exits with an error when it cannot, or when the hub does not come\n" +
+			"back in 2 minutes.\n" +
+			"With --persist the hub keeps it, also after a restart: stop it with `knoll den forwards stop <id>`.\n" +
 			"Without a local hub this command listens itself, and the UI does not show it.\n" +
 			"With --into <den> the port opens inside that den, not on this machine: <port>[:<port in that den>][/udp].\n" +
 			"The node runs it (Knoll 0.2.21 or newer, the den needs perl or python3); a den on another node needs\n" +
@@ -114,7 +116,7 @@ func denForwardCmd() *cobra.Command {
 				return errors.New("--into-node needs --into <den>")
 			}
 			if t.LocalForwards(ctx) {
-				h := &hubForwarder{c: c, node: apiclient.NodeRef(n), den: b, out: cmd.OutOrStdout()}
+				h := &hubForwarder{hubSession: hubSession{target: t, out: cmd.OutOrStdout()}, node: apiclient.NodeRef(n), den: b}
 				return h.run(ctx, specs, bind, persist)
 			}
 			if persist {

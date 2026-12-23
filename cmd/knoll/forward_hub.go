@@ -3,9 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"strconv"
@@ -19,48 +17,70 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// forwardWatch is how often `den forward` reads its forwards from the hub.
-var forwardWatch = time.Second
-
 // hubForwarder makes the forwards of `den forward` in the local hub and
-// shows them until Ctrl-C.
+// shows them until Ctrl-C. When the hub restarts, it makes them again.
 type hubForwarder struct {
-	c    *apiclient.Client
-	node string
-	den  *model.Den
-	out  io.Writer
+	hubSession
+	node  string
+	den   *model.Den
+	items []*hubForward
+}
+
+// hubForward is one forward of the command, and the request that makes it
+// again on the same local port.
+type hubForward struct {
+	model.Forward
+	req      model.ForwardRequest
+	instance string // the hub process that made it
+	// unsure: the answer of the last create was lost, so the hub can still have
+	// its listener.
+	unsure bool
+}
+
+// set keeps f, and its current values for a new registration.
+func (i *hubForward) set(f model.Forward) {
+	i.Forward = f
+	i.req.LocalPort, i.req.Bind, i.req.IdleTimeoutSec = f.LocalPort, f.Bind, f.IdleTimeoutSec
 }
 
 func forwardAddr(f model.Forward) string {
 	return net.JoinHostPort(f.Bind, strconv.Itoa(f.LocalPort))
 }
 
+func (h *hubForwarder) label(f model.Forward) string {
+	return fmt.Sprintf("%s -> %s:%d%s", forwardAddr(f), h.den.Name, f.RemotePort, protoSuffix(f.Protocol))
+}
+
 func (h *hubForwarder) run(ctx context.Context, specs []forwardSpec, bind string, persist bool) error {
 	mode, pid := model.ForwardEphemeral, os.Getpid()
 	if persist {
 		mode, pid = model.ForwardPersistent, 0
+	} else if err := h.identify(ctx); err != nil {
+		return err
 	}
-	var made []model.Forward
 	for _, s := range specs {
 		local := s.local
 		if s.auto {
 			local = 0
 		}
-		f, err := h.c.CreateForward(ctx, model.ForwardRequest{
+		req := model.ForwardRequest{
 			Node: h.node, Den: h.den.ID, RemotePort: s.remote, Protocol: s.proto, LocalPort: local, Bind: bind,
 			Mode: mode, CreatedBy: model.ForwardByCLI, OwnerPID: pid,
-		})
+		}
+		f, err := h.client().CreateForward(ctx, req)
 		if err != nil {
 			if !persist {
-				h.stop(made)
+				h.stop()
 			}
 			if free, ok := apiclient.IsPortInUse(err); ok && free != 0 {
 				return fmt.Errorf("%w. Try `knoll den forward %s %d:%d%s%s`", err, h.den.Name, s.remote, free, protoSuffix(s.proto), nodeFlag())
 			}
 			return err
 		}
-		made = append(made, *f)
-		fmt.Fprintf(h.out, "Forwarding %s -> %s:%d%s (%s, id %s)\n", forwardAddr(*f), h.den.Name, f.RemotePort, protoSuffix(f.Protocol), f.Mode, f.ID)
+		i := &hubForward{req: req, instance: h.current}
+		i.set(*f)
+		h.items = append(h.items, i)
+		fmt.Fprintf(h.out, "Forwarding %s (%s, id %s)\n", h.label(*f), f.Mode, f.ID)
 		if f.State != model.ForwardListening && f.Message != "" {
 			fmt.Fprintf(h.out, "  %s: %s\n", f.State, f.Message)
 		}
@@ -70,63 +90,110 @@ func (h *hubForwarder) run(ctx context.Context, specs []forwardSpec, bind string
 		return nil
 	}
 	fmt.Fprintln(h.out, "The Knoll UI shows it. Ctrl-C stops it.")
-	return h.watch(ctx, made)
+	err := h.watch(ctx, func(ctx context.Context) (int, error) {
+		return eachForward(&h.items, func(i *hubForward) (bool, error) { return h.check(ctx, i) })
+	})
+	h.stop()
+	return err
 }
 
-// watch prints changes of the forwards until Ctrl-C or until none is left.
-func (h *hubForwarder) watch(ctx context.Context, made []model.Forward) error {
-	last := map[string]model.Forward{}
-	for _, f := range made {
-		last[f.ID] = f
+// check reads one forward and prints its changes. It makes a forward again
+// that a restarted hub does not have. keep is false when the forward is no
+// longer one of this command.
+func (h *hubForwarder) check(ctx context.Context, i *hubForward) (keep bool, err error) {
+	f, err := limited(ctx, &h.hubSession, theHub, forwardReadLimit, func(ctx context.Context) (*model.Forward, error) {
+		return h.client().Forward(ctx, i.ID)
+	})
+	if apiclient.IsNotFound(err) {
+		restarted, err := h.lost(ctx, i.instance)
+		if err != nil {
+			return true, err
+		}
+		if restarted {
+			return true, h.renew(ctx, i)
+		}
+		why := "somebody stopped or removed it"
+		if i.instance == "" {
+			why += ", or the hub restarted" // a 0.3.1 hub does not tell
+		}
+		fmt.Fprintf(h.out, "%s:%d: the forward %s is gone (%s)\n", h.den.Name, i.RemotePort, i.ID, why)
+		return false, nil
 	}
-	t := time.NewTicker(forwardWatch)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			h.stop(made)
-			return nil
-		case <-t.C:
-		}
-		for id, prev := range last {
-			f, err := h.c.Forward(ctx, id)
-			switch {
-			case ctx.Err() != nil:
-				continue
-			case apiclient.IsNotFound(err):
-				fmt.Fprintf(h.out, "%s:%d: the forward %s is gone (stopped in the UI, or the hub stopped)\n", h.den.Name, prev.RemotePort, id)
-				delete(last, id)
-				continue
-			case err != nil:
-				// The hub can restart: try again on the next tick.
-				continue
-			}
-			label := fmt.Sprintf("%s -> %s:%d%s", forwardAddr(*f), h.den.Name, f.RemotePort, protoSuffix(f.Protocol))
-			switch {
-			case f.Mode == model.ForwardPersistent:
-				fmt.Fprintf(h.out, "%s: now persistent, the local hub keeps it\n", label)
-				delete(last, id)
-				continue
-			case f.State == model.ForwardDisabled || f.State == model.ForwardError || f.State == model.ForwardStopped:
-				fmt.Fprintf(h.out, "%s: %s: stopped\n", label, dash(f.Message))
-				_ = h.c.DeleteForward(ctx, id)
-				delete(last, id)
-				continue
-			case f.State != prev.State:
-				fmt.Fprintf(h.out, "%s: %s%s\n", label, f.State, suffix(f.Message))
-			case f.Protocol == model.PortProtocolUDP && (f.Flows != prev.Flows || f.BytesIn+f.BytesOut != prev.BytesIn+prev.BytesOut && f.Flows > 0):
-				fmt.Fprintf(h.out, "%s: %s, %s in, %s out\n", label, plural(f.Flows, "flow"), bytesLabel(f.BytesIn), bytesLabel(f.BytesOut))
-			case f.Connections != prev.Connections || (f.BytesIn+f.BytesOut != prev.BytesIn+prev.BytesOut && f.Connections > 0):
-				fmt.Fprintf(h.out, "%s: %s, %s in, %s out\n", label, plural(f.Connections, "connection"), bytesLabel(f.BytesIn), bytesLabel(f.BytesOut))
-			default:
-				continue
-			}
-			last[id] = *f
-		}
-		if len(last) == 0 {
-			return errors.New("no forwarded port is left")
+	if err != nil {
+		return true, err
+	}
+	label, prev := h.label(*f), i.Forward
+	i.set(*f)
+	switch {
+	case f.Mode == model.ForwardPersistent:
+		fmt.Fprintf(h.out, "%s: now persistent, the local hub keeps it\n", label)
+		return false, nil
+	case f.State == model.ForwardDisabled || f.State == model.ForwardError || f.State == model.ForwardStopped:
+		fmt.Fprintf(h.out, "%s: %s: stopped\n", label, dash(f.Message))
+		_, _ = limited(ctx, &h.hubSession, theHub, forwardReadLimit, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, h.client().DeleteForward(ctx, f.ID)
+		})
+		return false, nil
+	case f.State != prev.State:
+		fmt.Fprintf(h.out, "%s: %s%s\n", label, f.State, suffix(f.Message))
+	case f.Protocol == model.PortProtocolUDP && (f.Flows != prev.Flows || f.BytesIn+f.BytesOut != prev.BytesIn+prev.BytesOut && f.Flows > 0):
+		fmt.Fprintf(h.out, "%s: %s, %s in, %s out\n", label, plural(f.Flows, "flow"), bytesLabel(f.BytesIn), bytesLabel(f.BytesOut))
+	case f.Connections != prev.Connections || (f.BytesIn+f.BytesOut != prev.BytesIn+prev.BytesOut && f.Connections > 0):
+		fmt.Fprintf(h.out, "%s: %s, %s in, %s out\n", label, plural(f.Connections, "connection"), bytesLabel(f.BytesIn), bytesLabel(f.BytesOut))
+	}
+	return true, nil
+}
+
+// renew makes i again on the same local port in a hub that restarted.
+func (h *hubForwarder) renew(ctx context.Context, i *hubForward) error {
+	f, err := h.make(ctx, i)
+	if err != nil {
+		return fmt.Errorf("cannot forward %s again: %w", h.label(i.Forward), err)
+	}
+	i.set(*f)
+	i.instance, i.unsure, h.renewed = h.current, false, true
+	fmt.Fprintf(h.out, "Forwarding again %s (%s, id %s)\n", h.label(*f), f.Mode, f.ID)
+	return nil
+}
+
+// make returns the forward of i.req: the one of a create whose answer was lost, or a new one.
+func (h *hubForwarder) make(ctx context.Context, i *hubForward) (*model.Forward, error) {
+	f, err := h.find(ctx, i.req)
+	if f != nil || err != nil {
+		return f, err
+	}
+	b, err := h.readDen(ctx, h.node, h.den.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkEnabled(b, i.req.RemotePort, i.req.Protocol); err != nil {
+		return nil, err
+	}
+	if err := h.checkRunning(b); err != nil {
+		return nil, err
+	}
+	f, err = limited(ctx, &h.hubSession, theNode, forwardCreateLimit, func(ctx context.Context) (*model.Forward, error) {
+		return h.client().CreateForward(ctx, i.req)
+	})
+	if err != nil {
+		return nil, h.refused(err, &i.unsure, i.unsure)
+	}
+	return f, nil
+}
+
+// find returns the forward of this process that req made before, or nil: the
+// answer of a create can be lost.
+func (h *hubForwarder) find(ctx context.Context, req model.ForwardRequest) (*model.Forward, error) {
+	fs, err := limited(ctx, &h.hubSession, theHub, forwardReadLimit, func(ctx context.Context) ([]model.Forward, error) {
+		return h.client().Forwards(ctx, req.Node, req.Den)
+	})
+	for _, f := range fs {
+		if f.OwnerPID == req.OwnerPID && f.Mode == req.Mode && f.RemotePort == req.RemotePort && cmp.Or(f.Protocol, model.PortProtocolTCP) == req.Protocol &&
+			f.LocalPort == req.LocalPort && f.Bind == req.Bind {
+			return &f, nil
 		}
 	}
+	return nil, err
 }
 
 func plural(n int, word string) string {
@@ -152,15 +219,15 @@ func suffix(msg string) string {
 
 // stop ends the ephemeral forwards of this process. A forward that became
 // persistent stays.
-func (h *hubForwarder) stop(made []model.Forward) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (h *hubForwarder) stop() {
+	ctx, cancel := h.stopContext()
 	defer cancel()
-	for _, m := range made {
-		f, err := h.c.Forward(ctx, m.ID)
+	for _, i := range h.items {
+		f, err := h.client().Forward(ctx, i.ID)
 		if err != nil || f.Mode != model.ForwardEphemeral || f.OwnerPID != os.Getpid() {
 			continue
 		}
-		if err := h.c.DeleteForward(ctx, f.ID); err == nil {
+		if err := h.client().DeleteForward(ctx, f.ID); err == nil {
 			fmt.Fprintf(h.out, "Stopped %s -> %s:%d\n", forwardAddr(*f), h.den.Name, f.RemotePort)
 		}
 	}

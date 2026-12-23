@@ -130,9 +130,30 @@ func (c *Client) RemoveDenEntrance(ctx context.Context, node, id, eid string) er
 	return c.del(ctx, denEntrancesPath(node, id)+"/"+url.PathEscape(eid))
 }
 
+// Hold is an open hold of an ephemeral entrance.
+type Hold struct {
+	done  chan struct{}
+	ended bool // read it after done
+}
+
+// Done closes when the hold ends.
+func (h *Hold) Done() <-chan struct{} { return h.done }
+
+// Ended reports whether the other side ended the entrance: it then closes the
+// hold with the normal status. It is false while the hold is open, and after a
+// cut of the connection.
+func (h *Hold) Ended() bool {
+	select {
+	case <-h.done:
+		return h.ended
+	default:
+		return false
+	}
+}
+
 // HoldDenEntrance keeps the ephemeral den entrance eid until ctx ends or the node closes the
-// hold. It returns after the hold WebSocket is open; done closes when the hold ends.
-func (c *Client) HoldDenEntrance(ctx context.Context, node, id, eid string) (done <-chan struct{}, err error) {
+// hold. It returns after the hold WebSocket is open.
+func (c *Client) HoldDenEntrance(ctx context.Context, node, id, eid string) (*Hold, error) {
 	return c.hold(ctx, denEntrancesPath(node, id)+"/"+url.PathEscape(eid)+"/hold", "", eid)
 }
 
@@ -188,11 +209,15 @@ func (c *Client) HoldEntrance(ctx context.Context, e *model.Entrance) (done <-ch
 		profile := rest[:strings.LastIndexByte(rest[:strings.LastIndexByte(rest, ':')], ':')]
 		path = "/api/v1/profiles/" + url.PathEscape(profile) + "/relay" + path
 	}
-	return c.hold(ctx, path, e.TeamID, e.Name)
+	h, err := c.hold(ctx, path, e.TeamID, e.Name)
+	if err != nil {
+		return nil, err
+	}
+	return h.done, nil
 }
 
 // hold opens the hold WebSocket at path (team: the X-Knoll-Team header, "" keeps the client team).
-func (c *Client) hold(ctx context.Context, path, team, name string) (<-chan struct{}, error) {
+func (c *Client) hold(ctx context.Context, path, team, name string) (*Hold, error) {
 	u, err := url.Parse(c.baseURL + path)
 	if err != nil {
 		return nil, err
@@ -203,27 +228,27 @@ func (c *Client) hold(ctx context.Context, path, team, name string) (<-chan stru
 	case "https":
 		u.Scheme = "wss"
 	}
-	h := http.Header{}
-	c.setHeaders(h)
+	header := http.Header{}
+	c.setHeaders(header)
 	if team != "" {
-		h.Set("X-Knoll-Team", team)
+		header.Set("X-Knoll-Team", team)
 	}
-	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: c.HTTP, HTTPHeader: h})
+	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: c.HTTP, HTTPHeader: header})
 	if err != nil {
 		if resp != nil && resp.StatusCode >= 300 {
 			return nil, errorFromResponse(resp)
 		}
 		return nil, fmt.Errorf("hold entrance %s: %w", name, err)
 	}
-	ch := make(chan struct{})
+	h := &Hold{done: make(chan struct{})}
 	go func() {
-		defer close(ch)
+		defer close(h.done)
 		defer conn.CloseNow()
-		hctx := conn.CloseRead(ctx)
-		<-hctx.Done()
+		_, _, err := conn.Read(ctx) // the other side sends nothing: Read returns at the end
+		h.ended = websocket.CloseStatus(err) == websocket.StatusNormalClosure
 		conn.Close(websocket.StatusNormalClosure, "")
 	}()
-	return ch, nil
+	return h, nil
 }
 
 // RouteLogin asks the relay for a one-time sign-in to a route.
