@@ -5562,3 +5562,98 @@ label.check {
   background: var(--warn-bg);
   color: var(--warn);
 }
+
+/* Den page: pages/DenPage.tsx. No part is wider than a screen of 320 px. */
+.den-page {
+  overflow-wrap: break-word;
+}
+/* "anywhere" also lets a flex item get narrower than its longest word. */
+.den-head,
+.run-head {
+  overflow-wrap: anywhere;
+}
+/* The title gives room to the actions beside it, down to 20rem. With less room the actions go below it. */
+@media (min-width: 1200px) {
+  .den-head {
+    flex: 1 1 20rem;
+    max-width: max-content;
+  }
+}
+/* The menu opens at the left edge of the row, because the row can start at the left edge of the screen. */
+.den-actions {
+  position: relative;
+}
+.den-actions > .menu {
+  position: static;
+}
+.den-actions .menu-panel {
+  top: auto;
+  left: 0;
+  right: auto;
+  margin-top: 0.35rem;
+}
+/* The .sr-only texts of a table scroll with it. */
+.den-page .table-wrap {
+  position: relative;
+}
+.den-page .vnc-toolbar > [role='status'] {
+  flex: none;
+  max-width: 12rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1023px) {
+  .den-page .vnc-toolbar > [role='status'] {
+    flex-shrink: 1;
+  }
+}
+@media (max-width: 720px) {
+  .den-actions > .btn,
+  .den-actions > .menu > .btn,
+  .den-actions > .needs-upgrade .btn,
+  .den-actions .menu-item {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .den-page .vnc-toolbar,
+  .ports-tab .table-filters,
+  .ports-tab .port-urls {
+    flex-wrap: wrap;
+  }
+  .activity-head > .row.space-between > .actions {
+    flex-shrink: 1;
+  }
+  /* The table scrolls in its box, so that the action text and its link have room. */
+  .activity-table {
+    min-width: 40rem;
+  }
+  /* Menus of the tabs open at the right edge of their row. */
+  .activity-head .actions,
+  .den-page .vnc-toolbar {
+    position: relative;
+  }
+  .activity-head .menu,
+  .den-page .vnc-menu {
+    position: static;
+  }
+  .activity-head .menu-panel,
+  .den-page .vnc-menu .menu-panel {
+    top: auto;
+    margin-top: 0.35rem;
+  }
+  /* A tooltip shows at the bottom of the screen: beside its element it can be outside of it. */
+  .den-page .tip-text {
+    position: fixed;
+    top: auto;
+    right: 1rem;
+    bottom: 1rem;
+    left: 1rem;
+    width: auto;
+    max-width: none;
+    transform: none;
+  }
+  /* The buttons of the top bar get a second line when they do not fit. Issue #56 has the other pages. */
+  .app:has(.den-page) .topbar {
+    flex-wrap: wrap;
+  }
+}

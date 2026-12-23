@@ -203,7 +203,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
       {b && (
         <>
           <div className="page-head">
-            <div>
+            <div className="den-head">
               <h1 className="with-icon">
                 <KindIcon kind={b.kind} size={22} /> {b.name} <StateBadge state={b.state} title={b.error} />
                 <PublicBadge nodeId={nodeId} denId={b.id} />
@@ -271,7 +271,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                 }}
               />
             </div>
-            <div className="actions nowrap">
+            <div className="actions start den-actions">
               <button
                 type="button"
                 className="btn"
