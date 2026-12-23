@@ -16,6 +16,7 @@ import { RELAY_FEATURE_SINCE } from '../lib/features'
 import { relayHost } from '../lib/format'
 import { isRelayOperator, loadRelay, relayCanManage, sourceKey, UNLOCK_HASH, type RelayTabProps, type RelayView } from '../lib/relays'
 import { secretsLocked } from '../lib/secrets'
+import { tabForKey } from '../lib/tabKeys'
 import { versionLabel } from '../lib/updates'
 import { AccountLines, RelayUrl } from './RelaysPage'
 
@@ -39,11 +40,8 @@ export function RelayPage({ relayRef, tab: rawTab }: { relayRef: string; tab?: s
   const name = info?.name || relayRef
 
   const onTabKey = (e: KeyboardEvent) => {
-    const i = tabs.indexOf(tab)
-    const next = e.key === 'ArrowRight' ? tabs[(i + 1) % tabs.length] : e.key === 'ArrowLeft' ? tabs[(i + tabs.length - 1) % tabs.length] : null
-    if (!next) return
-    e.preventDefault()
-    navigate(`${base}/${next}`)
+    const next = tabForKey(e, tabs, tab)
+    if (next && next !== tab) navigate(`${base}/${next}`)
   }
 
   const props: RelayTabProps | null = v ? { view: v, manage, onChanged: view.reload } : null
