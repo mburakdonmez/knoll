@@ -5562,3 +5562,147 @@ label.check {
   background: var(--warn-bg);
   color: var(--warn);
 }
+
+/* Den page: pages/DenPage.tsx. No part is wider than a screen of 320 px. */
+.den-page {
+  overflow-wrap: break-word;
+}
+/* "anywhere" also lets a flex item get narrower than its longest word. */
+.den-head,
+.run-head {
+  overflow-wrap: anywhere;
+}
+/* The actions are beside the title only when the title line fits: the description and the tags do not count, and wrap. */
+@media (min-width: 1200px) {
+  .den-head {
+    flex: 1 1 auto;
+    min-width: 20rem;
+  }
+  .den-head > p,
+  .den-head .tags {
+    contain: inline-size;
+  }
+  /* The block fills the free space. These parts do not get wider with it. */
+  .den-head > .stack {
+    max-width: 46.25rem;
+  }
+  .den-head > .meter {
+    max-width: 25rem;
+  }
+}
+/* The menu opens below the last line of the row, at its left edge: it covers no action, and it stays on the screen. */
+.den-actions {
+  position: relative;
+}
+.den-actions > .menu {
+  position: static;
+}
+.den-actions .menu-panel {
+  left: 0;
+  right: auto;
+}
+/* The name of a port can have 64 characters. */
+.port-group .port-remote {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* The .sr-only texts of a table scroll with it. */
+.den-page .table-wrap {
+  position: relative;
+}
+/* The display toolbar wraps when its parts do not fit on one line. A long status stays beside its dot. */
+.den-page .vnc-toolbar {
+  position: relative;
+  flex-wrap: wrap;
+}
+.den-page .vnc-toolbar > [role='status'] {
+  max-width: calc(100% - 1.25rem);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* The empty item in the middle has a gap at each side. Without this, the toolbar of a usual den wraps at 1024 px. */
+.den-page .vnc-toolbar > .spacer {
+  margin-left: -0.8rem;
+}
+/* The offsets are the padding of the toolbar: the menu opens below the last line, at its right end. So the button is there too. */
+.den-page .vnc-menu {
+  position: static;
+  margin-left: auto;
+}
+.den-page .vnc-menu .menu-panel {
+  top: calc(100% - 0.15rem);
+  right: 0.75rem;
+}
+@media (max-width: 720px) {
+  .den-actions > .btn,
+  .den-actions > .menu > .btn,
+  .den-actions > .needs-upgrade .btn,
+  .den-actions .menu-item {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .ports-tab .table-filters {
+    flex-wrap: wrap;
+  }
+  .ports-tab .port-urls {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .ports-tab .port-url-cell {
+    max-width: 100%;
+  }
+  .ports-tab .port-table td[colspan] {
+    white-space: normal;
+  }
+  /* The target has the name of a den. */
+  .ports-tab .name-line:has(.port-target) {
+    flex-wrap: wrap;
+  }
+  .ports-tab .port-target {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .activity-head > .row.space-between > .actions {
+    flex-shrink: 1;
+  }
+  /* The table scrolls in its box, so that the action text and its link have room. */
+  .activity-table {
+    min-width: 40rem;
+  }
+  /* The menu opens below its row, at the right edge. */
+  .activity-head .actions {
+    position: relative;
+  }
+  .activity-head .menu {
+    position: static;
+  }
+  /* A tooltip shows at the bottom of the screen: beside its element it can be outside of it. */
+  .den-page .tip-text {
+    position: fixed;
+    top: auto;
+    right: 1rem;
+    bottom: 1rem;
+    left: 1rem;
+    width: auto;
+    max-width: none;
+    transform: none;
+  }
+  /* The buttons of the top bar get a second line when they do not fit. Issue #56 has the other pages. */
+  .app:has(.den-page) .topbar {
+    flex-wrap: wrap;
+  }
+}
+/* The download menu opens below the file actions, at the right edge: beside its button it goes past the screen. */
+@media (max-width: 480px) {
+  .fb-actions {
+    position: relative;
+  }
+  .fb-download {
+    position: static;
+  }
+  .fb-download .menu-panel {
+    left: auto;
+    right: 0;
+  }
+}
