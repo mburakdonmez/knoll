@@ -352,7 +352,7 @@ Local hub only:
 | POST | `/api/v1/profiles/login` | `model.ProfileLoginRequest` → `model.ProfileLoginResponse` |
 | POST | `/api/v1/profiles/login/poll` | `model.ProfileLoginPollRequest` → `model.ProfileLoginResponse` (428 while pending) |
 | POST | `/api/v1/profiles/{name}/use` | → `model.Profile` (makes it current) |
-| DELETE | `/api/v1/profiles/{name}` | 204 (logs out on the relay, removes the profile and the links that use it; the dens of these links are deleted). The hub does not ask: the client counts the dens with the label `knoll.link` of these links and asks first. |
+| DELETE | `/api/v1/profiles/{name}` | 204 (logs out on the relay, removes the profile and the links that use it; the dens of these links are deleted). The hub does not ask: the client asks first. It counts the dens with the label `knoll.link` of these links on the node with `via: "local"` in `GET /api/v1/nodes`, and counts again after a yes. |
 | ANY | `/api/v1/profiles/{name}/relay/api/v1/...` | Passed to that profile's relay with its session (teams, members, rules, billing, tokens…) |
 | GET | `/api/v1/links` | `[]model.NodeLink` |
 | POST | `/api/v1/links` | `model.LinkRequest` → `model.NodeLink` (registers this node in a team and connects its tunnel) |

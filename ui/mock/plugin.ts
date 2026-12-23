@@ -439,7 +439,7 @@ export function knollMock(): Plugin {
     }
   }
   const hubNodes = (): NodeSummary[] => {
-    const out = [localSummary()]
+    const out = settings.runner_enabled === false ? [] : [localSummary()] // as the hub does
     for (const p of profiles) {
       if (!p.relay.userOf(p.token)) continue
       for (const t of p.relay.teamsOf(p.user.id)) {

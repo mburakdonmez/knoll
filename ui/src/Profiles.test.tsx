@@ -161,7 +161,7 @@ describe('remove profile', () => {
     relay_url: 'https://relay.example.org',
     team_id: `t-${id}`,
     team_name: team,
-    node_id: 'n1',
+    node_id: 'n9',
     profile: P,
     connected: true,
     created_at: new Date().toISOString(),
@@ -215,8 +215,56 @@ describe('remove profile', () => {
     expect(confirm.disabled).toBe(false)
   })
 
+  it.each<[string, { links?: NodeLink[]; dens?: unknown[] }]>([
+    ['a new den and a removed den', { dens: [den('a', 'l1'), den('new', 'l1'), den('c', 'l2')] }],
+    ['a new link', { links: [...LINKS, link('l5', 'New')] }],
+  ])('stops and shows the new numbers after %s', async (_, change) => {
+    let now: { links?: NodeLink[]; dens?: unknown[] } = {}
+    const { calls, dialog, confirm } = await openDialog({
+      'GET /api/v1/links': () => json(200, now.links ?? LINKS),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => json(200, now.dens ?? [den('a', 'l1'), den('b', 'l1'), den('c', 'l2')]),
+    })
+    await within(dialog).findByText(/^This deletes 3 dens/)
+    now = change
+    fireEvent.click(confirm)
+    expect((await within(dialog).findByRole('alert')).textContent).toMatch(/Nothing is removed: a link or a den is new/)
+    expect(removes(calls)).toBe(0)
+    if (change.links) expect(within(dialog).getByText('New')).toBeTruthy()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(removes(calls)).toBe(1))
+  })
+
+  it('shows a higher number when a den is new', async () => {
+    let dens = [den('a', 'l1')]
+    const { calls, dialog, confirm } = await openDialog({ 'GET /api/v1/nodes/n1/api/v1/dens': () => json(200, dens) })
+    await within(dialog).findByText(/^This deletes 1 den /)
+    dens = [...dens, den('b', 'l2')]
+    fireEvent.click(confirm)
+    expect(await within(dialog).findByText(/^This deletes 2 dens/)).toBeTruthy()
+    expect(within(dialog).getByRole('alert')).toBeTruthy()
+    expect(removes(calls)).toBe(0)
+  })
+
+  it.each(['/api/v1/links', '/api/v1/nodes/n1/api/v1/dens'])('stops one time when it cannot read %s again', async (path) => {
+    let fails = false
+    const { calls, dialog, confirm } = await openDialog({
+      'GET /api/v1/links': () => (fails && path.endsWith('links') ? unavailable() : json(200, LINKS)),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => (fails && path.endsWith('dens') ? unavailable() : json(200, [den('a', 'l1')])),
+    })
+    await within(dialog).findByText(/^This deletes 1 den /)
+    fails = true
+    fireEvent.click(confirm)
+    expect((await within(dialog).findByRole('alert')).textContent).toMatch(/Nothing is removed: Knoll cannot count the dens now/)
+    expect(within(dialog).getByText(/The number of dens is not known/)).toBeTruthy()
+    expect(removes(calls)).toBe(0)
+    fireEvent.click(confirm)
+    await waitFor(() => expect(removes(calls)).toBe(1))
+  })
+
   it.each([
     ['dens', { 'GET /api/v1/nodes/n1/api/v1/dens': unavailable }],
+    ['nodes', { 'GET /api/v1/nodes': unavailable }],
+    ['nodes without this machine', { 'GET /api/v1/nodes': () => json(200, [node({ id: 'n9', ref: 'p:t:n9', local: false, via: 'relay' })]) }],
     ['links', { 'GET /api/v1/links': unavailable }],
   ])('says that the number is not known when the list of %s fails, and still removes', async (_, routes) => {
     const { calls, dialog, confirm } = await openDialog(routes)
@@ -248,7 +296,7 @@ describe('links', () => {
     relay_url: 'https://relay.example.org',
     team_id: 't1',
     team_name: 'Acme',
-    node_id: 'n1',
+    node_id: 'n9',
     profile: 'a@x.org@relay.example.org',
     connected: true,
     created_at: new Date().toISOString(),

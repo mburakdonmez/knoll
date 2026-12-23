@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/spf13/cobra"
 
 	"github.com/mburakdonmez/knoll/internal/apiclient/apiclienttest"
 	"github.com/mburakdonmez/knoll/internal/backend"
@@ -59,6 +62,19 @@ type signOutCase struct {
 	health  atomic.Int32 // GET /healthz calls
 	late    bool         // the server does not answer the first GET /healthz
 	noLinks bool         // GET /api/v1/links fails
+	keeps   string       // DELETE of this profile fails
+}
+
+func signOutLink(id, team, profile, relay string) model.NodeLink {
+	return model.NodeLink{ID: id, RelayURL: relay, TeamName: team, NodeID: "n1", Profile: profile}
+}
+
+func denOf(link, id string) model.Den {
+	d := model.Den{ID: id, NodeID: "n1"}
+	if link != "" {
+		d.Labels = map[string]string{backend.LabelLink: link}
+	}
+	return d
 }
 
 const signOutRelay = "https://relay.example.com"
@@ -69,23 +85,16 @@ func newSignOut(t *testing.T) *signOutCase {
 	for _, l := range [][3]string{{"a", "ann@example.com", "password1"}, {"c", "ann@example.com", "password1"}, {"b", "bob@example.com", "password2"}} {
 		must(t, runCLI(t, s.home, l[2]+"\n", "login", "--relay", s.relay.URL(), "--email", l[1], "--name", l[0]))
 	}
-	link := func(id, team, profile, relay string) model.NodeLink {
-		return model.NodeLink{ID: id, RelayURL: relay, TeamName: team, NodeID: "n1", Profile: profile}
-	}
 	s.b = &signOutBackend{links: []model.NodeLink{
-		link("la1", "Ops", "a", signOutRelay),
-		link("la2", "Build", "a", signOutRelay),
-		link("la3", "Empty", "a", signOutRelay),
-		link("lb1", "Bob", "b", signOutRelay),
-		link("lm1", "Moved", "", "https://new.example.com"), // `knoll link set-url` took it from profile c
+		signOutLink("la1", "Ops", "a", signOutRelay),
+		signOutLink("la2", "Build", "a", signOutRelay),
+		signOutLink("la3", "Empty", "a", signOutRelay),
+		signOutLink("lb1", "Bob", "b", signOutRelay),
+		signOutLink("lm1", "Moved", "", "https://new.example.com"), // `knoll link set-url` took it from profile c
 	}}
 	for link, n := range map[string]int{"la1": 2, "la2": 1, "lb1": 1, "lm1": 4, "": 1} {
-		for range n {
-			d := model.Den{NodeID: "n1"}
-			if link != "" {
-				d.Labels = map[string]string{backend.LabelLink: link}
-			}
-			s.b.dens = append(s.b.dens, d)
+		for i := range n {
+			s.b.dens = append(s.b.dens, denOf(link, fmt.Sprintf("den-%s-%d", link, i)))
 		}
 	}
 	h, err := hub.New(hub.Config{Backend: s.b, Home: s.home})
@@ -105,6 +114,13 @@ func newSignOut(t *testing.T) *signOutCase {
 		}
 		h.ServeHTTP(w, r)
 	})
+	mux.HandleFunc("DELETE /api/v1/profiles/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("name") == s.keeps {
+			http.Error(w, `{"error":{"code":"internal","message":"delete failed"}}`, 500)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 	mux.Handle("/", h)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(func() { srv.Close(); h.Close() })
@@ -119,6 +135,29 @@ func (s *signOutCase) run(stdin string, args ...string) result {
 	s.t.Helper()
 	s.health.Store(0)
 	return runCLIAt(s.t, s.home, s.listen, stdin, args...)
+}
+
+// saveLinks writes the links to config.json, where a command finds them when no server runs.
+func (s *signOutCase) saveLinks() {
+	s.t.Helper()
+	if err := server.UpdateFileConfig(s.home, func(fc *server.FileConfig) error {
+		for _, l := range s.b.links {
+			fc.Links = append(fc.Links, server.StoredLink{ID: l.ID, RelayURL: l.RelayURL, TeamName: l.TeamName, NodeID: l.NodeID, Profile: l.Profile})
+		}
+		return nil
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// duringQuestion makes the commands ask, and calls change after the first count and before the answer.
+func duringQuestion(t *testing.T, change func()) {
+	t.Helper()
+	onTerminal(t) // restores inputTTY
+	inputTTY = func(*cobra.Command) bool {
+		change()
+		return true
+	}
 }
 
 // want checks what is left: profiles, one relay session for each of them, links and dens.
@@ -250,6 +289,14 @@ func TestSignOutWithoutDensDoesNotAsk(t *testing.T) {
 	s.want("a", "la1 la2 la3 lm1", 8)
 }
 
+// The help must not tell the author of a script to add --yes to each sign-out.
+func TestSignOutHelpSaysWhenYesIsNecessary(t *testing.T) {
+	for _, args := range [][]string{{"logout", "--help"}, {"profile", "rm", "--help"}} {
+		r := must(t, runCLI(t, tempDir(t), "", args...))
+		wantText(t, strings.Join(strings.Fields(r.stdout), " "), []string{"Without a terminal, a sign-out that can delete dens needs --yes."}, []string{"it needs --yes"})
+	}
+}
+
 // A number that Knoll cannot get is not 0.
 func TestSignOutAsksWhenTheDensAreNotKnown(t *testing.T) {
 	s := newSignOut(t)
@@ -262,9 +309,6 @@ func TestSignOutAsksWhenTheDensAreNotKnown(t *testing.T) {
 		wantText(t, r.err.Error(), append(want, "add --yes"), []string{"lb1", "lm1", "no dens"})
 		s.wantNoChange()
 	}
-	s.b.links[1].NodeID = "n9" // only the dens of la2 are not known
-	refused(densLa1, "The number of dens of link la2 (team Build on "+signOutRelay+", profile a) is not known.", "DELETES all dens of these links (at least 2), with all files in them")
-	s.b.links[1].NodeID = "n1"
 	s.b.runnerOff = true
 	refused("The number of dens of link la1 ", "The number of dens of link la2 ", "The number of dens of link la3 ", "DELETES all dens of these links, with")
 	s.noLinks = true
@@ -274,15 +318,174 @@ func TestSignOutAsksWhenTheDensAreNotKnown(t *testing.T) {
 	s.want("c b", "lb1 lm1", 6)
 }
 
-// A team name comes from the relay: it must not change what the terminal shows.
-func TestSignOutShowsTheTeamNameAsText(t *testing.T) {
-	s := newSignOut(t)
-	s.b.links[0].TeamName = "Ops\r\x1b[2KNo dens" + strings.Repeat("x", 100)
-	r := s.run("", "profile", "rm", "a")
-	if r.err == nil || strings.ContainsAny(r.err.Error(), "\r\x1b") {
-		t.Fatalf("refusal = %v", r.err)
+// The commands count the dens on this node.
+func TestSignOutCountsTheDensOnThisNode(t *testing.T) {
+	for _, id := range []string{"n9", "b:t1:n1"} {
+		t.Run(id, func(t *testing.T) {
+			s := newSignOut(t)
+			for i := range s.b.links {
+				s.b.links[i].NodeID = id
+			}
+			r := s.run("", "profile", "rm", "a")
+			if r.err == nil {
+				t.Fatal("the profile is removed without a question")
+			}
+			wantText(t, r.err.Error(), []string{densLa1, densLa2, "DELETES these 3 dens"}, []string{"not known"})
+			if r = s.run("", "link", "rm", "la1"); r.err == nil {
+				t.Fatal("the link is removed without a question")
+			}
+			wantText(t, r.err.Error(), []string{"There are 2 dens of link la1 (team Ops on " + signOutRelay + ") on this machine."}, nil)
+			s.wantNoChange()
+		})
 	}
-	wantText(t, r.err.Error(), []string{`(team Ops\r\x1b[2KNo dens`, "… on " + signOutRelay}, nil)
+}
+
+// A link or a den that the question did not count stops the sign-out, and nothing changes.
+func TestSignOutStopsWhenSomethingIsNew(t *testing.T) {
+	const all = "la1 la2 la3 lb1 lm1"
+	for _, c := range []struct {
+		name   string
+		change func(*signOutBackend, *signOutCase)
+		want   string
+		links  string
+		dens   int
+	}{
+		{"den of a named link", func(b *signOutBackend, _ *signOutCase) { b.dens = append(b.dens, denOf("la1", "new")) }, "link la1 (team Ops ", all, 10},
+		{"den of a link without dens", func(b *signOutBackend, _ *signOutCase) { b.dens = append(b.dens, denOf("la3", "new")) }, "link la3 (team Empty ", all, 10},
+		{"one den for another", func(b *signOutBackend, _ *signOutCase) {
+			b.dens = slices.DeleteFunc(b.dens, func(d model.Den) bool { return d.ID == "den-la1-0" })
+			b.dens = append(b.dens, denOf("la1", "new"))
+		}, "link la1 (team Ops ", all, 9},
+		{"link without dens", func(b *signOutBackend, _ *signOutCase) {
+			b.links = append(b.links, signOutLink("lb2", "New", "b", signOutRelay))
+		}, "link lb2 (team New ", all + " lb2", 9},
+		{"dens not known now", func(b *signOutBackend, _ *signOutCase) { b.runnerOff = true }, "cannot count the dens", all, 9},
+		{"links not readable now", func(_ *signOutBackend, s *signOutCase) { s.noLinks = true }, "config.json is broken", all, 9},
+	} {
+		for _, args := range [][]string{{"profile", "rm", "a", "b"}, {"logout", "--all", "--json"}} {
+			t.Run(c.name+" "+args[0], func(t *testing.T) {
+				s := newSignOut(t)
+				duringQuestion(t, func() { c.change(s.b, s) })
+				r := s.run("y\n", args...)
+				if r.err == nil || r.stdout != "" {
+					t.Fatalf("stdout %q, %v", r.stdout, r.err)
+				}
+				wantText(t, r.err.Error(), []string{"nothing is removed: ", c.want, "Run the command again"}, nil)
+				s.want("a c b", c.links, c.dens)
+			})
+		}
+	}
+}
+
+// Fewer dens or links, a new link of another profile, and a number that was not known do not stop the sign-out.
+func TestSignOutGoesOnAfterYes(t *testing.T) {
+	t.Run("less", func(t *testing.T) {
+		s := newSignOut(t)
+		duringQuestion(t, func() {
+			s.b.dens = slices.DeleteFunc(s.b.dens, func(d model.Den) bool { return d.ID == "den-la1-0" || d.Labels[backend.LabelLink] == "la2" })
+			s.b.dens = append(s.b.dens, denOf("lc1", "new"))
+			s.b.links = append(slices.Delete(s.b.links, 1, 2), signOutLink("lc1", "Other", "c", signOutRelay))
+		})
+		must(t, s.run("y\n", "profile", "rm", "a", "b"))
+		s.want("c", "lm1 lc1", 6)
+	})
+	t.Run("not known", func(t *testing.T) {
+		s := newSignOut(t)
+		s.b.runnerOff = true
+		duringQuestion(t, func() { s.b.runnerOff = false })
+		must(t, s.run("y\n", "profile", "rm", "a", "b"))
+		s.want("c", "lm1", 5)
+	})
+}
+
+// Team and profile names can come from a relay: they must not change what the terminal shows.
+func TestSignOutShowsNamesAsText(t *testing.T) {
+	name := "z\x1b[2J\x1b[H" + strings.Repeat("x", 100) + "@relay.example.com"
+	shown := `z\x1b[2J\x1b[H` + strings.Repeat("x", 100) + "@relay.example.com"
+	setup := func(t *testing.T) *signOutCase {
+		s := newSignOut(t)
+		must(t, runCLI(t, s.home, "password1\n", "login", "--relay", s.relay.URL(), "--email", "ann@example.com", "--name", name))
+		s.b.links[0].Profile = name
+		s.b.links[0].TeamName = "Ops\r\x1b[2KNo dens" + strings.Repeat("x", 100)
+		return s
+	}
+	asText := func(t *testing.T, text string, want ...string) {
+		t.Helper()
+		if strings.ContainsAny(text, "\r\x1b") {
+			t.Errorf("control characters in %q", text)
+		}
+		wantText(t, text, want, nil)
+	}
+	link := `link la1 (team Ops\r\x1b[2KNo dens`
+	t.Run("question", func(t *testing.T) {
+		s := setup(t)
+		r := s.run("", "profile", "rm", name)
+		if r.err == nil {
+			t.Fatal("no refusal")
+		}
+		asText(t, r.err.Error(), link, "… on "+signOutRelay+", profile "+shown+")", "Sign out of profile "+shown+" and remove it?")
+		onTerminal(t)
+		r = s.run("n\n", "logout", "--all")
+		asText(t, r.stderr, link, "Sign out of 4 profiles (a, c, b, "+shown+") and remove them?")
+	})
+	t.Run("new den", func(t *testing.T) {
+		s := setup(t)
+		duringQuestion(t, func() { s.b.dens = append(s.b.dens, denOf("la1", "new")) })
+		r := s.run("y\n", "profile", "rm", name)
+		if r.err == nil {
+			t.Fatal("no error")
+		}
+		asText(t, r.err.Error(), link, "profile "+shown+")")
+	})
+	t.Run("removed", func(t *testing.T) {
+		s := setup(t)
+		s.keeps = name
+		for _, args := range [][]string{{"profile", "rm", "-y", name}, {"--profile", name, "logout", "-y"}} {
+			r := s.run("", args...)
+			if r.err == nil {
+				t.Fatal("no error")
+			}
+			asText(t, r.err.Error(), shown+": delete failed")
+		}
+		s.keeps = ""
+		asText(t, must(t, s.run("", "profile", "rm", "-y", name)).stdout, "Removed profile "+shown+".\n")
+	})
+	t.Run("without a server", func(t *testing.T) {
+		s := setup(t)
+		s.saveLinks()
+		s.listen = "127.0.0.1:1"
+		r := must(t, s.run("", "--profile", name, "logout"))
+		asText(t, r.stderr, link, "profile "+shown+")")
+		asText(t, r.stdout, "Signed out of "+shown+".\n")
+	})
+}
+
+// logout reports only the profiles that are gone.
+func TestLogoutReportsRemovedProfiles(t *testing.T) {
+	signedOut := func(r result) []string {
+		t.Helper()
+		var got map[string][]string
+		if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || r.err == nil {
+			t.Fatalf("stdout %q, %v", r.stdout, r.err)
+		}
+		return got["signed_out"]
+	}
+	s := newSignOut(t)
+	s.keeps = "b"
+	if r := s.run("", "logout", "--yes"); r.err == nil || r.stdout != "" {
+		t.Fatalf("failed logout = %q, %v", r.stdout, r.err)
+	}
+	if got := signedOut(s.run("", "logout", "--all", "--yes", "--json")); !slices.Equal(got, []string{"a", "c"}) {
+		t.Fatalf("signed_out = %q", got)
+	}
+	s.want("b", "lb1 lm1", 6)
+
+	// The relay does not end the session, but the profile is gone.
+	s.listen = "127.0.0.1:1"
+	s.relay.Server.Close()
+	if got := signedOut(s.run("", "logout", "--json")); !slices.Equal(got, []string{"b"}) || len(profilesOf(t, s.home)) != 0 {
+		t.Fatalf("signed_out = %q, profiles %+v", got, profilesOf(t, s.home))
+	}
 }
 
 // The question and the sign-out use one lookup of the server. A server that starts
@@ -301,14 +504,7 @@ func TestSignOutLooksForTheServerOnce(t *testing.T) {
 func TestSignOutWithoutServer(t *testing.T) {
 	s := newSignOut(t)
 	s.listen = "127.0.0.1:1"
-	if err := server.UpdateFileConfig(s.home, func(fc *server.FileConfig) error {
-		for _, l := range s.b.links {
-			fc.Links = append(fc.Links, server.StoredLink{ID: l.ID, RelayURL: l.RelayURL, TeamName: l.TeamName, NodeID: l.NodeID, Profile: l.Profile})
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	s.saveLinks()
 	if r := must(t, s.run("", "profile", "rm", "c")); r.stdout != "Removed profile c.\n" || r.stderr != "" {
 		t.Fatalf("profile without links = %q %q", r.stdout, r.stderr)
 	}

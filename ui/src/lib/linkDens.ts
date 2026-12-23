@@ -1,9 +1,13 @@
 import type { ApiClient } from '../api/client'
 import type { NodeLink } from '../api/types'
 
-/** The number of dens of each link on this machine, by link id. null: the number is not known. */
-export async function linkDens(client: ApiClient, links: NodeLink[], signal?: AbortSignal): Promise<Record<string, number | null>> {
-  const nodes = [...new Set(links.map((l) => l.node_id))]
-  const lists = new Map(await Promise.all(nodes.map(async (id) => [id, await client.nodeDens(id, signal).catch(() => null)] as const)))
-  return Object.fromEntries(links.map((l) => [l.id, lists.get(l.node_id)?.filter((d) => d.labels?.['knoll.link'] === l.id).length ?? null]))
+/**
+ * The ids of the dens of each link on this machine, by link id. null: not known, for example because the runner is off.
+ * The hub names its local node.
+ */
+export async function linkDens(client: ApiClient, links: NodeLink[], signal?: AbortSignal): Promise<Record<string, string[] | null>> {
+  if (links.length === 0) return {}
+  const local = (await client.nodes(signal).catch(() => [])).find((n) => n.via === 'local')
+  const dens = local ? await client.nodeDens(local.ref, signal).catch(() => null) : null
+  return Object.fromEntries(links.map((l) => [l.id, dens && dens.filter((d) => d.labels?.['knoll.link'] === l.id).map((d) => d.id)]))
 }

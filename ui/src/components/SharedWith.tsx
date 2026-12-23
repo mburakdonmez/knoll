@@ -19,6 +19,7 @@ export function SharedWith() {
   const [removing, setRemoving] = useState<NodeLink | null>(null)
   const [moving, setMoving] = useState<NodeLink | null>(null)
   const dens = usePoll((signal) => linkDens(client, removing ? [removing] : [], signal), 0, `link-dens:${removing?.id ?? ''}`)
+  const removingDens = removing ? dens.data?.[removing.id] : undefined
   const list = links.data ?? []
 
   // /links redirects to #shared-with: bring the section into view once it renders.
@@ -92,7 +93,7 @@ export function SharedWith() {
         <p>
           Stop sharing this machine with <strong>{removing?.team_name}</strong> on {removing && relayHost(removing.relay_url)}?
         </p>
-        <DeletedDens count={removing ? dens.data?.[removing.id] : undefined} where="here" />
+        <DeletedDens count={removingDens && removingDens.length} where="here" />
         <p>
           Dens of other teams and your own dens stay. If only the URL of the relay changed, use <strong>Change URL</strong> instead: it keeps the
           dens.

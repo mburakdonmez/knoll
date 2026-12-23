@@ -291,7 +291,12 @@ func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (
 		return "", fmt.Errorf("no link %q. Run `knoll link ls` to see the links", id)
 	}
 	l := links[i]
-	dens := linkDens(ctx, hub, home, links[i:i+1])[0]
+	dens := densUnknown
+	if hub != nil {
+		dens = countDens(linkDens(ctx, hub), id)
+	} else if n, err := server.LinkDens(ctx, home, id); err == nil {
+		dens = n
+	}
 	warning := densOfLink(dens, fmt.Sprintf("link %s (team %s on %s)", id, dash(l.TeamName), l.RelayURL))
 	switch dens {
 	case densUnknown:
@@ -305,38 +310,38 @@ func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (
 	return warning + "To change only the relay URL, use `knoll link set-url`. Remove the link?", nil
 }
 
-// densUnknown is the count of linkDens for a link whose dens it cannot count.
+// linkDens lists the ids of the dens on this node by link id. nil: not known, for example because the runner is off.
+// The hub names its local node.
+func linkDens(ctx context.Context, hub *apiclient.Client) map[string][]string {
+	nodes, err := hub.Nodes(ctx)
+	if err != nil {
+		return nil
+	}
+	i := slices.IndexFunc(nodes, func(n model.NodeSummary) bool { return n.Via == "local" })
+	if i < 0 {
+		return nil
+	}
+	dens, err := hub.Dens(ctx, apiclient.NodeRef(&nodes[i]))
+	if err != nil {
+		return nil
+	}
+	ids := map[string][]string{}
+	for _, d := range dens {
+		link := d.Labels[backend.LabelLink]
+		ids[link] = append(ids[link], d.ID)
+	}
+	return ids
+}
+
+// densUnknown is the count of the dens of a link when Knoll cannot count them.
 const densUnknown = -1
 
-// linkDens counts the dens of each link on this machine. hub is nil when no server runs.
-func linkDens(ctx context.Context, hub *apiclient.Client, home string, links []model.NodeLink) []int {
-	counts := make([]int, len(links))
-	perNode := map[string]map[string]int{} // node id -> link id -> dens; nil: not known
-	for i, l := range links {
-		if hub == nil {
-			n, err := server.LinkDens(ctx, home, l.ID)
-			if err != nil {
-				n = densUnknown
-			}
-			counts[i] = n
-			continue
-		}
-		perLink, asked := perNode[l.NodeID]
-		if !asked {
-			if dens, err := hub.Dens(ctx, l.NodeID); err == nil {
-				perLink = map[string]int{}
-				for _, d := range dens {
-					perLink[d.Labels[backend.LabelLink]]++
-				}
-			}
-			perNode[l.NodeID] = perLink
-		}
-		counts[i] = densUnknown
-		if perLink != nil {
-			counts[i] = perLink[l.ID]
-		}
+// countDens is the number of dens of a link in the result of linkDens.
+func countDens(dens map[string][]string, link string) int {
+	if dens == nil {
+		return densUnknown
 	}
-	return counts
+	return len(dens[link])
 }
 
 // densOfLink tells how many dens the link with this description has.

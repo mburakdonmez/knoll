@@ -164,11 +164,14 @@ func localHubStub(t *testing.T, home string, features []string, dens []model.Den
 		j(w, 200, model.Me{Context: "local", Version: "0.3.1", APIFeatures: features})
 	})
 	mux.HandleFunc("GET /api/v1/links", func(w http.ResponseWriter, _ *http.Request) {
-		j(w, 200, []model.NodeLink{{ID: "l1", RelayURL: "https://relay.example.com", TeamName: "Ops", NodeID: "n1"}})
+		j(w, 200, []model.NodeLink{{ID: "l1", RelayURL: "https://relay.example.com", TeamName: "Ops", NodeID: "n9"}})
 	})
+	nodes := []model.NodeSummary{{ID: "n9", Ref: "p:t1:n9", Via: "relay"}}
 	if dens != nil {
+		nodes = append(nodes, model.NodeSummary{ID: "n1", Ref: "n1", Local: true, Via: "local"})
 		mux.HandleFunc("GET /api/v1/nodes/n1/api/v1/dens", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, dens) })
 	}
+	mux.HandleFunc("GET /api/v1/nodes", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, nodes) })
 	mux.HandleFunc("POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
 		var rq model.LinkRequest
 		_ = json.NewDecoder(r.Body).Decode(&rq)

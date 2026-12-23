@@ -122,8 +122,9 @@ knoll profile rm work home    # sign out of these profiles and remove them
 CAUTION: When `knoll serve` runs, `logout` and `profile rm` also remove the node links that the profile created. They delete all dens of these links, with all files in them. You cannot undo this.
 
 - Before they delete dens, the commands show each link that has dens and the number of dens, and ask one time for all profiles. If you do not answer yes, nothing changes.
+- After a yes, the commands count again. If a link or a den is new, they change nothing and stop with an error. Then run the command again.
 - When Knoll cannot count the dens, for example because the runner is off, the commands say so and also ask.
-- `--yes` (`-y`) skips the question. Without a terminal, a sign-out that can delete dens needs `--yes`.
+- `--yes` (`-y`) skips the question and the second count. Without a terminal, a sign-out that can delete dens needs `--yes`.
 - A sign-out that deletes no den does not ask.
 - When no `knoll serve` runs, the links and their dens stay, also after the next start. The commands show these links. `knoll link rm <link id>` removes a link and its dens.
 - A link that you moved to a new relay URL with `knoll link set-url` does not belong to a profile with another URL. It stays.
