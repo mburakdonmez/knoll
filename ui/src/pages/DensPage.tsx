@@ -26,6 +26,7 @@ import {
   type DenFilters,
   type DenGroup,
   capName,
+  startable,
   stateLabel,
   type GroupBy,
 } from '../lib/dens'
@@ -607,10 +608,9 @@ interface Pending {
 }
 
 /**
- * The state chip of a row, with the start or stop button inside it. After a
- * click it shows "Starting" or "Stopping" at once, until the next poll gives
- * a new state. Creating shows a spinner and no button. `iconOnly` moves the
- * state text into the tooltip (and keeps it for screen readers).
+ * The state chip of a row, with its start and stop buttons inside it. After a click it shows "Starting" or "Stopping"
+ * until the next poll gives a new state. Creating shows a spinner and no button. `iconOnly` moves the state text
+ * into the tooltip (and keeps it for screen readers).
  */
 function PowerChip({
   b,
@@ -639,7 +639,6 @@ function PowerChip({
     return text ? <Tip text={text}>{badge}</Tip> : badge
   }
 
-  const running = b.state === 'running'
   if (!mayUse) {
     return (
       <Tip text={tip(stateLabel(b.state), error, notAllowed('use', 'den'))}>
@@ -654,16 +653,20 @@ function PowerChip({
   }
   const badge = (
     <StateBadge state={b.state} iconOnly={iconOnly}>
-      <Tip text={running ? 'Stop' : 'Start'} focusable={false} className="chip-action-tip">
-        <button
-          type="button"
-          className="chip-action"
-          aria-label={`${running ? 'Stop' : 'Start'} ${b.name}`}
-          onClick={() => void run(running ? 'Stopping' : 'Starting', running ? onStop : onStart)}
-        >
-          {running ? <StopIcon size={10} /> : <PlayIcon size={10} />}
-        </button>
-      </Tip>
+      {startable(b) && (
+        <Tip text="Start" focusable={false} className="chip-action-tip">
+          <button type="button" className="chip-action" aria-label={`Start ${b.name}`} onClick={() => void run('Starting', onStart)}>
+            <PlayIcon size={10} />
+          </button>
+        </Tip>
+      )}
+      {b.state !== 'stopped' && (
+        <Tip text="Stop" focusable={false} className="chip-action-tip">
+          <button type="button" className="chip-action" aria-label={`Stop ${b.name}`} onClick={() => void run('Stopping', onStop)}>
+            <StopIcon size={10} />
+          </button>
+        </Tip>
+      )}
     </StateBadge>
   )
   const text = tip(stateLabel(b.state), error)

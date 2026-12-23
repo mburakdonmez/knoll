@@ -249,8 +249,10 @@ func register(s *sdk.Server, src ClientSource) {
 	}, bind(src, deleteDen))
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name:        "start_den",
-		Description: "Start a stopped den. Files in the den are kept across stop and start.",
+		Name: "start_den",
+		Description: "Start a stopped den. Files in the den are kept across stop and start. " +
+			"A den in the state error can still run: then this waits again until it is ready, and restart_den stops it first. " +
+			"Do not use it for a den with delete_on_stop in the state error: a node with Knoll 0.3.1 or older deletes that den.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, bind(src, startDen))
 
@@ -262,8 +264,9 @@ func register(s *sdk.Server, src ClientSource) {
 	}, bind(src, stopDen))
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name:        "restart_den",
-		Description: "Stop a running den and start it again, as one action: running programs end, files are kept. A den with delete_on_stop stays.",
+		Name: "restart_den",
+		Description: "Stop a den and start it again, as one action, also in the state error: running programs end, files are kept. " +
+			"A den with delete_on_stop stays, but it is deleted with its files if it does not start again.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)},
 	}, bind(src, restartDen))
 
@@ -438,7 +441,7 @@ type createInput struct {
 	DisplayWidth  int     `json:"display_width,omitempty" jsonschema:"Optional desktop width in pixels (desktop only, default 1280)."`
 	DisplayHeight int     `json:"display_height,omitempty" jsonschema:"Optional desktop height in pixels (desktop only, default 800)."`
 	Wait          *bool   `json:"wait,omitempty" jsonschema:"Wait until the den is running (default true)."`
-	DeleteOnStop  bool    `json:"delete_on_stop,omitempty" jsonschema:"Delete the den when it stops: stop_den, the end of its main process, a stop by the runtime or a failed start. restart_den keeps it. Optional: false. Good for a one-off task."`
+	DeleteOnStop  bool    `json:"delete_on_stop,omitempty" jsonschema:"Delete the den when it stops: stop_den, the end of its main process, a stop by the runtime, a failed creation or a restart_den that does not start it again. Else restart_den keeps it. Optional: false. Good for a one-off task."`
 }
 
 // deleteOnStopInput is the input of set_delete_on_stop.

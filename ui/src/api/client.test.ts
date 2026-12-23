@@ -122,6 +122,19 @@ describe('ApiClient errors', () => {
 })
 
 describe('ApiClient requests', () => {
+  it('waits longer for a lifecycle call than the node needs for the restart of a desktop den', async () => {
+    const limits = vi.spyOn(AbortSignal, 'timeout')
+    const { c } = client(() => json(200, { id: 'b1' }))
+    await c.startDen('n1', 'b1')
+    await c.restartDen('n1', 'b1')
+    await c.stopDen('n1', 'b1')
+    await c.deleteDen('n1', 'b1')
+    // The node: 30 s for the secrets, restartStopLimit (90 s), restartStartLimit (60 s) and readyDesktop (180 s)
+    // in internal/runner. Stop and delete wait for the same lock.
+    expect(limits.mock.calls.map(([ms]) => ms > 360_000)).toEqual([true, true, true, true])
+    limits.mockRestore()
+  })
+
   it('sends the bearer token, JSON body and encoded node path', async () => {
     const { c, calls } = client(() => json(201, { id: 'abc' }))
     await c.createDen('node/1', { kind: 'desktop', name: 'x' })

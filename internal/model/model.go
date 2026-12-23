@@ -105,8 +105,9 @@ type Den struct {
 	// Clone is set while the den takes part in a clone job. Node feature clone.
 	Clone *DenClone `json:"clone,omitempty"`
 	// DeleteOnStop: the node deletes the den when it stops: a stop call,
-	// the end of its main process, a stop by the engine, or a start that
-	// fails. A restart (POST .../restart) keeps it. Node feature delete_on_stop.
+	// the end of its main process, a stop by the engine, a creation that
+	// fails, or a restart that does not start it again. Else a restart
+	// (POST .../restart) keeps it. Node feature delete_on_stop.
 	DeleteOnStop bool `json:"delete_on_stop,omitempty"`
 	// Deleted is true only in the answer of a stop that deleted the den
 	// (DeleteOnStop): the den is gone.

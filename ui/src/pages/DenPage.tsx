@@ -19,7 +19,7 @@ import { useNodeRelay } from '../hooks/useNodeRelay'
 import { useTabFocus } from '../hooks/useTabFocus'
 import { can, notAllowed, viewOnly } from '../lib/allowed'
 import { TagEditor } from '../components/TagEditor'
-import { denHref } from '../lib/dens'
+import { denHref, startable } from '../lib/dens'
 import { hasFeature } from '../lib/features'
 import { openJobsPanel, useJobs } from '../lib/jobs'
 import { openedByHistory } from '../lib/navigation'
@@ -130,6 +130,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
   const nodeName = summary?.name ?? nodeId
   const nr = useNodeRelay(summary)
   const running = b?.state === 'running'
+  const failed = b?.state === 'error'
   const mayUse = can(b?.allowed, 'use')
   const mayDelete = can(b?.allowed, 'delete')
   const mayManage = can(b?.allowed, 'manage')
@@ -302,7 +303,26 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                   <span className="rec-dot" aria-hidden="true" /> Record
                 </button>
               )}
-              {running && withDeleteOnStop && (
+              {startable(b) && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={busy || !mayUse || copying}
+                  title={
+                    !mayUse
+                      ? notAllowed('use', 'den')
+                      : copying
+                        ? copyingReason
+                        : failed
+                          ? 'Start or wait again; running programs continue'
+                          : undefined
+                  }
+                  onClick={() => void act(() => client.startDen(nodeId, denId))}
+                >
+                  Start
+                </button>
+              )}
+              {(running || failed) && withDeleteOnStop && (
                 <button
                   type="button"
                   className="btn"
@@ -314,14 +334,18 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                         ? 'Stop the recording first'
                         : copying
                           ? copyingReason
-                          : 'Stop and start again; the den stays'
+                          : temporary
+                            ? 'Stop and start again; if the den does not start, it is deleted'
+                            : failed
+                              ? 'Stop and start again; running programs end'
+                              : 'Stop and start again; the den stays'
                   }
                   onClick={() => void restart()}
                 >
                   Restart
                 </button>
               )}
-              {running || b.state === 'creating' ? (
+              {b.state !== 'stopped' && (
                 <button
                   type="button"
                   className="btn"
@@ -330,16 +354,6 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                   onClick={() => (recordings.running.length > 0 || temporary ? setStoppingRec(true) : void stop())}
                 >
                   Stop
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={busy || !mayUse || copying}
-                  title={!mayUse ? notAllowed('use', 'den') : copying ? copyingReason : undefined}
-                  onClick={() => void act(() => client.startDen(nodeId, denId))}
-                >
-                  Start
                 </button>
               )}
               {mayUse && summary && !cloneable ? (
@@ -426,7 +440,8 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
             <div className="callout warn" role="note" data-testid="temporary-note">
               <span>
                 <strong>Temporary.</strong> This den is deleted with its files when it stops: Stop, the end of its main
-                program, or a stop of the runtime or the computer. Restart keeps it.
+                program, or a stop of the runtime or the computer. Restart keeps it, but deletes it if it does not start
+                again.
               </span>
               <button
                 type="button"
@@ -626,7 +641,7 @@ function TabBody({ tab, den, active, focusRequest, nodeId, node, mayUse, mayMana
         <p className="muted">
           {den.state === 'creating'
             ? 'The den is starting. This view opens when it runs.'
-            : `Start the den to use the ${TAB_LABELS[tab].toLowerCase()} view.`}
+            : `${startable(den) ? 'Start' : 'Restart'} the den to use the ${TAB_LABELS[tab].toLowerCase()} view.`}
         </p>
       </div>
     )

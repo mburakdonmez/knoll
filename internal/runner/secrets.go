@@ -361,10 +361,15 @@ func secretsInPlace(ctx context.Context, be backend.Backend, rec store.Record) b
 // start and injects them. A resolve failure never starts the container.
 func (r *Runner) startWithSecrets(ctx context.Context, be backend.Backend, rec store.Record, start func() error) error {
 	vals, err := r.resolveSecrets(ctx, rec)
-	defer wipeSecrets(vals)
 	if err != nil {
 		return err
 	}
+	return r.startAndInject(ctx, be, rec, vals, start)
+}
+
+// startAndInject starts the container of rec with start, injects vals and wipes them.
+func (r *Runner) startAndInject(ctx context.Context, be backend.Backend, rec store.Record, vals []model.ResolvedSecret, start func() error) error {
+	defer wipeSecrets(vals)
 	if err := start(); err != nil {
 		return err
 	}

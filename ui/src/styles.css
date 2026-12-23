@@ -678,6 +678,11 @@ input[type='radio'] {
 .tip:has(.chip-action-tip:hover) > .tip-text {
   display: none;
 }
+/* With the keyboard both tooltips show: the one of the button above the chip. */
+.chip-action-tip:has(:focus-visible) > .tip-text {
+  top: auto;
+  bottom: calc(100% + 0.35rem);
+}
 .trash-btn {
   color: var(--muted);
 }

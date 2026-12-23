@@ -276,11 +276,24 @@ Failures are on stderr and in the exit code, not in the JSON.
 
 In the questions, the output lines and the errors of these commands, a control character, a Unicode format character or a line separator in a name shows as an escape, for example `\x1b`. The questions and the output lines cut a name or an id after 64 characters and show `…` there. The JSON has the name as it is.
 
+#### A den in the state error
+
+A den gets the state `error` when it is not ready in time: 3 minutes for a desktop den, 1 minute for a shell den. Its programs can still run.
+
+- `knoll den restart dev` stops the den and starts it again.
+- `knoll den start dev` waits for the den again. Programs that run continue.
+- `knoll den stop dev` stops the den. It deletes a [temporary den](#temporary-dens).
+
+A node with Knoll 0.3.1 or older has two differences:
+
+- `restart` does not stop such a den. For a den that is not temporary, use `stop`, then `start`.
+- `start` deletes a temporary den in this state, with its files.
+
 #### Temporary dens
 
 ```sh
 knoll den create --kind shell --name job --rm    # deleted when it stops
-knoll den restart job                            # stop and start; the den stays
+knoll den restart job                            # stop and start; the den stays if it starts again
 knoll den stop job --yes                         # stops and deletes it
 knoll den set job --rm=false                     # keep it when it stops
 knoll den set job --rm                           # delete it when it stops again (it must run)
@@ -293,7 +306,7 @@ knoll den set job --rm                           # delete it when it stops again
 - The runtime or the computer stops the den. The runtime does not start such a den again. The node deletes it when it sees the runtime again.
 - The creation fails, or the start of a restart fails. `GET` of the den then answers 404 with the reason, for 15 minutes, so `create` and the app show why.
 
-`restart` stops and starts the den as one action: the den stays. On a terminal `stop` asks first. Without a terminal it needs `--yes`. With several dens, `stop` asks once, before it stops the first den, and names every den that it deletes. Without a yes it stops no den, also not the dens without `--rm`. Without `--yes`, `stop` reads a den that no question named again, directly before it stops the den. After a question it does this for each such den, and without a question for each den after the first one. If a stop now deletes the den, the command does not stop it and reports a failure. The list and the den page show the badge **Temporary**.
+`restart` stops and starts the den as one action: the den stays. If it does not start again, the node deletes it. If the den runs and its secrets are not available, the restart fails before the stop and changes nothing. On a terminal `stop` asks first. Without a terminal it needs `--yes`. With several dens, `stop` asks once, before it stops the first den, and names every den that it deletes. Without a yes it stops no den, also not the dens without `--rm`. Without `--yes`, `stop` reads a den that no question named again, directly before it stops the den. After a question it does this for each such den, and without a question for each den after the first one. If a stop now deletes the den, the command does not stop it and reports a failure. The list and the den page show the badge **Temporary**.
 
 `set --rm=false` (**Keep this den** in the app) keeps the den when it stops. It needs `manage` on the den. `set --rm` turns the setting on again. It needs `manage` and `delete`, and a running den: a stopped den would be deleted at once. Recordings that ran end, and their files stay, as on a remove. The activity log stays 7 days, as on a remove.
 

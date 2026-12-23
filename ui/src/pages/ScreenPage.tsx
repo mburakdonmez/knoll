@@ -28,7 +28,7 @@ export default function ScreenPage({ nodeRef, denId }: { nodeRef: string; denId:
           forceViewOnly={!can(b.allowed, 'use')}
           popout
           onStart={
-            can(b.allowed, 'use')
+            can(b.allowed, 'use') && !(b.state === 'error' && b.delete_on_stop)
               ? () =>
                   void client.startDen(nodeRef, denId).then(
                     () => den.reload(),

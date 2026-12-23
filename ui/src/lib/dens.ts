@@ -1,4 +1,4 @@
-import type { DenEntry, DenListError, DenState, DenKind, NodeSummary } from '../api/types'
+import type { Den, DenEntry, DenListError, DenState, DenKind, NodeSummary } from '../api/types'
 import { profileHost, relayHost } from './format'
 
 export const LOCAL_LABEL = 'This machine'
@@ -49,6 +49,9 @@ export const nodeDensHref = (ref: string) => `/dens?node=${encodeURIComponent(re
 /** The den page; `tab` selects one of its tabs, else the first tab shows. */
 export const denHref = (nodeRef: string, id: string, tab?: string) =>
   `/dens/${encodeURIComponent(nodeRef)}/${encodeURIComponent(id)}${tab ? `/${tab}` : ''}`
+
+/** Start helps this den. Not a temporary den in error: a node of v0.3.1 deletes it on Start. */
+export const startable = (b: Den) => b.state === 'stopped' || (b.state === 'error' && !b.delete_on_stop)
 
 /** Where a node or den belongs: this machine, or a team seen through a profile. */
 export interface Place {

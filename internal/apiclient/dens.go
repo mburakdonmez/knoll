@@ -116,7 +116,8 @@ func (c *Client) DeleteDen(ctx context.Context, node, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, denPath(node, id), nil, nil, nil)
 }
 
-// StartDen starts a stopped den.
+// StartDen starts a stopped den. In the state error the den can
+// still run: then the node waits again until it is ready.
 func (c *Client) StartDen(ctx context.Context, node, id string) (*model.Den, error) {
 	var out model.Den
 	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/start", nil, nil, &out); err != nil {
@@ -135,8 +136,9 @@ func (c *Client) StopDen(ctx context.Context, node, id string) (*model.Den, erro
 	return &out, nil
 }
 
-// RestartDen stops a running den and starts it again as one action:
-// a den with DeleteOnStop stays. Node feature delete_on_stop.
+// RestartDen stops a den and starts it again as one action, also in the
+// state error. A den with DeleteOnStop stays if it starts again.
+// Node feature delete_on_stop.
 func (c *Client) RestartDen(ctx context.Context, node, id string) (*model.Den, error) {
 	if err := c.needsNodeFeature(ctx, node, model.FeatureDeleteOnStop, "restart"); err != nil {
 		return nil, err

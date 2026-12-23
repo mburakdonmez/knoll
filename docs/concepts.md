@@ -13,7 +13,7 @@ A den is one isolated Linux environment. It is a container with one of two kinds
 
 In each den, the user is `knoll` (uid 1000, passwordless `sudo`) with the home `/home/knoll`. A stop keeps the files. A remove deletes them.
 
-A den made with **Delete when stopped** (`knoll den create --rm`) is temporary: it exists only while it runs. Any stop deletes it with its files: Stop, the end of its main program, a stop by the runtime or the computer, or a failed start. Restart keeps it. See [Temporary dens](cli.md#temporary-dens).
+A den made with **Delete when stopped** (`knoll den create --rm`) is temporary: it exists only while it runs. Any stop deletes it with its files: Stop, the end of its main program, a stop by the runtime or the computer, a failed creation, or a restart that does not start the den again. A restart that works keeps it. See [Temporary dens](cli.md#temporary-dens).
 
 A den name has 1 to 40 characters from `a-z`, `0-9` and `-`, and is unique on its node. Without a name, Knoll makes one like `brave-otter`. A den can also use another container image (`--image`). Such an image works as kind `shell`, or as kind `desktop` only when it obeys the desktop image contract in [Architecture](ARCHITECTURE.md#den-images).
 

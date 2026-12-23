@@ -296,6 +296,50 @@ describe('row actions', () => {
     expect(screen.queryByText('Stopping')).toBeNull()
   })
 
+  it('offers Start and Stop on an error, and sends the call of the button', async () => {
+    const calls = app('/dens', {
+      'GET /api/v1/dens': () => json(200, list(den('aaaaaaaaaaaa', 'dev', { state: 'error', error: 'not ready after 3m0s' }))),
+      [`POST ${B}/aaaaaaaaaaaa/stop`]: () => json(409, { error: { code: 'conflict', message: 'the stop failed' } }),
+      [`POST ${B}/aaaaaaaaaaaa/start`]: () => new Promise<Response>(() => {}),
+    })
+    const sent = () => calls.filter((c) => c.method === 'POST').map((c) => c.path)
+    const stop = await screen.findByRole('button', { name: 'Stop dev' })
+    const chip = stop.closest('.badge') as HTMLElement
+    expect(within(chip).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Start dev', 'Stop dev'])
+    expect(tips(chip)).toEqual(['Start', 'Stop'])
+    expect(screen.queryByRole('button', { name: /Restart/ })).toBeNull()
+    fireEvent.click(stop)
+    await waitFor(() => expect(sent()).toEqual([`${B}/aaaaaaaaaaaa/stop`]))
+    expect((await screen.findByRole('alert')).textContent).toContain('The stop failed.')
+    fireEvent.click(await screen.findByRole('button', { name: 'Start dev' }))
+    expect(await screen.findByText('Starting')).toBeTruthy()
+    expect(sent()).toEqual([`${B}/aaaaaaaaaaaa/stop`, `${B}/aaaaaaaaaaaa/start`])
+  })
+
+  it('offers only Stop on a temporary den in error, and asks first', async () => {
+    const calls = app('/dens', {
+      'GET /api/v1/dens': () => json(200, list(den('aaaaaaaaaaaa', 'dev', { state: 'error', error: 'not ready after 3m0s', delete_on_stop: true }))),
+      [`POST ${B}/aaaaaaaaaaaa/stop`]: () => json(200, den('aaaaaaaaaaaa', 'dev', { state: 'stopped', deleted: true })),
+    })
+    const stop = await screen.findByRole('button', { name: 'Stop dev' })
+    expect(screen.queryByRole('button', { name: 'Start dev' })).toBeNull()
+    fireEvent.click(stop)
+    const dialog = await screen.findByRole('dialog', { name: 'Stop and delete den' })
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop and delete' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual([`${B}/aaaaaaaaaaaa/stop`]))
+  })
+
+  it('offers no action on an error without use, and says why', async () => {
+    const over = { state: 'error' as const, error: 'not ready after 3m0s', allowed: ['view'] }
+    app('/dens', {
+      'GET /api/v1/dens': () => json(200, list(den('aaaaaaaaaaaa', 'dev', over), den('bbbbbbbbbbbb', 'temp', { ...over, delete_on_stop: true }))),
+    })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(screen.queryByRole('button', { name: /^(Start|Stop) / })).toBeNull()
+    for (const row of screen.getAllByTestId('den-row')) expect(tips(row).some((t) => /"use" on this den/.test(t ?? ''))).toBe(true)
+  })
+
   it('shows a spinner and no button while creating, and Start on an error', async () => {
     app('/dens', {
       'GET /api/v1/dens': () =>

@@ -342,6 +342,9 @@ func (r *Runner) sweepSecretFiles(ctx context.Context, be backend.Backend, rec s
 		}
 		if err := rootExec(ctx, be, rec.ContainerID, nil, nil, secretUseSweep, f.Path, f.Inode, strconv.Itoa(wait)); err != nil {
 			r.log.Warn("delete a secret file", "den", rec.ID, "path", f.Path, "err", err)
+			if ctx.Err() != nil {
+				return // the other files stay in the list too
+			}
 			continue
 		}
 		if wait == 0 {

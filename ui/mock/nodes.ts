@@ -81,6 +81,8 @@ export interface MockNode {
   realDesktop?: boolean
   /** Node recordings and record folders. */
   recordings: MockRecordings
+  /** The container of each den in the state error, by den id. No entry: exited. */
+  failed: Map<string, 'running' | 'exited' | 'gone'>
 }
 
 const ADJ = ['quiet', 'brave', 'sunny', 'mossy', 'swift', 'amber']
@@ -134,6 +136,7 @@ export function makeNode(
     files: new Map(),
     desktops: new Map(),
     recordings: new MockRecordings(`${info.os === 'darwin' ? '/Users/me' : '/home/me'}/.knoll/recordings`, jobs),
+    failed: new Map(),
   }
   engines.jobOf = (id) => jobs.find('runtime', id)?.id
   // A node with Docker ran dens before: its images are there.
@@ -332,6 +335,23 @@ function pull(n: MockNode, b: Den) {
       b.state = 'running'
     }
   }, 250)
+}
+
+/** POST start and restart: the rules of internal/runner/ops.go. The den becomes ready after a short wait. */
+async function startDen(n: MockNode, b: Den, restart: boolean) {
+  if (b.state === 'creating') throw new HttpError(409, 'conflict', `den ${b.name} is still being created`)
+  if (b.state === 'running' && !restart) return
+  const container = b.state === 'running' ? 'running' : b.state === 'error' ? (n.failed.get(b.id) ?? 'exited') : 'exited'
+  if (!restart && b.delete_on_stop && container !== 'running') {
+    n.dens.delete(b.id)
+    throw new HttpError(404, 'not_found', `den ${b.name} was deleted when it stopped (Delete when stopped)`)
+  }
+  if (container === 'gone')
+    throw new HttpError(409, 'conflict', `den ${b.name}: the container was removed outside knoll; delete it and create it again`)
+  if (restart && container === 'running') Object.assign(b, { state: 'stopped', error: undefined })
+  if (restart || b.state === 'error') await new Promise((ok) => setTimeout(ok, 1500))
+  n.failed.delete(b.id)
+  Object.assign(b, { state: 'running', error: undefined })
 }
 
 export function desktopOf(n: MockNode, b: Den) {
@@ -597,7 +617,7 @@ export async function nodeApi(
   if (!scope.visible(b)) throw new HttpError(404, 'not_found', `den ${m[1]} not found`)
   const action = m[2] ?? ''
   // A clone job copies the source: lifecycle calls wait (internal/runner notSnapshotting). Delete of the clone cancels its job.
-  if (b.clone?.role === 'source' && ['POST /start', 'POST /stop', 'DELETE '].includes(`${method} ${action}`))
+  if (b.clone?.role === 'source' && ['POST /start', 'POST /stop', 'POST /restart', 'DELETE '].includes(`${method} ${action}`))
     throw new HttpError(409, 'conflict', `den ${b.name} is being copied for a clone (job ${b.clone.job_id})`)
   if (b.clone?.role === 'target' && method === 'DELETE' && !action && !b.clone.node && b.clone.job_id) {
     n.jobs.cancel(b.clone.job_id)
@@ -619,12 +639,20 @@ export async function nodeApi(
       return send(200, scope.decorate(b))
     }
     case 'POST /start':
-      b.state = 'running'
-      b.error = undefined
+    case 'POST /restart':
+      await startDen(n, b, action === '/restart')
       return send(200, scope.decorate(b))
     case 'POST /stop':
       if (b.state === 'creating') throw new HttpError(409, 'conflict', 'the den is still starting')
-      b.state = 'stopped'
+      if (n.failed.get(b.id) === 'gone' && !b.delete_on_stop)
+        throw new HttpError(409, 'conflict', `den ${b.name}: the container was removed outside knoll`)
+      n.failed.delete(b.id)
+      Object.assign(b, { state: 'stopped', error: undefined })
+      if (b.delete_on_stop) {
+        n.dens.delete(b.id)
+        n.desktops.delete(b.id)
+        return send(200, { ...scope.decorate(b), deleted: true })
+      }
       return send(200, scope.decorate(b))
     case 'POST /exec': {
       if (b.state !== 'running') throw new HttpError(409, 'conflict', 'the den is not running')
