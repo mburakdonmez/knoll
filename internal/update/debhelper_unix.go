@@ -31,7 +31,6 @@ const (
 	dpkgPath      = "/usr/bin/dpkg"
 	dpkgDebPath   = "/usr/bin/dpkg-deb"
 	dpkgQueryPath = "/usr/bin/dpkg-query"
-	systemctlPath = "/usr/bin/systemctl"
 )
 
 // helperEnv is the whole environment of the programs the helper starts.

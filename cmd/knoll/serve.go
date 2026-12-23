@@ -265,8 +265,8 @@ type localAPI struct {
 	http  *http.Client
 }
 
-// runningServer returns the local server of home, or nil when none answers.
-func runningServer(ctx context.Context, home string) (*localAPI, error) {
+// localServer returns the API of the local server of home, which can be stopped, or nil when none ran yet.
+func localServer(home string) (*localAPI, error) {
 	fc, err := server.ReadFileConfig(home)
 	if err != nil {
 		return nil, err
@@ -285,7 +285,15 @@ func runningServer(ctx context.Context, home string) (*localAPI, error) {
 	if listen == "" {
 		listen = server.DefaultListen
 	}
-	api := &localAPI{url: server.LocalURLFor(listen), token: token, http: &http.Client{Timeout: 60 * time.Second}}
+	return &localAPI{url: server.LocalURLFor(listen), token: token, http: &http.Client{Timeout: 60 * time.Second}}, nil
+}
+
+// runningServer returns the local server of home, or nil when none answers.
+func runningServer(ctx context.Context, home string) (*localAPI, error) {
+	api, err := localServer(home)
+	if api == nil || err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var s model.Settings

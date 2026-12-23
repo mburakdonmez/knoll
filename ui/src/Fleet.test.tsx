@@ -134,6 +134,41 @@ describe('version skew', () => {
     expect(view.textContent).toContain('Upgrading wsl-box to v0.2.4')
   })
 
+  // A v0.3.1 node does not refuse during an image job, so the dialog tells it before the click.
+  it('the confirm names the job of an older node that the restart cancels', async () => {
+    const node = summary({ version: '0.3.1', api_features: ['jobs', 'upgrade'], update: { latest: '0.3.2' } as never })
+    const now = new Date().toISOString()
+    app('/nodes/' + encodeURIComponent(REF) + '/runtimes', node, {
+      [`GET ${API}/jobs`]: () => json(200, [job({ state: 'queued', created_at: now })]),
+    })
+    const section = await screen.findByRole('region', { name: 'Preparation' })
+    fireEvent.click(within(section).getByRole('button', { name: /Upgrade/ }))
+    const jobs = await within(await screen.findByRole('dialog')).findByTestId('upgrade-jobs')
+    expect(jobs.textContent).toContain('The restart cancels “Build Desktop image” (waiting).')
+  })
+
+  // A v0.3.1 relay drops waits_until and no_restart from its node list: the confirm reads them from the node.
+  it.each([
+    { name: 'a wait that is over', own: { waits_until: '2026-01-01T10:00:00Z' }, text: 'The first refusal was more than 6 hours ago, so Knoll does not wait.' },
+    { name: 'no restart', own: { no_restart: true }, text: null },
+  ])('the confirm reads from the node: $name', async ({ own, text }) => {
+    const node = summary({ version: '0.3.2', api_features: ['jobs', 'upgrade'], update: { latest: '0.3.3' } as never })
+    const now = new Date().toISOString()
+    const calls = app('/nodes/' + encodeURIComponent(REF) + '/runtimes', node, {
+      [`GET ${API}/jobs`]: () => json(200, [job({ started_at: now, created_at: now })]),
+      [`GET ${API}/node`]: () => json(200, info({ ...node, update: { latest: '0.3.3', ...own } as never })),
+    })
+    const section = await screen.findByRole('region', { name: 'Preparation' })
+    await screen.findByLabelText(/^Jobs.*1/)
+    const reads = () => calls.filter((c) => c.path === `${API}/node`).length
+    const before = reads()
+    fireEvent.click(within(section).getByRole('button', { name: /Upgrade/ }))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    if (text) await waitFor(() => expect(within(dialog).getByTestId('upgrade-jobs').textContent).toContain(text))
+    else await waitFor(() => expect(within(dialog).queryByTestId('upgrade-jobs')).toBeNull())
+  })
+
   it('a refusal shows its reason in the dialog, never a command, and nothing in the row', async () => {
     const node = summary({ version: '0.2.3', update: { latest: '0.2.4' } as never, ready: true, engines: [nodeEngine()] })
     app('/nodes', node, {
@@ -480,6 +515,65 @@ function relays(
 }
 
 describe('relays page', () => {
+  // studio hosts another relay and has a link to this one too. linux-box runs in the process of this relay.
+  it.each([
+    { name: 'the relay names its node', named: 'own', builds: ['other', 'own'], text: 'The restart cancels “Build on own”.' },
+    { name: 'only the other node builds', named: 'own', builds: ['other'], text: null },
+    { name: 'an older relay names no node', named: undefined, builds: ['other', 'own'], text: 'The restart cancels “Build on other”.' },
+  ])('the confirm of the relay names the jobs of its own node: $name', async ({ named, builds, text }) => {
+    const now = new Date().toISOString()
+    const host = (id: string, name: string) =>
+      summary({
+        id,
+        ref: `me@relay:t1:${id}`,
+        name,
+        version: '0.2.90',
+        api_features: ['jobs', 'upgrade'],
+        ready: true,
+        update: { current: '0.2.90', latest: '0.2.91', channel: 'stable', method: 'self', relay_host: true } as UpdateStatus,
+      })
+    const jobsOf = (id: string) => ({
+      [`GET /api/v1/nodes/${encodeURIComponent(`me@relay:t1:${id}`)}/api/v1/jobs`]: () =>
+        json(200, builds.includes(id) ? [job({ id: `b-${id}`, node_id: id, title: `Build on ${id}`, started_at: now, created_at: now })] : []),
+    })
+    relays(true, {
+      nodes: [host('other', 'studio'), host('own', 'linux-box')],
+      update: { method: 'self', relay_host: true, node: named },
+      routes: { ...jobsOf('other'), ...jobsOf('own') },
+    })
+    const row = await screen.findByRole('row', { name: 'relay.example' })
+    await screen.findByLabelText(new RegExp(`^Jobs.*${builds.length}`))
+    fireEvent.click(await within(row).findByRole('button', { name: /Upgrade relay/ }))
+    const dialog = await screen.findByRole('dialog')
+    if (text) expect((await within(dialog).findByTestId('upgrade-jobs')).textContent).toContain(text)
+    else expect(within(dialog).queryByTestId('upgrade-jobs')).toBeNull()
+  })
+
+  it('the confirm of the relay names the jobs also when the node list loads after the click', async () => {
+    const now = new Date().toISOString()
+    const own = summary({
+      version: '0.2.90',
+      api_features: ['jobs', 'upgrade'],
+      ready: true,
+      update: { current: '0.2.90', latest: '0.2.91', channel: 'stable', method: 'self', relay_host: true } as UpdateStatus,
+    })
+    let answer = () => {}
+    const listed = new Promise<void>((r) => (answer = r))
+    relays(true, {
+      update: { method: 'self', relay_host: true },
+      routes: {
+        'GET /api/v1/nodes': () => listed.then(() => json(200, [own])),
+        [`GET ${API}/jobs`]: () => json(200, [job({ started_at: now, created_at: now })]),
+      },
+    })
+    fireEvent.click(await within(await screen.findByRole('row', { name: 'relay.example' })).findByRole('button', { name: /Upgrade relay/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Knoll still reads the jobs that the restart cancels.')).toBeTruthy()
+    answer()
+    expect((await within(dialog).findByTestId('upgrade-jobs')).textContent).toContain('The restart cancels “Build Desktop image”.')
+    expect(dialog.textContent).not.toContain('Knoll still reads')
+  })
+
   it('operator: totals and an upgrade that confirms first', async () => {
     const calls = relays(true)
     const card = await screen.findByRole('row', { name: 'relay.example' })
@@ -652,13 +746,41 @@ describe('relay upgrade when the relay cannot install by itself', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'GET' && c.path === '/api/v1/nodes')).toBe(true))
     fireEvent.click(await within(r).findByRole('button', { name: 'Upgrade relay' }))
     const dialog = await screen.findByRole('dialog')
+    // The node list can load after the click.
+    await waitFor(() => expect(dialog.textContent).toContain('The node linux-box runs on the same machine and upgrades Knoll there.'))
     expect(dialog.textContent).toContain('v0.2.90 → v0.2.91.')
-    expect(dialog.textContent).toContain('The node linux-box runs on the same machine and upgrades Knoll there.')
     expect(dialog.textContent).toContain('The node restarts. Dens keep running.')
     expect(dialog.textContent).toContain('This also upgrades and restarts the relay on linux-box.')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Upgrade' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.path === `${API}/upgrade`)?.body).toEqual({ version: '0.2.91' }))
     expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/admin/upgrade'))).toBe(false)
+  })
+
+  it.each([
+    { name: 'before the start, the dialog finds the node', started: false },
+    { name: 'after the start, the dialog keeps its target', started: true },
+  ])('the node list loads after the click: $name', async ({ started }) => {
+    let answer = () => {}
+    const listed = new Promise<void>((r) => (answer = r))
+    const calls = relays(true, {
+      update: MANUAL,
+      routes: { ...ROOT_REFUSAL, 'GET /api/v1/nodes': () => listed.then(() => json(200, [hostNode()])), [`GET ${API}/jobs`]: () => json(200, []) },
+    })
+    fireEvent.click(await within(await row()).findByRole('button', { name: 'Upgrade relay' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('The relay restarts.')
+    if (!started) {
+      answer()
+      await waitFor(() => expect(dialog.textContent).toContain('The node linux-box runs on the same machine'))
+      return
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Upgrade relay' }))
+    await within(dialog).findByTestId('upgrade-refusal')
+    answer()
+    await waitFor(() => expect(calls.some((c) => c.path === `${API}/jobs`)).toBe(true))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/admin/upgrade'))).toHaveLength(2))
+    expect(calls.some((c) => c.method === 'POST' && c.path === `${API}/upgrade`)).toBe(false)
   })
 
   it('the same node seen through two profiles is one match', async () => {
@@ -706,7 +828,7 @@ describe('relay upgrade when the relay cannot install by itself', () => {
     const card2 = await screen.findByRole('region', { name: 'Relay version' })
     fireEvent.click(await within(card2).findByRole('button', { name: /Upgrade relay/ }))
     dialog = await screen.findByRole('dialog')
-    expect(dialog.textContent).toContain('This also upgrades and restarts the relay on linux-box.')
+    await waitFor(() => expect(dialog.textContent).toContain('This also upgrades and restarts the relay on linux-box.'))
   })
 })
 

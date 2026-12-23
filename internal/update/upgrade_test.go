@@ -143,6 +143,8 @@ func TestUpgradeServiceWithoutRestartNamesTheCommand(t *testing.T) {
 		st := m.Status()
 		return st.State == model.UpdateReady && strings.HasPrefix(st.Detail, "Installed ")
 	})
+	// The manager writes the run file one more time after that: the home must not go before.
+	waitFor(t, "the reported run", func() bool { rs := ListRuns(s.home); return len(rs) == 1 && rs[0].Reported })
 	st := m.Status()
 	if !st.Installed || st.Command != "systemctl --user restart knoll.service" || st.Detail != "Installed v0.2.91: restart the service to use it" {
 		t.Fatalf("status %+v", st)

@@ -117,11 +117,13 @@ function RelayProgress({ name, to, api, jobId }: { name: string; to?: string; ap
   const run = mine ? live?.run : undefined
   const phase: UpgradePhase = run
     ? runPhase(run)
-    : live?.progress
-      ? { kind: 'running', progress: live.progress }
-      : status.data && !live
-        ? { kind: 'restarting', progress: seen }
-        : { kind: 'waiting' }
+    : live?.state === 'error'
+      ? { kind: 'failed', text: live.error || 'The upgrade failed.' }
+      : live?.progress
+        ? { kind: 'running', progress: live.progress }
+        : status.data && !live
+          ? { kind: 'restarting', progress: seen }
+          : { kind: 'waiting' }
   const progress = phase.kind === 'waiting' ? undefined : phase.progress
   if (progress?.steps?.length && progress !== seen) setSeen(progress)
   if (!ended && ENDED.includes(phase.kind)) setEnded(true)
@@ -133,11 +135,16 @@ function LocalProgress({ to }: { to?: string }) {
   const updates = useUpdates()
   const st = updates?.status
   const setFast = updates?.setFast
+  // The first end state stays: the status goes on, for example to ready when the job that stopped the install ended.
+  const [end, setEnd] = useState<UpgradePhase | null>(null)
+  const ended = end !== null
   useEffect(() => {
+    if (ended) return
     setFast?.(true)
     return () => setFast?.(false)
-  }, [setFast])
-  const phase = localPhase(st, !!updates?.error, to)
+  }, [setFast, ended])
+  const phase = end ?? localPhase(st, !!updates?.error, to)
+  if (!ended && ENDED.includes(phase.kind)) setEnd(phase)
   return <UpgradeProgressBody name="Knoll" to={to ?? st?.latest} phase={phase} />
 }
 
@@ -147,6 +154,8 @@ function localPhase(st: UpdateStatus | undefined, down: boolean, to: string | un
   if (!st || down) return { kind: 'restarting', progress: run?.progress }
   if (st.state === 'downloading') return { kind: 'running', progress: st.progress }
   if (st.state === 'installing' || run?.state === 'running') return { kind: 'running', progress: run?.progress ?? st.progress }
+  // The error of this try, not the result of an older run: a download that failed, or a job that stopped the install.
+  if (st.state === 'error' && st.error && st.error !== run?.result) return { kind: 'failed', text: st.error }
   if (run && (!to || versionLabel(run.to) === versionLabel(to))) return runPhase(run)
   if (st.installed) return { kind: 'done', text: st.detail || `Installed ${versionLabel(st.latest ?? '')}` }
   if (st.state === 'error') return { kind: 'failed', text: st.error || 'The update failed.' }

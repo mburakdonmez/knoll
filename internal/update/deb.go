@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,26 @@ const (
 	DebHelperPath = "/usr/lib/knoll/knoll-update-helper"
 	PolkitAction  = "org.knoll.update"
 )
+
+const systemctlPath = "/usr/bin/systemctl"
+
+// UserServiceActive reports whether knoll.service of this user runs: an install of the .deb restarts it
+// (DebHelper.restartUserService). When systemd does not tell it, the answer is true: then the update waits for the jobs.
+// run nil is ExecRunner.
+func UserServiceActive(ctx context.Context, run Runner) bool {
+	if run == nil {
+		run = ExecRunner
+	}
+	err := run(ctx, Command{Path: systemctlPath, Args: []string{"--user", "is-active", "--quiet", "knoll.service"}}, nil)
+	var exit interface{ ExitCode() int }
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false // no systemd
+	case errors.As(err, &exit):
+		return exit.ExitCode() != 3 && exit.ExitCode() != 4 // 3: not active, 4: no such unit
+	}
+	return true
+}
 
 // DebSystem is what the root step of a .deb update can use on this machine.
 type DebSystem struct {

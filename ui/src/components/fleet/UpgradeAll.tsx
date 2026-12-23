@@ -109,7 +109,7 @@ export function UpgradeAllDialog({ last, onClose }: { last: UpgradeAll | null; o
           <p className="muted small">
             {pending === 0
               ? 'Nothing to upgrade.'
-              : `${restarts ? 'Each relay restart drops its nodes and users for a few seconds. ' : ''}A failed target does not stop the others.`}
+              : `${restarts ? 'Each relay restart drops its nodes and users for a few seconds. ' : ''}A failed target does not stop the others. A target fails while it has a job that its restart cancels. When its first refusal is more than 6 hours ago, the next try runs, and the restart cancels the job.`}
           </p>
         )}
         <ErrorNote error={error} />

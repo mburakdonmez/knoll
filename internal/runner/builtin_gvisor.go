@@ -85,7 +85,7 @@ func (r *Runner) enqueueBuiltinGVisor(ctx context.Context, auto bool) (string, e
 		return "", conflict("the Built-in runtime has gVisor %s already, or it is busy", engine.GVisorRelease())
 	}
 	from := installedGVisor(info.Versions)
-	j := r.enqueue(jobs.Spec{
+	j, err := r.enqueue(jobs.Spec{
 		Kind: model.JobRuntime, Title: "Update gVisor of the Built-in runtime", Engine: model.EngineBuiltin,
 		Target: model.EngineActionUpdateGVisor, Heavy: true,
 		Key: "runtime/" + model.EngineBuiltin + "/" + model.EngineActionUpdateGVisor,
@@ -93,7 +93,7 @@ func (r *Runner) enqueueBuiltinGVisor(ctx context.Context, auto bool) (string, e
 			return r.runBuiltinGVisor(ctx, u, from, auto, report)
 		}),
 	})
-	return j.ID, nil
+	return j.ID, err
 }
 
 // runBuiltinGVisor runs the update with a test container on the built-in engine, and records the result.

@@ -29,7 +29,9 @@ func registerUpgrade(s *sdk.Server, src ClientSource) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "upgrade_node",
 		Description: "Upgrade the Knoll of a node to the newest version of its channel (needs the upgrade action on the node). The node downloads the " +
-			"new version as an app_update job (list_jobs shows it), installs it and restarts; its dens keep running. A node that also runs the relay " +
+			"new version as an app_update job (list_jobs shows it), installs it and restarts; its dens keep running. It fails while a job runs or waits that the restart cancels, such as an image build: " +
+			"wait until the job ends, or ask the user before you cancel it (cancel_job). Nothing runs by itself later: call it again. When the first refusal " +
+			"is more than 6 hours ago, the next try runs, and the restart cancels the job. A job that runs or waits for more than 6 hours never stops the upgrade. Knoll 0.3.1 and older check only runtime jobs, unless a local `knoll serve` or the app checks the others: read list_jobs first. A node that also runs the relay " +
 			"upgrades as the relay, for the relay operator only: the relay restarts too, and every node and user loses it for a few seconds. " +
 			"Ask the user before you call it. Returns the update state and the job.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(true)},

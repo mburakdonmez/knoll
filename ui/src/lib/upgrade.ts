@@ -56,6 +56,12 @@ export interface UpgradeTarget {
   notes: string[]
   confirmLabel: string
   danger?: boolean
+  /** The node whose jobs the restart cancels: the confirm names them. Undefined when the upgrade restarts nothing. */
+  jobsRef?: string
+  /** The jobs that the restart cancels are not known yet: the confirm says so. */
+  jobsLoading?: boolean
+  /** The upgrade waited for jobs, until this time at most (UpdateStatus.waits_until). */
+  waitsUntil?: string
   /** Why it cannot upgrade from here at all (an old Knoll): the button stays, disabled, with this tooltip. */
   blocked?: string | null
   /** The upgrade that runs now: the button shows its progress. */
@@ -75,14 +81,20 @@ export interface UpgradeView {
   follow: UpgradeFollow
 }
 
-/** What the upgrade dialog shows: the confirm of a target, or the progress of a run. */
-export type UpgradeOpen = { target: UpgradeTarget } | { view: UpgradeView }
+/** What the upgrade dialog shows: the confirm of the target of a button (its id), or the progress of a run. */
+export type UpgradeOpen = { target: UpgradeTarget; button: string } | { view: UpgradeView }
 
 const OPEN_EVENT = 'knoll:upgrade'
+const TARGET_EVENT = 'knoll:upgrade-target'
 
-/** Opens the upgrade dialog with the confirm of target. */
-export function openUpgrade(target: UpgradeTarget) {
-  window.dispatchEvent(new CustomEvent<UpgradeOpen>(OPEN_EVENT, { detail: { target } }))
+/** Opens the upgrade dialog with the confirm of target, for the button with this id. */
+export function openUpgrade(target: UpgradeTarget, button: string) {
+  window.dispatchEvent(new CustomEvent<UpgradeOpen>(OPEN_EVENT, { detail: { target, button } }))
+}
+
+/** Gives the open confirm of the button its new target, for example when the node list loads after the click. */
+export function updateUpgrade(target: UpgradeTarget, button: string) {
+  window.dispatchEvent(new CustomEvent<UpgradeOpen>(TARGET_EVENT, { detail: { target, button } }))
 }
 
 /** Opens the upgrade dialog on the progress of a run: the Jobs panel, the node page. */
@@ -96,11 +108,16 @@ export function useUpgradeJob(ref: string) {
   return (jobs?.forNode(ref) ?? []).find((j) => j.kind === 'app_update' && isActive(j))
 }
 
-/** Listens for openUpgrade and openUpgradeView. */
-export function onUpgradeOpen(fn: (o: UpgradeOpen) => void): () => void {
-  const h = (e: Event) => fn((e as CustomEvent<UpgradeOpen>).detail)
-  window.addEventListener(OPEN_EVENT, h)
-  return () => window.removeEventListener(OPEN_EVENT, h)
+/** Listens for openUpgrade and openUpgradeView (open), and for updateUpgrade (update). */
+export function onUpgrade(open: (o: UpgradeOpen) => void, update: (o: UpgradeOpen) => void): () => void {
+  const onOpen = (e: Event) => open((e as CustomEvent<UpgradeOpen>).detail)
+  const onUpdate = (e: Event) => update((e as CustomEvent<UpgradeOpen>).detail)
+  window.addEventListener(OPEN_EVENT, onOpen)
+  window.addEventListener(TARGET_EVENT, onUpdate)
+  return () => {
+    window.removeEventListener(OPEN_EVENT, onOpen)
+    window.removeEventListener(TARGET_EVENT, onUpdate)
+  }
 }
 
 /** The phase of a remote upgrade that the view shows. */

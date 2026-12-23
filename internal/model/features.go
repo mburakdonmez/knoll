@@ -51,6 +51,9 @@ const (
 	// FeatureHumanInput: the typing and motion mode "human" of InputRequest and InputResult. An older node
 	// knows only the names LegacyTypingHuman and LegacyMotionHuman.
 	FeatureHumanInput = "human_input"
+	// FeatureUpdateWaits: POST /api/v1/upgrade answers 409 while any job runs or waits that the restart loses
+	// (jobs.BlocksRestart). An older node looks only at its runtime jobs, so the hub checks its jobs first.
+	FeatureUpdateWaits = "update_waits"
 )
 
 // API features of a relay (RelayInfo.APIFeatures).
@@ -129,6 +132,7 @@ var NodeFeatureSince = map[string]string{
 	FeatureDeleteOnStop: "0.2.29",
 	FeatureDenArchive:   "0.3.0",
 	FeatureHumanInput:   "0.3.2",
+	FeatureUpdateWaits:  "0.3.2",
 }
 
 // RelayFeatureSince is NodeFeatureSince for relays.

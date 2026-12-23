@@ -101,6 +101,8 @@ type fakeRelay struct {
 	logouts  atomic.Int64
 	// failDens makes node den lists answer 502.
 	failDens atomic.Bool
+	// api answers for the nodes (default nodeAPI).
+	api func(id string) http.Handler
 
 	mu        sync.Mutex
 	entrances []model.Entrance // relay entrances of every team
@@ -108,7 +110,7 @@ type fakeRelay struct {
 
 func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fakeRelay {
 	t.Helper()
-	fr := &fakeRelay{session: session, user: model.User{ID: "u-" + session, Email: session + "@example.com"}, nodes: teams}
+	fr := &fakeRelay{session: session, user: model.User{ID: "u-" + session, Email: session + "@example.com"}, nodes: teams, api: nodeAPI}
 	for id := range teams {
 		fr.teams = append(fr.teams, model.Team{ID: id, Name: "Team " + id})
 	}
@@ -144,7 +146,7 @@ func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fake
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/" + r.PathValue("rest")
 		r2.URL.RawPath = ""
-		nodeAPI(r.PathValue("id")).ServeHTTP(w, r2)
+		fr.api(r.PathValue("id")).ServeHTTP(w, r2)
 	}))
 	mux.HandleFunc("GET /api/v1/teams/{team}/entrances", authed(func(w http.ResponseWriter, r *http.Request) {
 		fr.mu.Lock()

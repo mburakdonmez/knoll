@@ -45,7 +45,7 @@ Both scripts download the archive for your OS and CPU from the GitHub release, a
 
 A relay serves both scripts at `<relay>/install.sh` and `<relay>/install.ps1`, and the release files of its version at `<relay>/releases`. **Add a node** on the relay page gives the full command. See [Add a node](relay.md#add-a-node).
 
-To update, run `knoll update` (or `knoll update --check` to only look). It installs the newest signed release in place of the binary. It needs no token. Details, channels and the other ways Knoll updates: [Updates](updates.md).
+To update, run `knoll update` (or `knoll update --check` to only look). It installs the newest signed release in place of the binary. It needs no token. When the update restarts the running Knoll (a `.deb` with `knoll.service`, or a system install with services), it refuses while a job runs or waits that the restart cancels, also with `--yes`. Wait until the job ends, or cancel it with `knoll job cancel`. The update waits at most 6 hours, from the first refusal. After that, the next try runs, and the restart cancels the job. No update waits for a job that runs, or waits in the queue, for more than 6 hours: `knoll update` names it before the question. A job that starts after the last check of `knoll update` is lost. Details, channels and the other ways Knoll updates: [Updates](updates.md).
 
 | `knoll update` flag | Meaning |
 |---|---|
@@ -670,7 +670,7 @@ knoll upgrade --all                   # every node and relay host that you may u
 knoll upgrade --all --yes
 ```
 
-`knoll node upgrade` needs the `upgrade` action on the node. The node restarts into the new version; its dens keep running. A node that Knoll cannot update itself (Homebrew, the `.deb` package, a container) prints the command to run on that machine. A node that also runs the relay (`knoll serve --relay-host`) upgrades as the relay: it is the same upgrade as `knoll relay upgrade`, and it needs the relay operator role. The question says that the relay restarts too.
+`knoll node upgrade` needs the `upgrade` action on the node. The node restarts into the new version; its dens keep running. The upgrade fails while a job runs or waits on the node that the restart cancels, for example a build of a den image: the error tells which job. The upgrade waits at most 6 hours, from the first refusal. After that, the next try runs, and the restart cancels the job. No upgrade waits for a job that runs, or waits in the queue, for more than 6 hours: `knoll node upgrade` names it before the question, but `knoll relay upgrade` and `knoll upgrade --all` do not. A node with Knoll 0.3.1 or older refuses only for a runtime job, unless a `knoll serve` or the app on your machine looks at its jobs first. It cannot see a clone of a den that your team may not see. The same rule applies to `knoll relay upgrade` and to each target of `knoll upgrade --all`. See [Jobs that run during an update](updates.md#jobs-that-run-during-an-update). A node that Knoll cannot update itself (Homebrew, the `.deb` package, a container) prints the command to run on that machine. A node that also runs the relay (`knoll serve --relay-host`) upgrades as the relay: it is the same upgrade as `knoll relay upgrade`, and it needs the relay operator role. The question says that the relay restarts too.
 
 `knoll upgrade --all` runs through the Knoll of this machine (`knoll serve` or the app). It prints the plan, asks once, and prints a line for each change of a target:
 

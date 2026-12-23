@@ -62,7 +62,7 @@ func setJobActions(j *model.Job) {
 		j.Actions = []string{model.JobActionCancel}
 	case model.JobFailed, model.JobCanceled:
 		j.Actions = []string{model.JobActionRetry}
-		if j.Kind == model.JobDenClone { // NoRetry: the user starts a new clone
+		if j.Kind == model.JobDenClone || j.Kind == model.JobAppUpdate { // NoRetry: the user starts a new clone or update
 			j.Actions = []string{}
 		}
 	default:

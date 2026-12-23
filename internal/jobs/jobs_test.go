@@ -50,6 +50,15 @@ func (g *gate) notStarted(t *testing.T) {
 	}
 }
 
+// mustEnqueue is Enqueue while no update holds the queue.
+func (q *Queue) mustEnqueue(s Spec) model.Job {
+	j, err := q.Enqueue(s)
+	if err != nil {
+		panic(err)
+	}
+	return j
+}
+
 func waitState(t *testing.T, q *Queue, id, state string) model.Job {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -79,11 +88,11 @@ func TestFIFOOrder(t *testing.T) {
 	var mu sync.Mutex
 	var order []int
 	first := newGate()
-	a := q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: first.run})
+	a := q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: first.run})
 	first.waitStarted(t)
 	var ids []string
 	for i := range 3 {
-		j := q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: func(context.Context, func(*model.Progress)) error {
+		j := q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: func(context.Context, func(*model.Progress)) error {
 			mu.Lock()
 			order = append(order, i)
 			mu.Unlock()
@@ -110,9 +119,9 @@ func TestHeavyPerEngine(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	a, b, c := newGate(), newGate(), newGate()
-	q.Enqueue(Spec{Kind: model.JobImageBuild, Engine: "e1", Heavy: true, Run: a.run})
-	q.Enqueue(Spec{Kind: model.JobImageBuild, Engine: "e2", Heavy: true, Run: b.run})
-	cj := q.Enqueue(Spec{Kind: model.JobImageBuild, Engine: "e1", Heavy: true, Run: c.run})
+	q.mustEnqueue(Spec{Kind: model.JobImageBuild, Engine: "e1", Heavy: true, Run: a.run})
+	q.mustEnqueue(Spec{Kind: model.JobImageBuild, Engine: "e2", Heavy: true, Run: b.run})
+	cj := q.mustEnqueue(Spec{Kind: model.JobImageBuild, Engine: "e1", Heavy: true, Run: c.run})
 	a.waitStarted(t)
 	b.waitStarted(t) // other engine runs in parallel
 	c.notStarted(t)  // same engine waits
@@ -129,8 +138,8 @@ func TestNonHeavyBesideHeavy(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	h, d := newGate(), newGate()
-	q.Enqueue(Spec{Kind: model.JobImageLoad, Engine: "e", Heavy: true, Run: h.run})
-	q.Enqueue(Spec{Kind: model.JobImageDownload, Engine: "e", Run: d.run})
+	q.mustEnqueue(Spec{Kind: model.JobImageLoad, Engine: "e", Heavy: true, Run: h.run})
+	q.mustEnqueue(Spec{Kind: model.JobImageDownload, Engine: "e", Run: d.run})
 	h.waitStarted(t)
 	d.waitStarted(t)
 	h.release <- nil
@@ -141,11 +150,11 @@ func TestCancelQueued(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	h := newGate()
-	q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: h.run})
+	q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: h.run})
 	h.waitStarted(t)
 	var cleaned atomic.Bool
 	ran := newGate()
-	j := q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: ran.run, OnCancel: func() { cleaned.Store(true) }})
+	j := q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: ran.run, OnCancel: func() { cleaned.Store(true) }})
 	got, err := q.Cancel(context.Background(), j.ID)
 	if err != nil || got.State != model.JobCanceled || got.FinishedAt == nil {
 		t.Fatalf("cancel: %+v %v", got, err)
@@ -163,7 +172,7 @@ func TestCancelRunning(t *testing.T) {
 	ctxErr := make(chan error, 1)
 	var cleaned atomic.Bool
 	g := newGate()
-	j := q.Enqueue(Spec{Kind: "k", Run: func(ctx context.Context, report func(*model.Progress)) error {
+	j := q.mustEnqueue(Spec{Kind: "k", Run: func(ctx context.Context, report func(*model.Progress)) error {
 		report(&model.Progress{Step: "half", Percent: 50})
 		err := g.run(ctx, report)
 		ctxErr <- ctx.Err()
@@ -196,9 +205,9 @@ func TestDepPropagation(t *testing.T) {
 	defer q.Close()
 
 	dl := newGate()
-	d := q.Enqueue(Spec{Kind: model.JobImageDownload, Title: "Download Desktop image", Run: dl.run})
-	l := q.Enqueue(Spec{Kind: model.JobImageLoad, Heavy: true, After: []string{d.ID}, Run: newGate().run})
-	l2 := q.Enqueue(Spec{Kind: "k", After: []string{l.ID}, Run: newGate().run})
+	d := q.mustEnqueue(Spec{Kind: model.JobImageDownload, Title: "Download Desktop image", Run: dl.run})
+	l := q.mustEnqueue(Spec{Kind: model.JobImageLoad, Heavy: true, After: []string{d.ID}, Run: newGate().run})
+	l2 := q.mustEnqueue(Spec{Kind: "k", After: []string{l.ID}, Run: newGate().run})
 	dl.waitStarted(t)
 	if j, _ := q.Get(l.ID); j.State != model.JobQueued {
 		t.Fatalf("load state %s", j.State)
@@ -211,9 +220,9 @@ func TestDepPropagation(t *testing.T) {
 	waitState(t, q, l2.ID, model.JobFailed)
 
 	dl2 := newGate()
-	d2 := q.Enqueue(Spec{Kind: model.JobImageDownload, Run: dl2.run})
+	d2 := q.mustEnqueue(Spec{Kind: model.JobImageDownload, Run: dl2.run})
 	var cleaned atomic.Bool
-	c := q.Enqueue(Spec{Kind: model.JobImageLoad, After: []string{d2.ID}, Run: newGate().run, OnCancel: func() { cleaned.Store(true) }})
+	c := q.mustEnqueue(Spec{Kind: model.JobImageLoad, After: []string{d2.ID}, Run: newGate().run, OnCancel: func() { cleaned.Store(true) }})
 	dl2.waitStarted(t)
 	if _, err := q.Cancel(context.Background(), d2.ID); err != nil {
 		t.Fatal(err)
@@ -230,8 +239,8 @@ func TestDepDoneStarts(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	a, b := newGate(), newGate()
-	ja := q.Enqueue(Spec{Kind: "k", Run: a.run})
-	q.Enqueue(Spec{Kind: "k", After: []string{ja.ID}, Run: b.run})
+	ja := q.mustEnqueue(Spec{Kind: "k", Run: a.run})
+	q.mustEnqueue(Spec{Kind: "k", After: []string{ja.ID}, Run: b.run})
 	a.waitStarted(t)
 	b.notStarted(t)
 	a.release <- nil
@@ -245,7 +254,7 @@ func TestRetry(t *testing.T) {
 	var dlRuns atomic.Int32
 	dlFail := atomic.Bool{}
 	dlFail.Store(true)
-	d := q.Enqueue(Spec{Kind: model.JobImageDownload, Title: "Download", Run: func(context.Context, func(*model.Progress)) error {
+	d := q.mustEnqueue(Spec{Kind: model.JobImageDownload, Title: "Download", Run: func(context.Context, func(*model.Progress)) error {
 		dlRuns.Add(1)
 		if dlFail.Load() {
 			return errors.New("offline")
@@ -253,7 +262,7 @@ func TestRetry(t *testing.T) {
 		return nil
 	}})
 	var loads atomic.Int32
-	l := q.Enqueue(Spec{Kind: model.JobImageLoad, Heavy: true, After: []string{d.ID}, Run: func(context.Context, func(*model.Progress)) error {
+	l := q.mustEnqueue(Spec{Kind: model.JobImageLoad, Heavy: true, After: []string{d.ID}, Run: func(context.Context, func(*model.Progress)) error {
 		loads.Add(1)
 		return nil
 	}})
@@ -284,10 +293,10 @@ func TestRetryQueuedAtEnd(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	h := newGate()
-	q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: h.run})
+	q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: h.run})
 	h.waitStarted(t)
-	a := q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: newGate().run})
-	b := q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: newGate().run})
+	a := q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: newGate().run})
+	b := q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: newGate().run})
 	if _, err := q.Cancel(context.Background(), a.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +317,7 @@ func TestRetention(t *testing.T) {
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	q := New("n1", WithClock(clock))
 	defer q.Close()
-	j := q.Enqueue(Spec{Kind: "k", Run: func(context.Context, func(*model.Progress)) error { return nil }})
+	j := q.mustEnqueue(Spec{Kind: "k", Run: func(context.Context, func(*model.Progress)) error { return nil }})
 	waitState(t, q, j.ID, model.JobDone)
 	mu.Lock()
 	now = now.Add(59 * time.Minute)
@@ -327,14 +336,11 @@ func TestRetention(t *testing.T) {
 	}
 }
 
-func TestFindBusy(t *testing.T) {
+func TestFind(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	g := newGate()
-	j := q.Enqueue(Spec{Kind: model.JobRuntime, Engine: "builtin", Target: "install", Heavy: true, Run: g.run})
-	if !q.Busy(model.JobRuntime) || q.Busy(model.JobImageBuild) {
-		t.Fatal("Busy")
-	}
+	j := q.mustEnqueue(Spec{Kind: model.JobRuntime, Engine: "builtin", Target: "install", Heavy: true, Run: g.run})
 	if f, ok := q.Find(model.JobRuntime, "builtin", "install"); !ok || f.ID != j.ID {
 		t.Fatalf("Find: %+v %v", f, ok)
 	}
@@ -344,9 +350,6 @@ func TestFindBusy(t *testing.T) {
 	g.waitStarted(t)
 	g.release <- nil
 	waitState(t, q, j.ID, model.JobDone)
-	if q.Busy(model.JobRuntime) {
-		t.Fatal("Busy after done")
-	}
 	if _, ok := q.Find(model.JobRuntime, "builtin", "install"); ok {
 		t.Fatal("Find finds done job")
 	}
@@ -356,15 +359,15 @@ func TestKeyDedupe(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	g := newGate()
-	a := q.Enqueue(Spec{Kind: "k", Key: "x", Run: g.run})
-	b := q.Enqueue(Spec{Kind: "k", Key: "x", Run: g.run})
+	a := q.mustEnqueue(Spec{Kind: "k", Key: "x", Run: g.run})
+	b := q.mustEnqueue(Spec{Kind: "k", Key: "x", Run: g.run})
 	if a.ID != b.ID {
 		t.Fatal("Key not deduped")
 	}
 	g.waitStarted(t)
 	g.release <- nil
 	waitState(t, q, a.ID, model.JobDone)
-	c := q.Enqueue(Spec{Kind: "k", Key: "x", Run: func(context.Context, func(*model.Progress)) error { return nil }})
+	c := q.mustEnqueue(Spec{Kind: "k", Key: "x", Run: func(context.Context, func(*model.Progress)) error { return nil }})
 	if c.ID == a.ID {
 		t.Fatal("Key dedupes a finished job")
 	}
@@ -376,7 +379,7 @@ func TestStartedKept(t *testing.T) {
 	defer q.Close()
 	g := newGate()
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
-	j := q.Enqueue(Spec{ID: "job_1", Kind: "k", Started: started, Run: g.run})
+	j := q.mustEnqueue(Spec{ID: "job_1", Kind: "k", Started: started, Run: g.run})
 	g.waitStarted(t)
 	j = waitState(t, q, j.ID, model.JobRunning)
 	if !j.CreatedAt.Equal(started) || j.StartedAt == nil || !j.StartedAt.Equal(started) {
@@ -387,7 +390,7 @@ func TestStartedKept(t *testing.T) {
 	if j.FinishedAt == nil || !j.FinishedAt.After(started) {
 		t.Fatalf("finished %v", j.FinishedAt)
 	}
-	other := q.Enqueue(Spec{Kind: "k", Run: func(context.Context, func(*model.Progress)) error { return nil }})
+	other := q.mustEnqueue(Spec{Kind: "k", Run: func(context.Context, func(*model.Progress)) error { return nil }})
 	if !other.CreatedAt.After(started) {
 		t.Fatalf("a new job got the start of another one: %v", other.CreatedAt)
 	}
@@ -397,8 +400,8 @@ func TestActions(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	g := newGate()
-	j := q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: g.run})
-	queued := q.Enqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: newGate().run})
+	j := q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: g.run})
+	queued := q.mustEnqueue(Spec{Kind: "k", Engine: "e", Heavy: true, Run: newGate().run})
 	g.waitStarted(t)
 	check := func(id string, want []string) {
 		t.Helper()
@@ -416,7 +419,7 @@ func TestActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(queued.ID, []string{model.JobActionRetry})
-	f := q.Enqueue(Spec{Kind: "k", Run: func(context.Context, func(*model.Progress)) error { return errors.New("boom") }})
+	f := q.mustEnqueue(Spec{Kind: "k", Run: func(context.Context, func(*model.Progress)) error { return errors.New("boom") }})
 	waitState(t, q, f.ID, model.JobFailed)
 	check(f.ID, []string{model.JobActionRetry})
 }
@@ -425,17 +428,17 @@ func TestDismiss(t *testing.T) {
 	q := New("n1")
 	defer q.Close()
 	boom := func(context.Context, func(*model.Progress)) error { return errors.New("boom") }
-	failed := q.Enqueue(Spec{Kind: "image_download", Engine: "e", Target: "desktop", Run: boom})
+	failed := q.mustEnqueue(Spec{Kind: "image_download", Engine: "e", Target: "desktop", Run: boom})
 	waitState(t, q, failed.ID, model.JobFailed)
-	done := q.Enqueue(Spec{Kind: "image_load", Engine: "e", Target: "desktop", Run: func(context.Context, func(*model.Progress)) error { return nil }})
+	done := q.mustEnqueue(Spec{Kind: "image_load", Engine: "e", Target: "desktop", Run: func(context.Context, func(*model.Progress)) error { return nil }})
 	waitState(t, q, done.ID, model.JobDone)
-	other := q.Enqueue(Spec{Kind: "image_download", Engine: "e", Target: "shell", Run: boom})
+	other := q.mustEnqueue(Spec{Kind: "image_download", Engine: "e", Target: "shell", Run: boom})
 	waitState(t, q, other.ID, model.JobFailed)
 	g := newGate()
-	running := q.Enqueue(Spec{Kind: "image_build", Engine: "e", Target: "desktop", Heavy: true, Run: g.run})
+	running := q.mustEnqueue(Spec{Kind: "image_build", Engine: "e", Target: "desktop", Heavy: true, Run: g.run})
 	g.waitStarted(t)
-	queued := q.Enqueue(Spec{Kind: "image_build", Engine: "e", Target: "desktop", Heavy: true, Run: newGate().run})
-	canceled := q.Enqueue(Spec{Kind: "image_build", Engine: "e", Target: "desktop", Heavy: true, Run: newGate().run})
+	queued := q.mustEnqueue(Spec{Kind: "image_build", Engine: "e", Target: "desktop", Heavy: true, Run: newGate().run})
+	canceled := q.mustEnqueue(Spec{Kind: "image_build", Engine: "e", Target: "desktop", Heavy: true, Run: newGate().run})
 	if _, err := q.Cancel(context.Background(), canceled.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +468,7 @@ func TestDismiss(t *testing.T) {
 func TestClose(t *testing.T) {
 	q := New("n1")
 	g := newGate()
-	j := q.Enqueue(Spec{Kind: "k", Run: g.run})
+	j := q.mustEnqueue(Spec{Kind: "k", Run: g.run})
 	g.waitStarted(t)
 	q.Close()
 	if got, _ := q.Get(j.ID); got.State != model.JobCanceled {

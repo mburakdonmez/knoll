@@ -1,9 +1,10 @@
+import { useId, useLayoutEffect, useRef } from 'react'
 import type { NodeSummary, UpdateStatus } from '../../api/types'
 import { useHubReleases } from '../../hooks/useHubReleases'
 import { useNodeUpgrade } from '../../hooks/useUpgrade'
 import { FEATURE_SINCE, hasFeature } from '../../lib/features'
 import { nextVersion } from '../../lib/fleetUpdates'
-import { openUpgrade, openUpgradeView, upgradeBlocked, type UpgradeTarget } from '../../lib/upgrade'
+import { openUpgrade, openUpgradeView, updateUpgrade, upgradeBlocked, type UpgradeTarget } from '../../lib/upgrade'
 import { versionLabel } from '../../lib/updates'
 import { ArrowUpIcon } from '../Icons'
 import { Tip } from '../Tip'
@@ -56,6 +57,13 @@ export function UpgradeButton({
   /** The arrow only, with the label as its name (a squeezed table row). */
   iconOnly?: boolean
 }) {
+  const id = useId()
+  const opened = useRef(false)
+  // The node list can load after the click: the open confirm follows the target of its button, before the
+  // next paint, so that it never shows two states at once.
+  useLayoutEffect(() => {
+    if (opened.current && target) updateUpgrade(target, id)
+  })
   if (!target) return null
   const text = label ?? target.confirmLabel
   const name = ariaLabel ?? (iconOnly ? text : undefined)
@@ -93,7 +101,10 @@ export function UpgradeButton({
       title={iconOnly ? text : undefined}
       data-testid="upgrade-button"
       data-state="ready"
-      onClick={() => openUpgrade(target)}
+      onClick={() => {
+        opened.current = true
+        openUpgrade(target, id)
+      }}
     >
       <ArrowUpIcon size={12} />
       {shown}

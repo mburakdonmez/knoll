@@ -262,9 +262,12 @@ func (r *Runner) track() (done func(), ok bool) {
 	return r.wg.Done, true
 }
 
-// enqueue queues a job of this runner; Close cancels it.
-func (r *Runner) enqueue(s jobs.Spec) model.Job {
-	j := r.jobs.Enqueue(s)
+// enqueue queues a job of this runner; Close cancels it. An update that is about to restart Knoll refuses it (409).
+func (r *Runner) enqueue(s jobs.Spec) (model.Job, error) {
+	j, err := r.jobs.Enqueue(s)
+	if err != nil {
+		return model.Job{}, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id := range r.jobIDs {
@@ -275,7 +278,7 @@ func (r *Runner) enqueue(s jobs.Spec) model.Job {
 	if _, ok := r.jobIDs[j.ID]; !ok {
 		r.jobIDs[j.ID] = ""
 	}
-	return j
+	return j, nil
 }
 
 // markAuto notes that js are an auto image update of engine.

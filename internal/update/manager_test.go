@@ -264,7 +264,7 @@ func TestUpgradeChecksForTheNewestRelease(t *testing.T) {
 }
 
 // With a job queue the download is an app_update job: its progress is the
-// download progress, a cancel stops it without an error and a retry finishes it.
+// download progress, a cancel stops it without an error, and a new request finishes it.
 func TestDownloadRunsAsJob(t *testing.T) {
 	s := newCLISetup(t)
 	asset := s.plan.Asset(Version{Minor: 2, Patch: 91})
@@ -315,10 +315,12 @@ func TestDownloadRunsAsJob(t *testing.T) {
 		t.Fatalf("cancel installed %s", v)
 	}
 
-	// The retry resumes the partial file with a Range request and installs.
-	if _, err := q.Retry(job.ID); err != nil {
-		t.Fatal(err)
+	// The new request resumes the partial file with a Range request and installs.
+	res, err := m.Upgrade(ctx, Request{By: ByLocal})
+	if err != nil || res.Job == nil || res.Job.ID == job.ID {
+		t.Fatalf("a new request after the cancel: %+v, %v", res, err)
 	}
+	job = *res.Job
 	waitFor(t, "the end of the job", func() bool {
 		j, _ := q.Get(job.ID)
 		return j.State == model.JobDone && s.launched() != nil
@@ -326,7 +328,7 @@ func TestDownloadRunsAsJob(t *testing.T) {
 	// The steps of the job: the download and the check of the manager, then the steps of the updater.
 	if j, _ := q.Get(job.ID); j.Progress == nil || len(j.Progress.Steps) != 6 || j.Progress.Steps[0].ID != StepFetch ||
 		j.Progress.Steps[1].ID != StepStage || j.Progress.Steps[5].ID != StepStart {
-		t.Fatalf("job after retry %+v", j)
+		t.Fatalf("job of the new request %+v", j)
 	}
 	if v := s.installedVersion(t); v != "knoll version v0.2.91" {
 		t.Fatalf("installed %s", v)
@@ -422,7 +424,7 @@ func TestAutoModeOnDesktopInstallsAtQuit(t *testing.T) {
 		t.Fatalf("auto mode installed before quit: %s", v)
 	}
 	cancel()
-	m.InstallAtQuit()
+	m.AtQuit()()
 	f := ListRuns(s.home)[0]
 	if f.Request.Start != StartApp || f.Request.Relaunch || f.Request.PID != os.Getpid() {
 		t.Fatalf("request %+v", f.Request)
@@ -437,7 +439,7 @@ func TestAutoModeOnDesktopInstallsAtQuit(t *testing.T) {
 func TestBusyEngineBlocksApply(t *testing.T) {
 	s := newCLISetup(t)
 	cfg := s.config()
-	cfg.FirstCheck = time.Hour
+	cfg.FirstCheck, cfg.Restart = time.Hour, s.restart // an install that restarts nothing does not wait
 	cfg.Busy = func(context.Context) string { return "The runtime Built-in (gVisor) is being set up" }
 	m := New(cfg)
 	defer m.Close()

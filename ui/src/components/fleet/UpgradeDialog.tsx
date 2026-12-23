@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import { upgradeRefusal, type UpgradeRefusal } from '../../api/client'
-import { onUpgradeOpen, type UpgradeOpen, type UpgradeTarget, type UpgradeView } from '../../lib/upgrade'
+import type { Job } from '../../api/types'
+import { useApp } from '../../app-context'
+import { usePoll } from '../../hooks/usePoll'
+import { openJobsPanel, restartJobs, useJobs, waitLeft } from '../../lib/jobs'
+import { onUpgrade, type UpgradeOpen, type UpgradeTarget, type UpgradeView } from '../../lib/upgrade'
 import { versionLabel } from '../../lib/updates'
 import { Dialog } from '../Dialog'
 import { ErrorNote } from '../ErrorNote'
@@ -9,7 +13,14 @@ import { UpgradeProgress } from './UpgradeProgress'
 /** The one upgrade dialog of the app, for openUpgrade and openUpgradeView. Layout mounts it once. */
 export function UpgradeDialogHost() {
   const [open, setOpen] = useState<{ n: number; o: UpgradeOpen } | null>(null)
-  useEffect(() => onUpgradeOpen((o) => setOpen((prev) => ({ n: (prev?.n ?? 0) + 1, o }))), [])
+  useEffect(
+    () =>
+      onUpgrade(
+        (o) => setOpen((prev) => ({ n: (prev?.n ?? 0) + 1, o })),
+        (o) => setOpen((prev) => (prev && 'button' in prev.o && 'button' in o && prev.o.button === o.button ? { n: prev.n, o } : prev)),
+      ),
+    [],
+  )
   if (!open) return null
   return <UpgradeDialog key={open.n} open={open.o} onClose={() => setOpen(null)} />
 }
@@ -17,10 +28,11 @@ export function UpgradeDialogHost() {
 /**
  * The upgrade of one target in three steps: the confirm with what restarts; when the target refuses, why and
  * what removes the reason (root access in the app, a GitHub token on that machine), then Try again; then the
- * progress until the end.
+ * progress until the end. The confirm follows the target of its button until the user starts the upgrade.
  */
 export function UpgradeDialog({ open, onClose }: { open: UpgradeOpen; onClose: () => void }) {
-  const target = 'target' in open ? open.target : null
+  const [started, setStarted] = useState<UpgradeTarget | null>(null)
+  const target = started ?? ('target' in open ? open.target : null)
   const [view, setView] = useState<UpgradeView | null>('view' in open ? open.view : null)
   const [refusal, setRefusal] = useState<UpgradeRefusal | null>(null)
   const [error, setError] = useState<unknown>(null)
@@ -32,6 +44,7 @@ export function UpgradeDialog({ open, onClose }: { open: UpgradeOpen; onClose: (
   /** Runs before (a remedy, or nothing), then starts the upgrade; a refusal shows its reason and remedies. */
   const run = async (before?: () => Promise<unknown>) => {
     if (!target) return
+    setStarted(target)
     setBusy(true)
     setError(null)
     try {
@@ -58,7 +71,15 @@ export function UpgradeDialog({ open, onClose }: { open: UpgradeOpen; onClose: (
         ) : target && refusal ? (
           <Refusal target={target} refusal={refusal} busy={busy} onRemedy={run} />
         ) : (
-          target && <Confirm target={target} />
+          target && (
+            <Confirm
+              target={target}
+              onShowJobs={() => {
+                onClose()
+                openJobsPanel()
+              }}
+            />
+          )
         )}
         <ErrorNote error={error} />
         <div className="actions">
@@ -81,7 +102,7 @@ export function UpgradeDialog({ open, onClose }: { open: UpgradeOpen; onClose: (
   )
 }
 
-function Confirm({ target }: { target: UpgradeTarget }) {
+function Confirm({ target, onShowJobs }: { target: UpgradeTarget; onShowJobs: () => void }) {
   return (
     <div className="stack tight">
       <p>
@@ -90,8 +111,63 @@ function Confirm({ target }: { target: UpgradeTarget }) {
       {target.notes.map((n) => (
         <p key={n}>{n}</p>
       ))}
+      {target.jobsLoading && <p className="muted small">Knoll still reads the jobs that the restart cancels.</p>}
+      {target.jobsRef && <RestartJobs nodeRef={target.jobsRef} remote={target.kind === 'node'} waitsUntil={target.waitsUntil} onShowJobs={onShowJobs} />}
     </div>
   )
+}
+
+/**
+ * The jobs of the target that its restart cancels, what to do, and the limit of the wait. Nothing without such a job.
+ * remote: the status comes from the node list. An older relay drops waits_until and no_restart from it, so the dialog
+ * asks the node itself, one time.
+ */
+function RestartJobs({ nodeRef, remote, waitsUntil, onShowJobs }: { nodeRef: string; remote: boolean; waitsUntil?: string; onShowJobs: () => void }) {
+  const { client } = useApp()
+  const jobs = useJobs()
+  const { waits, stuck } = restartJobs(jobs?.forNode(nodeRef) ?? [])
+  const ask = remote && waits.length + stuck.length > 0
+  const node = usePoll(async (signal) => (ask ? (await client.node(nodeRef, signal)).update : undefined), 0, `restart-jobs:${nodeRef}:${ask}`)
+  if (waits.length + stuck.length === 0 || node.data?.no_restart) return null
+  const left = waitLeft(node.data?.waits_until ?? waitsUntil)
+  const one = waits.length === 1
+  return (
+    <div className="callout warn small" role="status" data-testid="upgrade-jobs">
+      <div className="stack tight">
+        {left === null ? (
+          <span>
+            <strong>The restart cancels {jobNames([...waits, ...stuck])}.</strong> The first refusal was more than 6 hours ago, so Knoll does not wait.
+          </span>
+        ) : (
+          <>
+            {waits.length > 0 && (
+              <span>
+                <strong>The restart cancels {jobNames(waits)}.</strong> Wait until {one ? 'the job ends' : 'the jobs end'}, or cancel {one ? 'it' : 'them'} in
+                the Jobs panel. Knoll waits at most {left}. After that, the next try runs, and the restart cancels {one ? 'the job' : 'the jobs'}.
+              </span>
+            )}
+            {stuck.length > 0 && (
+              <span>
+                Knoll does not wait for {jobNames(stuck)}: more than 6 hours passed. The restart cancels {stuck.length === 1 ? 'this job' : 'these jobs'}.
+              </span>
+            )}
+          </>
+        )}
+        <div className="actions start">
+          <button type="button" className="btn small" onClick={onShowJobs}>
+            Show jobs
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** “Build Desktop image”, “Load Desktop image” (waiting) and “Build Shell image” */
+function jobNames(jobs: Job[]): string {
+  const names = jobs.map((j) => `“${j.title}”${j.state === 'queued' ? ' (waiting)' : ''}`)
+  const last = names.pop() ?? ''
+  return names.length > 0 ? `${names.join(', ')} and ${last}` : last
 }
 
 /** Why the target refuses, and what removes the reason, when there is something. */

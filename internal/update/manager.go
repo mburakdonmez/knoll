@@ -32,8 +32,9 @@ type Config struct {
 	// checks for updates but installs one only when its operator asks
 	// (Upgrade with relay set).
 	RelayHost func() bool
-	Busy      func(ctx context.Context) string // why an install must wait now ("" when it may run)
-	// Jobs runs the update as an app_update job (cancel and progress through the job queue). Nil: no job.
+	Busy      func(ctx context.Context) string // why an install must wait now, apart from the jobs ("" when it may run)
+	// Jobs runs the update as an app_update job (cancel and progress through the job queue), and an install
+	// waits for its jobs that a restart loses (jobs.BlocksRestart). Nil: no job.
 	Jobs *jobs.Queue
 	// Restart (server) ends this process so that l (the new version) takes over: exec, or an exit for
 	// the service manager. Nil: the new version runs from the next start.
@@ -43,8 +44,9 @@ type Config struct {
 	Args    []string // arguments of this process, for the restart
 	Service []string // the command that restarts the service of this server; the updater runs it after a rollback
 
-	FirstCheck time.Duration // default DefaultFirstCheck
-	Interval   time.Duration // default DefaultInterval
+	Now        func() time.Time // the clock of the wait for jobs (default time.Now)
+	FirstCheck time.Duration    // default DefaultFirstCheck
+	Interval   time.Duration    // default DefaultInterval
 	NewSource  func(Settings) *Source
 	Logger     *slog.Logger
 
@@ -90,6 +92,7 @@ type Manager struct {
 	sums      map[string]string
 	file      string // the verified download of rel
 	staged    *Staged
+	waiting   *waiting // the install waits for a job or a runtime: the state is error with the reason, and the download is ready
 	installed bool     // the new version is in place; a restart runs it
 	verified  bool     // homebrew: the signed SHA256SUMS of rel lists the formula or cask file
 	run       *RunFile // the running or the last run of the updater
@@ -103,6 +106,7 @@ type Manager struct {
 	updater   updaterFile // the CLI archive of rel with its updater (prepare)
 	machine   string      // the machine id in Status
 	unit      string      // the system service of this process, in the Status of a relay host
+	busyTime  time.Duration
 }
 
 // ConflictError is an update request that cannot run now (HTTP 409).
@@ -173,6 +177,9 @@ func New(cfg Config) *Manager {
 	if cfg.NewSource == nil {
 		cfg.NewSource = NewSource
 	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -182,7 +189,7 @@ func New(cfg Config) *Manager {
 	if cfg.Unit == nil {
 		cfg.Unit = HostUnit
 	}
-	m := &Manager{cfg: cfg, log: cfg.Logger.With("component", "update"), state: model.UpdateIdle, wake: make(chan struct{}, 1)}
+	m := &Manager{cfg: cfg, log: cfg.Logger.With("component", "update"), state: model.UpdateIdle, wake: make(chan struct{}, 1), busyTime: busyTime}
 	m.machine, m.unit = cfg.Machine(), cfg.Unit()
 	m.current, m.release = CurrentVersion(cfg.Version)
 	m.ctx, m.cancel = context.WithCancel(context.Background())
@@ -235,6 +242,7 @@ func (m *Manager) rootUnknown() bool {
 // Status is GET /api/v1/updates.
 func (m *Manager) Status() model.UpdateStatus {
 	s := m.settings()
+	end, waited := ReadWait(m.cfg.Home).End(m.current.String(), m.cfg.Now())
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.cfg.Plan
@@ -244,6 +252,14 @@ func (m *Manager) Status() model.UpdateStatus {
 	}
 	if !m.release {
 		st.Current = m.cfg.Version
+	}
+	// The .deb can restart knoll.service: Status does not ask systemd.
+	st.NoRestart = m.mode(true, false).start == StartNone && p.Method != model.UpdateMethodDeb
+	if waited {
+		st.WaitsUntil = &end
+	}
+	if m.waiting != nil {
+		st.State, st.Error = m.waitStatus(end)
 	}
 	if (m.state == model.UpdateDownloading || m.state == model.UpdateInstalling) && m.progress != nil {
 		st.Progress = copyProgress(m.progress)
@@ -334,7 +350,7 @@ func (m *Manager) check(ctx context.Context) error {
 	prev := m.state
 	// A staged or running update keeps its state: a download or an install
 	// (outside opMu) owns it and moves it on while this check runs.
-	quiet := prev == model.UpdateReady || prev == model.UpdateDownloading || prev == model.UpdateInstalling
+	quiet := m.downloaded() || prev == model.UpdateDownloading || prev == model.UpdateInstalling
 	if !quiet {
 		m.state = model.UpdateChecking
 	}
@@ -382,12 +398,18 @@ func (m *Manager) check(ctx context.Context) error {
 		}
 		return nil // the next check sees the result of the running update
 	}
-	m.err, m.auth = "", false
+	same := m.rel != nil && rel != nil && m.rel.Version == rel.Version && m.downloaded()
+	if same && m.waiting != nil && m.waiting.job {
+		m.rel.Notes, m.rel.URL, m.rel.PublishedAt = rel.Notes, rel.URL, rel.PublishedAt
+		return nil // the reason stays until the job ends (waitStatus)
+	}
+	m.err, m.auth, m.waiting = "", false, nil
 	if rel == nil || rel.Version.Compare(m.current) <= 0 {
 		m.state, m.rel, m.sums, m.file, m.staged, m.updater = model.UpdateIdle, nil, nil, "", nil, updaterFile{}
 		return nil
 	}
-	if m.rel != nil && m.rel.Version == rel.Version && m.state == model.UpdateReady {
+	if same {
+		m.state = model.UpdateReady
 		m.rel.Notes, m.rel.URL, m.rel.PublishedAt = rel.Notes, rel.URL, rel.PublishedAt
 		return nil
 	}
@@ -486,6 +508,32 @@ func (m *Manager) recheck(ctx context.Context) {
 	m.mu.Unlock()
 }
 
+// errUpdating is the answer to a second update: one update owns the state from its request until the end of its install.
+var errUpdating = conflict("An update of Knoll runs already")
+
+// updating reports whether an update or a check owns the state. Caller holds m.mu.
+func (m *Manager) updating() bool {
+	return m.state == model.UpdateDownloading || m.state == model.UpdateInstalling || m.state == model.UpdateChecking
+}
+
+// claim takes the state for a new update, or returns errUpdating when another update or a check has it.
+func (m *Manager) claim(state string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.claimLocked(state)
+}
+
+func (m *Manager) claimLocked(state string) error {
+	if m.updating() {
+		return errUpdating
+	}
+	m.state, m.err, m.waiting = state, "", nil
+	return nil
+}
+
+// downloaded reports whether the update is downloaded and only waits for its install. Caller holds m.mu.
+func (m *Manager) downloaded() bool { return m.state == model.UpdateReady || m.waiting != nil }
+
 func (m *Manager) upgrade(ctx context.Context, by Caller) (model.UpgradeResponse, error) {
 	fail := func(err error) (model.UpgradeResponse, error) { return model.UpgradeResponse{Status: m.Status()}, err }
 	// Only this machine may open a password dialog: nobody sits at the machine of a remote caller.
@@ -494,13 +542,13 @@ func (m *Manager) upgrade(ctx context.Context, by Caller) (model.UpgradeResponse
 		return fail(err)
 	}
 	m.mu.Lock()
-	state, hasRel, installed := m.state, m.rel != nil, m.installed
+	busy, hasRel, installed := m.updating(), m.rel != nil, m.installed
 	m.mu.Unlock()
 	switch {
-	case state == model.UpdateDownloading || state == model.UpdateInstalling || state == model.UpdateChecking:
-		return fail(conflict("An update of Knoll runs already"))
+	case busy:
+		return fail(errUpdating)
 	case installed:
-		return fail(m.restart())
+		return fail(m.restart(ctx))
 	}
 	if !hasRel {
 		m.opMu.Lock()
@@ -516,15 +564,18 @@ func (m *Manager) upgrade(ctx context.Context, by Caller) (model.UpgradeResponse
 			return fail(conflict("Knoll v%s is the newest version", m.current))
 		}
 	}
-	if m.cfg.Busy != nil {
-		if why := m.cfg.Busy(ctx); why != "" {
-			return fail(conflict("%s: upgrade when it is done", why))
+	mode := m.mode(true, ask)
+	if m.restarts(ctx, mode) {
+		if err := m.waits(ctx); err != nil {
+			return fail(err)
 		}
 	}
-	m.setState(model.UpdateDownloading)
-	mode := m.mode(true, ask)
+	id := NewRunID()
+	if err := m.claim(model.UpdateDownloading); err != nil {
+		return fail(err)
+	}
 	m.setPlanned(mode)
-	j := m.download(m.ctx, "Update Knoll to ", m.installWith(mode), nil)
+	j := m.download(m.ctx, id, "Update Knoll to ", m.installWith(mode))
 	res := model.UpgradeResponse{Status: m.Status()}
 	if j.ID != "" {
 		res.Job = &j
@@ -614,79 +665,93 @@ func isPackage(p Plan) bool {
 // installFunc installs a prepared update in the job id and reports its progress.
 type installFunc func(ctx context.Context, id string, report func(*model.Progress)) error
 
-// download runs prepare, then install when not nil, as an app_update job when
-// Config.Jobs is set. done (when not nil) gets the result, and context.Canceled on a cancel.
-func (m *Manager) download(ctx context.Context, title string, install installFunc, done func(error)) model.Job {
-	id := NewRunID()
-	run := func(jctx context.Context, report func(*model.Progress)) error {
-		err := m.prepare(jctx, report)
-		if err == nil && install != nil {
-			err = install(jctx, id, report)
-		}
-		return err
-	}
-	finish := func(err error) {
-		if done != nil {
-			done(err)
-		}
-	}
-	if m.cfg.Jobs == nil {
-		go func() { finish(run(ctx, nil)) }()
-		return model.Job{}
-	}
+// download runs prepare, then install when not nil, as the app_update job id when Config.Jobs is set. The caller
+// claimed the state.
+func (m *Manager) download(ctx context.Context, id, title string, install installFunc) model.Job {
 	m.mu.Lock()
 	v := ""
 	if m.rel != nil {
 		v = m.rel.Version.String()
 	}
 	m.mu.Unlock()
-	return m.cfg.Jobs.Enqueue(jobs.Spec{
-		ID: id, Kind: model.JobAppUpdate, Title: title + v, Target: v,
+	run := func(jctx context.Context, report func(*model.Progress)) error {
+		err := m.prepare(jctx, report, install != nil)
+		if err == nil && install != nil {
+			err = install(jctx, id, report)
+		}
+		if jctx.Err() != nil && errors.Is(err, jctx.Err()) {
+			m.stopped()
+		}
+		return err
+	}
+	if m.cfg.Jobs == nil {
+		go run(ctx, nil)
+		return model.Job{}
+	}
+	j, _ := m.cfg.Jobs.Enqueue(jobs.Spec{ // a hold of the queue does not refuse an app_update job
+		// No retry: Update now and Upgrade start an update again, with every check of a new request.
+		ID: id, Kind: model.JobAppUpdate, Title: title + v, Target: v, NoRetry: true,
 		Run: func(jctx context.Context, report func(*model.Progress)) error {
 			jctx, stop := context.WithCancel(jctx)
 			defer stop()
 			defer context.AfterFunc(ctx, stop)()
-			err := run(jctx, report)
-			go finish(err)
-			return err
-		},
-		OnCancel: func() {
-			m.stopped()
-			finish(context.Canceled)
+			return run(jctx, report)
 		},
 	})
+	return j
 }
 
-// stopped puts a download that was stopped back to available, without an error.
+// stopped puts an update that was stopped before its install back to available, or to ready after its download.
 func (m *Manager) stopped() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.state == model.UpdateDownloading {
 		m.state, m.err, m.progress = model.UpdateAvailable, "", nil
+		if m.prepared() {
+			m.state = model.UpdateReady
+		}
 	}
 }
 
-// prepare downloads, verifies and stages the update. On success the state is
-// ready. When ctx ends, the state goes back to available and it returns ctx.Err().
-func (m *Manager) prepare(ctx context.Context, report func(*model.Progress)) error {
+// prepared reports whether prepare has nothing to do: the files of the update are here and checked. Caller holds m.mu.
+func (m *Manager) prepared() bool {
+	switch m.cfg.Plan.Method {
+	case model.UpdateMethodDeb:
+		return m.file != ""
+	case model.UpdateMethodHomebrew:
+		return m.verified
+	}
+	return m.staged != nil
+}
+
+// prepare downloads, verifies and stages the update. On success the state is ready. With install, the state stays
+// downloading, so that no second update starts before the install. When ctx ends, it returns ctx.Err().
+func (m *Manager) prepare(ctx context.Context, report func(*model.Progress), install bool) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	m.mu.Lock()
-	rel, staged := m.rel, m.staged
+	rel, prepared := m.rel, m.prepared()
 	m.state, m.err, m.progress = model.UpdateDownloading, "", &model.Progress{Step: "Downloading"}
 	m.stepAt(StepFetch)
 	m.mu.Unlock()
 	if rel == nil {
 		return m.fail(errors.New("no update to download"))
 	}
-	if staged != nil || (m.cfg.Plan.Method == model.UpdateMethodDeb && m.file != "") || (m.cfg.Plan.Method == model.UpdateMethodHomebrew && m.verified) {
-		m.setState(model.UpdateReady)
+	// ready ends the download. Caller holds m.mu.
+	ready := func() {
+		if !install {
+			m.state, m.progress = model.UpdateReady, nil
+		}
+	}
+	if prepared {
+		m.mu.Lock()
+		ready()
+		m.mu.Unlock()
 		return nil
 	}
 	failed := func(err error) error {
 		if ctx.Err() != nil {
-			m.stopped()
-			return ctx.Err()
+			return ctx.Err() // download calls stopped
 		}
 		return m.fail(err)
 	}
@@ -715,7 +780,8 @@ func (m *Manager) prepare(ctx context.Context, report func(*model.Progress)) err
 			return failed(err)
 		}
 		m.mu.Lock()
-		m.verified, m.sums, m.updater, m.state, m.progress = true, sums, upd, model.UpdateReady, nil
+		m.verified, m.sums, m.updater = true, sums, upd
+		ready()
 		m.mu.Unlock()
 		m.log.Info("update ready", "version", rel.Version, "method", p.Method)
 		return nil
@@ -738,7 +804,7 @@ func (m *Manager) prepare(ctx context.Context, report func(*model.Progress)) err
 	m.mu.Unlock()
 	if p.Method == model.UpdateMethodDeb {
 		m.mu.Lock()
-		m.state, m.progress = model.UpdateReady, nil
+		ready()
 		m.mu.Unlock()
 		m.log.Info("update ready", "version", rel.Version, "file", dst)
 		return nil
@@ -757,7 +823,8 @@ func (m *Manager) prepare(ctx context.Context, report func(*model.Progress)) err
 		return failed(err)
 	}
 	m.mu.Lock()
-	m.staged, m.state, m.progress = st, model.UpdateReady, nil
+	m.staged = st
+	ready()
 	m.mu.Unlock()
 	m.log.Info("update ready", "version", rel.Version, "file", dst)
 	return nil
@@ -852,7 +919,7 @@ func (m *Manager) report(report func(*model.Progress)) {
 }
 
 // restart restarts into a version that is installed already.
-func (m *Manager) restart() error {
+func (m *Manager) restart(ctx context.Context) error {
 	p := m.cfg.Plan
 	if m.cfg.Restart == nil {
 		if p.Method == model.UpdateMethodService || p.restart != "" {
@@ -867,32 +934,44 @@ func (m *Manager) restart() error {
 	if m.cfg.Desktop {
 		return conflict("The app restarts into the new version at its next start")
 	}
-	m.setState(model.UpdateInstalling)
+	release, w := m.hold(ctx)
+	if w != nil {
+		return m.refuse(w.what)
+	}
+	if err := m.claim(model.UpdateInstalling); err != nil {
+		release()
+		return err
+	}
 	m.cfg.Restart(m.serverLaunch())
 	return nil
 }
 
-// InstallAtQuit installs an update that auto mode downloaded. The desktop app calls it
-// when it quits: the updater waits until the app has quit, and does not start it.
-func (m *Manager) InstallAtQuit() {
-	if m.settings().Mode != model.UpdateModeAuto || m.unsupported() != "" {
-		return
+// AtQuit prepares the install of an update that auto mode downloaded, when the desktop app quits. Call it while the
+// jobs of this process still run: a job that the quit would hide makes the update wait for the next quit. Then stop
+// the server and call install: the updater waits until the app has quit, and does not start it.
+func (m *Manager) AtQuit() (install func()) {
+	none := func() {}
+	if m.settings().Mode != model.UpdateModeAuto || m.unsupported() != "" || !m.readyAtQuit() {
+		return none
 	}
-	m.mu.Lock()
-	ready := m.state == model.UpdateReady && !m.installed && (m.staged != nil || m.verified || m.file != "")
-	m.mu.Unlock()
-	if !ready {
-		return
+	if _, w := m.hold(context.Background()); w != nil { // the app quits: no release
+		m.log.Info("update waits for the next quit", "reason", m.refuse(w.what))
+		return none
 	}
-	if m.cfg.Busy != nil {
-		if why := m.cfg.Busy(context.Background()); why != "" {
-			m.log.Info("update waits for the next quit", "reason", why)
-			return
+	return func() {
+		if !m.readyAtQuit() {
+			return // a check that ran during the quit found another version
+		}
+		if err := m.startRun(NewRunID(), runMode{start: StartApp}, nil); err != nil {
+			m.log.Warn("install at quit", "err", err)
 		}
 	}
-	if err := m.startRun(NewRunID(), runMode{start: StartApp}, nil); err != nil {
-		m.log.Warn("install at quit", "err", err)
-	}
+}
+
+func (m *Manager) readyAtQuit() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.downloaded() && !m.installed && (m.staged != nil || m.verified || m.file != "")
 }
 
 // Run checks at FirstCheck and then every Interval, in auto and ask mode,
@@ -940,27 +1019,23 @@ func (m *Manager) auto(ctx context.Context) {
 	m.mu.Lock()
 	// Auto mode never prompts: a system install needs the root helper, its silent setup, or a sudo rule.
 	noRoot := m.cfg.Plan.Method == model.UpdateMethodSystem && (m.root == nil || m.root.Way == RootManual || m.root.Way == RootSetup && m.root.Prompt)
-	// A desktop update that is ready waits for the quit: preparing it again would hide it from InstallAtQuit.
-	waits := m.cfg.Desktop && m.state == model.UpdateReady
-	if (m.state != model.UpdateAvailable && m.state != model.UpdateReady) || waits || m.installed || m.failedBefore(m.rel) || noRoot {
+	// A desktop update that is ready waits for the quit: preparing it again would hide it from AtQuit.
+	atQuit := m.cfg.Desktop && m.downloaded()
+	if (m.state != model.UpdateAvailable && !m.downloaded()) || atQuit || m.installed || m.failedBefore(m.rel) || noRoot {
 		m.mu.Unlock()
 		return
 	}
-	m.state = model.UpdateDownloading
+	id := NewRunID()
+	err := m.claimLocked(model.UpdateDownloading)
 	m.mu.Unlock()
+	if err != nil {
+		return
+	}
 	if m.cfg.Desktop {
-		m.download(ctx, "Download Knoll ", nil, nil)
+		m.download(ctx, id, "Download Knoll ", nil)
 		return
 	}
 	mode := m.mode(false, false)
 	m.setPlanned(mode)
-	m.download(ctx, "Update Knoll to ", func(jctx context.Context, id string, report func(*model.Progress)) error {
-		if m.cfg.Busy != nil {
-			if why := m.cfg.Busy(jctx); why != "" {
-				m.setState(model.UpdateReady)
-				return fmt.Errorf("%s: the next check installs the update", why)
-			}
-		}
-		return m.installWith(mode)(jctx, id, report)
-	}, nil)
+	m.download(ctx, id, "Update Knoll to ", m.installWith(mode))
 }

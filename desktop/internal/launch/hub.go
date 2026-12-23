@@ -320,7 +320,7 @@ func Describe(snap Snapshot) Status {
 	}
 	if u := snap.Updates; u != nil && u.State != model.UpdateUnsupported {
 		st.Updates = true
-		if u.Latest != "" && (u.State == model.UpdateAvailable || u.State == model.UpdateReady) {
+		if u.Latest != "" && (u.State == model.UpdateAvailable || u.State == model.UpdateReady || u.State == model.UpdateError && u.WaitsUntil != nil) {
 			st.UpdateTo = "Update to v" + u.Latest + "…"
 		}
 	}

@@ -50,7 +50,7 @@ The **Settings** page of the app controls the local node and the app.
 
 ## Updates
 
-The app checks for a new version 1 minute after the start and then every 6 hours, in the modes **Ask** and **Auto**. **Update now** downloads the new version, checks its signature, replaces the app and starts it again. Running dens keep running. In **Auto** mode the app downloads the new version in the background and installs it when you quit the app.
+The app checks for a new version 1 minute after the start and then every 6 hours, in the modes **Ask** and **Auto**. **Update now** downloads the new version, checks its signature, replaces the app and starts it again. Running dens keep running. In **Auto** mode the app downloads the new version in the background and installs it when you quit the app. While a job runs that the restart cancels (for example a build of a den image), **Update now** refuses and tells which job, and **Auto** waits for the next quit. The update waits at most 6 hours from the first refusal. After that, the next **Update now** or quit installs it, and the restart cancels the job. Knoll forgets the wait 7 days after the last refusal. See [Jobs that run during an update](updates.md#jobs-that-run-during-an-update).
 
 A Homebrew cask shows the `brew upgrade` command, and a `.deb` shows the `dpkg` command. On macOS, when Knoll cannot write to the folder of the app, Settings shows **Download**. The `knoll` command inside the app updates with the app. All details: [Updates](updates.md).
 

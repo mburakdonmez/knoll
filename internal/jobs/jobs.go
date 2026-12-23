@@ -95,6 +95,7 @@ type Queue struct {
 	entries map[string]*entry
 	seq     uint64
 	closed  bool
+	holds   int // updates between their last check and the restart (Hold)
 }
 
 // New returns a Queue for the node nodeID.
@@ -114,22 +115,27 @@ func New(nodeID string, opts ...Option) *Queue {
 	return q
 }
 
-// Enqueue adds a job at the end of the queue and starts it when it can run.
-func (q *Queue) Enqueue(s Spec) model.Job {
+// Enqueue adds a job at the end of the queue and starts it when it can run. While an update
+// holds the queue (Hold), it refuses a job that the restart would lose.
+func (q *Queue) Enqueue(s Spec) (model.Job, error) {
 	q.mu.Lock()
 	if e, ok := q.entries[s.ID]; ok && s.ID != "" {
 		j := snapshot(e)
 		q.mu.Unlock()
-		return j
+		return j, nil
 	}
 	if s.Key != "" {
 		for _, e := range q.entries {
 			if e.spec.Key == s.Key && active(e.job.State) {
 				j := snapshot(e)
 				q.mu.Unlock()
-				return j
+				return j, nil
 			}
 		}
+	}
+	if err := q.held(s.Kind, s.Title); err != nil {
+		q.mu.Unlock()
+		return model.Job{}, err
 	}
 	q.prune()
 	q.seq++
@@ -153,7 +159,7 @@ func (q *Queue) Enqueue(s Spec) model.Job {
 	j := snapshot(e)
 	q.mu.Unlock()
 	runAll(cleanups)
-	return j
+	return j, nil
 }
 
 // List returns the running jobs, then the queued jobs in run order, then the
@@ -161,6 +167,10 @@ func (q *Queue) Enqueue(s Spec) model.Job {
 func (q *Queue) List() []model.Job {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.list()
+}
+
+func (q *Queue) list() []model.Job {
 	q.prune()
 	var running, queued, finished []*entry
 	for _, e := range q.entries {
@@ -252,10 +262,21 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 		q.mu.Unlock()
 		return model.Job{}, notFound(id)
 	}
-	if !ended(e.job.State) || e.spec.NoRetry {
-		st := e.job.State
+	if st := e.job.State; !ended(st) {
 		q.mu.Unlock()
 		return model.Job{}, conflict("job %s is %s", id, st)
+	}
+	if e.spec.NoRetry {
+		why := fmt.Sprintf("The job %s has no retry.", id) // no title: it can have the name of a den
+		if e.job.Kind == model.JobAppUpdate {
+			why += " Start the update again."
+		}
+		q.mu.Unlock()
+		return model.Job{}, conflict("%s", why)
+	}
+	if err := q.held(e.job.Kind, e.job.Title); err != nil {
+		q.mu.Unlock()
+		return model.Job{}, err
 	}
 	set := map[string]*entry{}
 	var addDeps func(*entry)
@@ -285,6 +306,7 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 		retry = append(retry, x)
 	}
 	sort.Slice(retry, func(i, j int) bool { return retry[i].seq < retry[j].seq })
+	now := q.now()
 	for _, x := range retry {
 		q.seq++
 		x.seq = q.seq
@@ -292,6 +314,7 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 		x.job.State = model.JobQueued
 		x.job.Error = ""
 		x.job.Progress = nil
+		x.job.QueuedAt = &now
 		x.job.StartedAt = nil
 		x.job.FinishedAt = nil
 	}
@@ -334,18 +357,6 @@ func (q *Queue) Find(kind, engine, target string) (model.Job, bool) {
 		return model.Job{}, false
 	}
 	return snapshot(best), true
-}
-
-// Busy reports whether a job of kind is queued or running.
-func (q *Queue) Busy(kind string) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for _, e := range q.entries {
-		if active(e.job.State) && e.job.Kind == kind {
-			return true
-		}
-	}
-	return false
 }
 
 // Closed reports whether Close was called: running jobs end because the process stops.

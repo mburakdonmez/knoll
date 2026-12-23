@@ -57,6 +57,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     `jobs:${refs}`,
   )
   const { data, mutate, reload } = poll
+  const loading = nodes.loading || (refs !== '' && poll.loading)
 
   const add = useCallback(
     (ref: string, jobs: Job[]) => {
@@ -102,6 +103,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     const recording = (local ?? []).filter((r) => r.state === 'running').length
     return {
       nodes: list,
+      loading,
       active: list.reduce((sum, n) => sum + n.jobs.filter(isActive).length, 0) + recording,
       forNode: (ref) => data?.[canon.get(ref) ?? ref]?.jobs ?? [],
       add,
@@ -113,7 +115,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
       localError: localPoll.error,
       reloadLocal,
     }
-  }, [machines, canon, data, add, act, client, actionError, reload, local, localPoll.error, reloadLocal])
+  }, [machines, loading, canon, data, add, act, client, actionError, reload, local, localPoll.error, reloadLocal])
 
   return <JobsContext.Provider value={value}>{children}</JobsContext.Provider>
 }

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import type { DenKind, Job, JobKind, JobState, NodeSummary, Recording } from '../api/types'
+import { count } from './format'
 
 /** The jobs of one online node, as GET /jobs lists them. */
 export interface NodeJobs {
@@ -11,6 +12,8 @@ export interface NodeJobs {
 export interface JobsState {
   /** Online nodes with their jobs, in node list order. */
   nodes: NodeJobs[]
+  /** The node list, or the jobs of its nodes, did not answer yet. */
+  loading: boolean
   /** Running and queued jobs over all nodes, plus running local recordings. */
   active: number
   /** The jobs of a node by its ref; empty until the first answer. */
@@ -65,6 +68,34 @@ export const ACTIVE: readonly JobState[] = ['queued', 'running']
 
 export function isActive(j: Pick<Job, 'state'>): boolean {
   return ACTIVE.includes(j.state)
+}
+
+/** How long an update waits for one job, and for all jobs together (RestartLimit in internal/jobs/restart.go). */
+const RESTART_LIMIT_HOURS = 6
+
+/**
+ * The jobs that a restart of Knoll cancels, by the rule of the node (internal/jobs/restart.go): every running or
+ * waiting job except the update itself and a recording, which continues in a new part. An update waits for them, but
+ * not for the stuck ones: they run, or wait, for longer than the limit.
+ */
+export function restartJobs(jobs: Job[], now = Date.now()): { waits: Job[]; stuck: Job[] } {
+  const lost = jobs.filter((j) => isActive(j) && j.kind !== 'app_update' && j.kind !== 'recording')
+  const blocks = (j: Job) => now - Date.parse(j.started_at ?? j.queued_at ?? j.created_at) < RESTART_LIMIT_HOURS * 3_600_000
+  return { waits: lost.filter(blocks), stuck: lost.filter((j) => !blocks(j)) }
+}
+
+/** "5 hours 10 minutes": how long an update still waits for jobs, or null when the wait is over. until: UpdateStatus.waits_until. */
+export function waitLeft(until: string | undefined, now = Date.now()): string | null {
+  const minutes = until ? Math.ceil((Date.parse(until) - now) / 60_000) : RESTART_LIMIT_HOURS * 60
+  if (minutes <= 0) return null
+  const parts = [
+    [Math.floor(minutes / 60), 'hour'],
+    [minutes % 60, 'minute'],
+  ] as const
+  return parts
+    .filter(([n]) => n > 0)
+    .map(([n, unit]) => count(n, unit))
+    .join(' ')
 }
 
 /** Poll every second while a job runs or waits, else every 5 s. */
