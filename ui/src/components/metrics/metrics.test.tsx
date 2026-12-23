@@ -130,6 +130,42 @@ describe('MetricChart', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
+  it.each(['metaKey', 'ctrlKey', 'altKey', 'shiftKey'].flatMap((modifier) => ['ArrowLeft', 'ArrowRight', 'Escape'].map((key) => [modifier, key])))(
+    'leaves %s + %s to the browser and keeps the marker',
+    (modifier, key) => {
+      chart()
+      const svg = screen.getByRole('img')
+      fireEvent.mouseMove(svg, { clientX: 64 + (566 * 20) / 70 })
+      const before = screen.getByRole('status').textContent
+      // fireEvent returns false after preventDefault.
+      expect.soft(fireEvent.keyDown(svg, { key, [modifier]: true })).toBe(true)
+      expect(screen.queryByRole('status')?.textContent).toBe(before)
+    },
+  )
+
+  it('moves the marker with the arrow keys, stops at the ends and hides it with Escape', () => {
+    chart()
+    const svg = screen.getByRole('img')
+    const steps: [string, string, string][] = [
+      ['ArrowLeft', 'In: 1 KB/s', 'Out: 512 B/s'],
+      ['ArrowRight', 'In: 0 B/s', 'Out: 512 B/s'],
+      ['ArrowRight', 'In: 0 B/s', 'Out: 512 B/s'],
+      ['ArrowLeft', 'In: 1 KB/s', 'Out: 512 B/s'],
+      ['ArrowLeft', 'In: 4 KB/s', 'Out: 512 B/s'],
+      ['ArrowLeft', 'In: 2 KB/s', 'Out: 0 B/s'],
+      ['ArrowLeft', 'In: 1 KB/s', 'Out: 0 B/s'],
+      ['ArrowLeft', 'In: 1 KB/s', 'Out: 0 B/s'],
+    ]
+    for (const [key, input, output] of steps) {
+      expect(fireEvent.keyDown(svg, { key })).toBe(false)
+      const tip = screen.getByRole('status')
+      expect(tip.textContent).toContain(input)
+      expect(tip.textContent).toContain(output)
+    }
+    expect(fireEvent.keyDown(svg, { key: 'Escape' })).toBe(false)
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it('says when the range has no data', () => {
     render(<MetricChart title="CPU" times={[]} step={10} from={t0} to={t0 + 3_600_000} format={cores} series={[{ label: 'CPU', values: [] }]} />)
     expect(screen.getByText('No data for this range.')).toBeTruthy()

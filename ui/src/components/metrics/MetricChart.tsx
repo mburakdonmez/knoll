@@ -78,7 +78,8 @@ export function MetricChart({ title, times, series, step, from, to, format, byte
     setHover(nearest(from + ((px - PAD.left) / innerW) * span))
   }
   const onKey = (e: KeyboardEvent) => {
-    if (times.length === 0) return
+    // With a modifier the key is a shortcut of the browser, for example Back.
+    if (times.length === 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     const i = hover ?? times.length - 1
     if (e.key === 'ArrowLeft') setHover(Math.max(0, i - 1))
     else if (e.key === 'ArrowRight') setHover(Math.min(times.length - 1, i + 1))
