@@ -554,7 +554,26 @@ func decodeFileConfig(home string, raw map[string]json.RawMessage) (FileConfig, 
 	if err := json.Unmarshal(b, &fc); err != nil {
 		return fc, fmt.Errorf("parse %s: %w", configfile.Path(home), err)
 	}
+	if err := checkLinkIDs(fc.Links); err != nil {
+		return fc, fmt.Errorf("%s: %w. Correct the file, or restore a copy of it. Knoll keeps all dens", configfile.Path(home), err)
+	}
 	return fc, nil
+}
+
+// checkLinkIDs refuses the links of a damaged file. A link id is the scope of its dens: "" is the scope of
+// the local dens, "host" of the dens of the relay of this process, and two links must not share one.
+func checkLinkIDs(links []StoredLink) error {
+	for i, l := range links {
+		switch {
+		case l.ID == "":
+			return fmt.Errorf("entry %d of links has no id", i+1)
+		case l.ID == HostLinkID:
+			return fmt.Errorf("entry %d of links has the id %q, which Knoll reserves", i+1, l.ID)
+		case hasLink(links[:i], l.ID):
+			return fmt.Errorf("two entries of links have the id %q", l.ID)
+		}
+	}
+	return nil
 }
 
 // UpdateFileConfig applies fn to the keys FileConfig owns in config.json,

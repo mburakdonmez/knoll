@@ -220,3 +220,109 @@ func TestLinkRmShowsTheTeamNameAsText(t *testing.T) {
 	}
 	wantText(t, r.err.Error(), []string{`There are 2 dens of link la1 (team Ops\r\x1b[2KNo densxxx`, "x… on " + signOutRelay + ")"}, nil)
 }
+
+// Without a server: ls shows a lost link after the links, --json prints only the links, and rm deletes its dens
+// on the next start.
+func TestLostLinksWithoutServer(t *testing.T) {
+	home := tempDir(t)
+	if err := server.UpdateFileConfig(home, func(fc *server.FileConfig) error {
+		fc.Links = []server.StoredLink{{ID: "l1", RelayURL: "http://127.0.0.1:1", TeamID: "t1", TeamName: "Ops", NodeID: "n1", NodeToken: "wn_x"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := must(t, runCLI(t, home, "", "link", "ls", "--json")).stdout
+	st, err := store.Open(filepath.Join(home, "knoll.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for i, link := range []string{"gone", "gone", "l1", "host", ""} {
+		id := strings.Repeat(string(rune('a'+i)), 12)
+		if err := st.Insert(context.Background(), store.Record{Den: model.Den{ID: id, Name: id, Kind: model.KindShell, CreatedAt: time.Now()}, LinkID: link}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := must(t, runCLI(t, home, "", "link", "ls"))
+	wantText(t, r.stdout, []string{"l1", "Ops", "Lost links", "gone  2     lost: Knoll keeps the dens", "move-dens <lost id> --local", "knoll link rm <lost id>"}, []string{"host"})
+	if r := must(t, runCLI(t, home, "", "link", "ls", "--json")); r.stdout != before || r.stderr != "" {
+		t.Fatalf("ls --json = %q %q, want %q", r.stdout, r.stderr, before)
+	}
+	r = runCLI(t, home, "", "link", "rm", "gone")
+	if r.err == nil {
+		t.Fatal("rm did not ask")
+	}
+	wantText(t, r.err.Error(), []string{"There are 2 dens of lost link gone", "DELETES them", "move-dens", "--yes"}, nil)
+	for _, id := range []string{"nope", "host", ""} {
+		if r := runCLI(t, home, "", "link", "rm", id, "--yes"); r.err == nil || !strings.Contains(r.err.Error(), "no link") {
+			t.Fatalf("rm %q = %v", id, r.err)
+		}
+	}
+	r = must(t, runCLI(t, home, "", "link", "rm", "gone", "--yes"))
+	wantText(t, r.stderr, []string{"next `knoll serve` deletes the dens"}, nil)
+	r = must(t, runCLI(t, home, "", "link", "ls"))
+	wantText(t, r.stdout, []string{"removed: the next start"}, []string{"Knoll keeps the dens"})
+	if r := runCLI(t, home, "", "link", "rm", "gone", "--yes"); r.err == nil || !strings.Contains(r.err.Error(), "already removed") {
+		t.Fatalf("a second rm = %v", r.err)
+	}
+	if r := runCLI(t, home, "", "link", "move-dens", "gone", "--local", "--yes"); r.err == nil || !strings.Contains(r.err.Error(), "Start `knoll serve`") {
+		t.Fatalf("move-dens without a server = %v", r.err)
+	}
+}
+
+// With a server: the question of move-dens names the team that gets the dens, and nothing moves without a yes.
+func TestLostLinksWithServer(t *testing.T) {
+	s := newSignOut(t)
+	s.b.lost = []model.LostLink{{ID: "gone", Dens: 2}}
+	s.b.links[0].TeamName = "Ops\r\x1b[2K"
+	wantText(t, must(t, s.run("", "link", "ls")).stdout, []string{"la1", "Lost links", "gone  2"}, nil)
+	r := s.run("", "link", "rm", "gone")
+	if r.err == nil || !strings.Contains(r.err.Error(), "There are 2 dens of lost link gone") {
+		t.Fatalf("rm = %v", r.err)
+	}
+	for _, c := range []struct {
+		args       []string
+		want, none []string
+	}{
+		{[]string{"gone", "--to", "la1"}, []string{"There are 2 dens of lost link gone", `the members of team Ops\r\x1b[2K on ` + signOutRelay + " can use them, with all files", "--yes"}, []string{"\r", "\x1b"}},
+		{[]string{"gone", "--local"}, []string{"makes them local dens", "--yes"}, []string{"members of team"}},
+		{[]string{"gone", "--to", "nope"}, []string{`no link "nope"`}, nil},
+		{[]string{"la1", "--local"}, []string{`no lost link "la1"`}, nil},
+		{[]string{"gone"}, []string{"at least one of the flags"}, nil},
+		{[]string{"gone", "--local", "--to", "la1"}, []string{"none of the others can be"}, nil},
+	} {
+		r := s.run("", append([]string{"link", "move-dens"}, c.args...)...)
+		if r.err == nil {
+			t.Fatalf("move-dens %v did not ask", c.args)
+		}
+		wantText(t, r.err.Error(), c.want, c.none)
+	}
+	if len(s.b.moves) != 0 {
+		t.Fatalf("moves without a yes: %v", s.b.moves)
+	}
+	wantText(t, must(t, s.run("", "link", "move-dens", "gone", "--to", "la1", "--yes")).stdout, []string{"gone: 2.", "link la1"}, nil)
+	if r := must(t, s.run("", "link", "move-dens", "gone", "--local", "--yes", "--json")); strings.TrimSpace(r.stdout) != "{\n  \"dens\": 2\n}" {
+		t.Fatalf("json = %q", r.stdout)
+	}
+	if strings.Join(s.b.moves, ",") != "gone la1,gone " {
+		t.Fatalf("moves %q", s.b.moves)
+	}
+}
+
+// A running Knoll 0.3.1 does not know lost links: ls and rm work as before, and move-dens says to update it.
+func TestLostLinksOldServer(t *testing.T) {
+	home := tempDir(t)
+	listen := localHubStub(t, home, []string{model.HubFeatureEntrances}, nil)
+	r := must(t, runCLIAt(t, home, listen, "", "link", "ls"))
+	if !strings.Contains(r.stdout, "l1") || strings.Contains(r.stdout, "Lost") || r.stderr != "" {
+		t.Fatalf("ls = %q %q", r.stdout, r.stderr)
+	}
+	if r := runCLIAt(t, home, listen, "", "link", "rm", "gone"); r.err == nil || !strings.Contains(r.err.Error(), `no link "gone"`) {
+		t.Fatalf("rm = %v", r.err)
+	}
+	for _, args := range [][]string{{"--local"}, {"--local", "--yes"}} {
+		if r := runCLIAt(t, home, listen, "", append([]string{"link", "move-dens", "gone"}, args...)...); r.err == nil || !strings.Contains(r.err.Error(), "Run: knoll update") {
+			t.Fatalf("move-dens %v = %v", args, r.err)
+		}
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -80,22 +79,13 @@ func AddLink(ctx context.Context, home string, insecure bool, req model.LinkRequ
 	return l.public(), err
 }
 
-// RemoveLink unregisters a link while no server runs and forgets it. Its
-// dens are deleted on the next start of `knoll serve`.
+// RemoveLink removes a link, or a lost link, while no server runs. Its dens
+// are deleted on the next start of `knoll serve`.
 func RemoveLink(ctx context.Context, home string, insecure bool, id string) error {
-	fc, err := ReadFileConfig(home)
-	if err != nil {
-		return err
+	if lost, err := findLostLink(ctx, home, id); err == nil && lost != nil && lost.Removed {
+		return hub.Conflict("link %s is already removed. The next start of `knoll serve` deletes its dens", id)
 	}
-	for _, l := range fc.Links {
-		if l.ID == id {
-			if err := unregisterLink(ctx, home, insecure, l); err != nil {
-				slog.Warn("unregister link on the relay", "link", id, "err", err)
-			}
-			return dropLink(home, id)
-		}
-	}
-	return hub.NotFound("no link %q", id)
+	return removeLink(ctx, home, insecure, id)
 }
 
 // SetLinkURL moves a link to a new URL of its relay while no server runs;
@@ -107,7 +97,7 @@ func SetLinkURL(ctx context.Context, home string, insecure bool, id, relayURL st
 
 // LinkDens counts the dens of a link while no server runs.
 func LinkDens(ctx context.Context, home, id string) (int, error) {
-	return store.CountLink(ctx, filepath.Join(home, "knoll.db"), id)
+	return store.CountLink(ctx, dbPath(home), id)
 }
 
 // moveLink changes only the relay URL of a link, after the new URL proves
@@ -432,18 +422,6 @@ func saveLink(home string, l StoredLink) (StoredLink, error) {
 		return nil
 	})
 	return l, err
-}
-
-func dropLink(home, id string) error {
-	return UpdateFileConfig(home, func(fc *FileConfig) error {
-		for i, l := range fc.Links {
-			if l.ID == id {
-				fc.Links = append(fc.Links[:i], fc.Links[i+1:]...)
-				return nil
-			}
-		}
-		return nil
-	})
 }
 
 // RenameProfileLinks moves the links of profile oldName to newName, after

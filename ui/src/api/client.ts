@@ -26,6 +26,7 @@ import type {
   InputResult,
   LatestReleases,
   LinkRequest,
+  LostLink,
   Me,
   NodeInfo,
   NodeLink,
@@ -318,6 +319,13 @@ export class ApiClient {
   }
   removeLink(id: string) {
     return this.request<void>('DELETE', `/api/v1/links/${seg(id)}`, { timeoutMs: 60_000 })
+  }
+  async lostLinks(signal?: AbortSignal) {
+    return (await this.request<LostLink[] | null>('GET', '/api/v1/lost-links', { signal })) ?? []
+  }
+  /** Moves all dens of a lost link to a link of this machine, or makes them local (to null). */
+  moveLinkDens(id: string, to: string | null) {
+    return this.request<{ dens: number }>('POST', `/api/v1/lost-links/${seg(id)}/move`, { body: to === null ? { local: true } : { to }, timeoutMs: 60_000 })
   }
   /** Desktop app only; 404 elsewhere. */
   desktopCli(signal?: AbortSignal) {

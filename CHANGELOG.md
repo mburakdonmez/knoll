@@ -9,11 +9,14 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - UI: a click on the ports badge of a den in a dens list opens the **Ports** tab of that den (#13).
 - UI: the address of the den page has the selected tab, for example `/dens/<node>/<den>/ports`. A reload keeps the tab, and **Back** returns to the tab before. On a narrow screen the tab strip scrolls to the selected tab.
 - `knoll link set-url <id> <url>`, and **Change URL** in **Settings** → **This machine** → **Shared with**: change the relay URL of a link and keep its dens. The node first makes sure that the new URL is the same relay and team, and it does not send its node token before that. The relay needs this version too, and the new URL must be its `--public-url` (#2).
+- `knoll link ls`, and **Settings** → **This machine** → **Shared with**, show the dens whose link is not in `config.json` (a lost link). `knoll link move-dens <lost id> --to <link id>` or `--local`, and **Move** in the UI, move these dens to another link or make them local. `knoll link rm <lost id>` and **Delete** delete them (#57).
 - CLI: `knoll den start`, `stop` and `restart` take several dens, as `knoll den rm` does. They go on after a failure, name each den that failed on stderr, and exit with a non-zero code. With `--json` and two or more names they print one array of the dens that succeeded. With one name the output stays the same (#4).
 - CLI: `knoll den rm` has `--yes` (`-y`) (#4).
 
 ### Changed
 
+- CAUTION: Knoll v0.3.1 and older still delete the dens of lost links at their start. Before you go back to such a version, run `knoll link ls`, and move or delete these dens. When you removed a link with v0.3.1 while `knoll serve` did not run, and then update before the next start, its dens stay and show as a lost link (#57).
+- The dens of a removed link whose runtime does not run stay in the list until the next start of `knoll serve` deletes them (#57).
 - The human-like mode of the keyboard and the mouse has one name, `human`, in the CLI, MCP, the API, the skills and the docs: `--typing human` and `--motion human`. The old names `fuzzy` (typing) and `realistic` (motion) still work as input. Nodes of older versions also work (#6).
 - Typing mode `human` waits a little longer before a rare symbol such as `&`, `^` or `+`: a random 20 to 80 ms with the defaults. Letters, digits, common symbols and the pauses keep their timing. The extra wait counts for the limit of 5 minutes (#6).
 - `knoll link add` and **Share this machine with a team** with a profile refuse a second link to the same team at another relay URL, because it would stop the first link. Another spelling of the same URL renews the link (#2).
@@ -28,6 +31,9 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Fixed
 
+- A missing, empty, old or changed `config.json` does not delete dens any more. Before, the start of `knoll serve` deleted the dens of each link that was not in the file, with all files in them. Now Knoll deletes the dens of a link only after a removal by a user, and `knoll.db` keeps the proof of that removal. The start logs a warning for each lost link (#57).
+- The update from a version before node links gives the dens one link id, also when Knoll stops in the middle of it. Before, the next start could delete these dens (#57).
+- A `config.json` with a link without an id, or with two links that have one id, gives an error at the start and changes nothing. A `config.json` with only the word `null` counts as empty (#57).
 - Typing: a long text with a very short wait does not stop before the end. The node now counts the time that each key takes, for the limit of 5 minutes and for the timeout. It refuses a text that cannot end in 5 minutes before the first key. A text of 10,000 characters in mode `immediate` always fits (#32).
 - The tunnel of a node uses the same path as its other requests to the relay when the path of the relay URL has an escaped slash (`%2F`) (#2).
 - CLI: Ctrl-C at a yes/no question counts as no at once. Before, the command waited for Enter.

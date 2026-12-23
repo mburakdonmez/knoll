@@ -18,6 +18,7 @@ import (
 // Query selects entries of one den.
 type Query struct {
 	Before, After int64
+	Floor         int64 // only entries after this seq, also in an export
 	Limit         int
 	Since, Until  time.Time
 	Groups        []string
@@ -45,6 +46,9 @@ func (q Query) where(id string) (string, []any) {
 	}
 	if q.After > 0 {
 		add("seq > ?", q.After)
+	}
+	if q.Floor > 0 {
+		add("seq > ?", q.Floor)
 	}
 	if !q.Since.IsZero() {
 		add("ts >= ?", q.Since.UnixMilli())

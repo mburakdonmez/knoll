@@ -10,6 +10,7 @@ import type {
   DesktopCLIStatus,
   DesktopLoginStatus,
   LinkRequest,
+  LostLink,
   LocalRecordingRequest,
   Me,
   MetricsList,
@@ -48,7 +49,7 @@ import { README_RELAY_URL, README_TEAM, README_USER, seedReadmeRelay, seedReadme
 import { MockRecordings } from './recordings.ts'
 import { seedRecordings } from './recordingsScenario.ts'
 import { applyRelaysScenario, seedWslRelay, WSL_MEMBER, WSL_OPERATOR, WSL_RELAY_URL } from './relaysScenario.ts'
-import { applyScenario, LOCAL_NODE, makeStudio, SCENARIOS } from './scenarios.ts'
+import { applyScenario, LOCAL_NODE, makeStudio, REMOVED_LINK, SCENARIOS } from './scenarios.ts'
 import { MOCK_VERSION, MockUpdates, type UpdateStart } from './updates.ts'
 import { allPace, endedRun, MockUpgradeAll, type AllRelay } from './upgradeAll.ts'
 
@@ -411,6 +412,16 @@ export function knollMock(): Plugin {
     links.splice(links.indexOf(l), 1)
   }
 
+  /** Links that dens of this machine have and the link list does not have (?mock=lost-link). */
+  const lostLinks = (): LostLink[] => {
+    const dens: Record<string, number> = {}
+    for (const b of nodes.get(LOCAL_NODE)!.dens.values()) {
+      const id = b.labels?.[LINK_LABEL]
+      if (id && !links.some((l) => l.id === id)) dens[id] = (dens[id] ?? 0) + 1
+    }
+    return Object.entries(dens).map(([id, n]) => ({ id, dens: n, removed: id === REMOVED_LINK || undefined }))
+  }
+
   const localSummary = (): NodeSummary => {
     const n = nodes.get(LOCAL_NODE)!
     const info = nodeInfo(n)
@@ -566,7 +577,7 @@ export function knollMock(): Plugin {
     if (bearer(req, url) !== LOCAL_TOKEN) throw new HttpError(401, 'unauthorized', 'missing or invalid token')
     if (!updates.healthy()) throw new HttpError(503, 'unavailable', 'Knoll restarts to update')
     if (p === '/api/v1/me' && method === 'GET')
-      return send(200, { context: 'local', version: MOCK_VERSION, api_features: ['entrances', 'forwards', 'link_url', 'metrics', 'udp', 'upgrade_all'] } satisfies Me)
+      return send(200, { context: 'local', version: MOCK_VERSION, api_features: ['entrances', 'forwards', 'link_url', 'lost_links', 'metrics', 'udp', 'upgrade_all'] } satisfies Me)
     const er = await entrances.handle(method, p, url, req)
     if (er) return send(er.status, er.body)
     if (p === '/api/v1/metrics/current' && method === 'GET') return send(200, hubMetrics())
@@ -752,10 +763,32 @@ export function knollMock(): Plugin {
       return send(200, l)
     }
     if (ld && method === 'DELETE') {
-      const l = links.find((x) => x.id === decodeURIComponent(ld[1]))
+      const id = decodeURIComponent(ld[1])
+      const l = links.find((x) => x.id === id)
+      if (!l && lostLinks().some((x) => x.id === id)) {
+        const dens = nodes.get(LOCAL_NODE)!.dens
+        for (const [den, b] of dens) if (b.labels?.[LINK_LABEL] === id) dens.delete(den)
+        return send(204)
+      }
       if (!l) throw new HttpError(404, 'not_found', 'link not found')
       dropLink(l)
       return send(204)
+    }
+
+    if (p === '/api/v1/lost-links' && method === 'GET') return send(200, lostLinks())
+    const lm = p.match(/^\/api\/v1\/lost-links\/([^/]+)\/move$/)
+    if (lm && method === 'POST') {
+      const id = decodeURIComponent(lm[1])
+      const b = await json<{ to?: string; local?: boolean }>(req)
+      const lost = lostLinks().find((x) => x.id === id)
+      if (!lost) throw new HttpError(404, 'not_found', `no lost link "${id}"`)
+      if (!b.local && !links.some((l) => l.id === b.to)) throw new HttpError(404, 'not_found', `no link "${b.to}" on this node`)
+      for (const den of nodes.get(LOCAL_NODE)!.dens.values()) {
+        if (den.labels?.[LINK_LABEL] !== id) continue
+        if (b.to) den.labels[LINK_LABEL] = b.to
+        else delete den.labels[LINK_LABEL]
+      }
+      return send(200, { dens: lost.dens })
     }
 
     // Recordings of this machine

@@ -132,7 +132,7 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 	}
 	for _, u := range updates {
 		r.log.Info("reconcile", "den", u.ID, "name", u.Name, "state", u.State, "error", u.Error)
-		if err := r.store.Update(ctx, u); err != nil {
+		if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {
 			return err
 		}
 		r.logStateChange(old[u.ID], u)
@@ -297,7 +297,7 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 		updates, _ := syncPlan(mine, conts, r.busy(), false)
 		var restarted []store.Record
 		for _, u := range updates {
-			if err := r.store.Update(ctx, u); err != nil {
+			if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {
 				return nil, err
 			}
 			changed[u.ID] = u

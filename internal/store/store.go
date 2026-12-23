@@ -93,7 +93,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema); err != nil {
+	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + removedLinkSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
@@ -196,6 +196,13 @@ func (s *Store) SetState(ctx context.Context, id string, state model.DenState, m
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	return nil
+}
+
+// SetContainer changes only the container, the state and the error of a den. The engine sync uses it: it
+// holds no lock of the den, so a full Update with its older copy could undo another change.
+func (s *Store) SetContainer(ctx context.Context, id, containerID string, state model.DenState, msg string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE dens SET container_id=?, state=?, error=? WHERE id=?`, containerID, string(state), msg, id)
+	return err
 }
 
 // Touch sets the last use of a den.

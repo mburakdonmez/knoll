@@ -89,6 +89,12 @@ func Migrate(ctx context.Context, home string) error {
 		}
 	}
 
+	if link != nil {
+		if done, err := saveMigratedLink(home, link); err != nil || done {
+			return err
+		}
+	}
+
 	// Dens made before links were visible through the relay: keep them so.
 	scope := ""
 	switch {
@@ -114,9 +120,6 @@ func Migrate(ctx context.Context, home string) error {
 		if old.RelayMode == "host" {
 			fc.RelayHost = true
 		}
-		if link != nil {
-			fc.Links = append(fc.Links, *link)
-		}
 		for _, k := range phase1Keys {
 			delete(raw, k)
 		}
@@ -127,6 +130,32 @@ func Migrate(ctx context.Context, home string) error {
 	}
 	log.Info("migrated config.json to node links", "relay_mode", old.RelayMode, "link", link != nil, "profile", profileName)
 	return nil
+}
+
+// saveMigratedLink saves the link before its dens get its id: a stop between the writes must not leave dens
+// with an id that config.json does not have. The next run finds the link by its node token and uses its id.
+// done: another process ended the migration.
+func saveMigratedLink(home string, link *StoredLink) (done bool, err error) {
+	err = configfile.Update(home, func(raw map[string]json.RawMessage) error {
+		_, still, err := decodePhase1(raw)
+		if err != nil || !still {
+			done = !still
+			return err
+		}
+		fc, err := decodeFileConfig(home, raw)
+		if err != nil {
+			return err
+		}
+		for _, l := range fc.Links {
+			if l.NodeToken == link.NodeToken {
+				*link = l
+				return nil
+			}
+		}
+		fc.Links = append(fc.Links, *link)
+		return encodeFileConfig(raw, fc)
+	})
+	return done && err == nil, err
 }
 
 func decodePhase1(raw map[string]json.RawMessage) (phase1Config, bool, error) {
@@ -187,7 +216,7 @@ func migrateProfile(home string, old phase1Config, me model.Me, meErr error) (st
 }
 
 func assignDens(ctx context.Context, home, linkID string) error {
-	path := filepath.Join(home, "knoll.db")
+	path := dbPath(home)
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

@@ -29,7 +29,16 @@ type signOutBackend struct {
 	hubBackend
 	links     []model.NodeLink
 	dens      []model.Den
+	lost      []model.LostLink
+	moves     []string // "<lost id> <to>"
 	runnerOff bool
+}
+
+func (b *signOutBackend) LostLinks(context.Context) ([]model.LostLink, error) { return b.lost, nil }
+
+func (b *signOutBackend) MoveLinkDens(_ context.Context, id string, req model.MoveDensRequest) (int, error) {
+	b.moves = append(b.moves, id+" "+req.To)
+	return 2, nil
 }
 
 func (b *signOutBackend) Links() []model.NodeLink { return b.links }

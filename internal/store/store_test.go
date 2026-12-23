@@ -263,3 +263,50 @@ func TestTouchSetsLastActiveAtAndUpdateKeepsIt(t *testing.T) {
 		t.Fatalf("touch of a missing den: %v", err)
 	}
 }
+
+// LinkUses reads the links of the dens without a runner, also from a file of an older Knoll without removed_links.
+func TestLinkUses(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTemp(t)
+	defer s.Close()
+	for id, link := range map[string]string{"aaaaaaaaaaaa": "l1", "bbbbbbbbbbbb": "l1", "cccccccccccc": "l2", "dddddddddddd": ""} {
+		r := sample(id, id)
+		r.LinkID = link
+		if err := s.Insert(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := s.AddRemovedLink(ctx, "l2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uses, err := LinkUses(ctx, path)
+	if err != nil || len(uses) != 2 || uses[0] != (LinkUse{"l1", 2, false}) || uses[1] != (LinkUse{"l2", 1, true}) {
+		t.Fatalf("uses %+v, %v", uses, err)
+	}
+	if err := s.EndRemovedLink(ctx, "l2"); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.RemovedLinks(ctx); err != nil || len(ids) != 1 {
+		t.Fatalf("a den of l2 is there, rows %v, %v", ids, err)
+	}
+	if err := s.Delete(ctx, "cccccccccccc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EndRemovedLink(ctx, "l2"); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.RemovedLinks(ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("rows %v, %v", ids, err)
+	}
+	if _, err := s.db.Exec(`DROP TABLE removed_links`); err != nil {
+		t.Fatal(err)
+	}
+	if uses, err := LinkUses(ctx, path); err != nil || len(uses) != 1 || uses[0] != (LinkUse{"l1", 2, false}) {
+		t.Fatalf("uses of an old file %+v, %v", uses, err)
+	}
+	if uses, err := LinkUses(ctx, path+".none"); err != nil || uses != nil {
+		t.Fatalf("uses of a missing file %+v, %v", uses, err)
+	}
+}

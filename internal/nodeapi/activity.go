@@ -165,6 +165,7 @@ func (a *api) activityList(w http.ResponseWriter, req *http.Request) {
 		a.actFail(w, req, err)
 		return
 	}
+	q.Floor = a.r.ActivityAfter(req.Context(), id)
 	if s := req.URL.Query().Get("wait"); s != "" && q.After > 0 {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 0 || n > 30 {
@@ -226,6 +227,7 @@ func (a *api) activityExport(w http.ResponseWriter, req *http.Request) {
 		a.actFail(w, req, err)
 		return
 	}
+	q.Floor = a.r.ActivityAfter(req.Context(), id)
 	format := req.URL.Query().Get("format")
 	switch format {
 	case "", "jsonl":

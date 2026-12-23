@@ -10,6 +10,8 @@ import { MOCK_LATEST, MOCK_VERSION, mockRun, type MockUpdates, type RunScenario 
 // The page also reads ?theme=light|dark, ?jobs=1|0 (jobs panel) and ?stage=0..3 (onboarding step).
 
 export const LOCAL_NODE = 'n-studio'
+/** The link in ?mock=lost-link that the user removed. */
+export const REMOVED_LINK = '8a1d5c0e9b27'
 const MB = 1_000_000
 const KINDS: DenKind[] = ['desktop', 'shell']
 /** A node older than the cask upgrade (upgrade_cask): it upgrades its cask only on that Mac. */
@@ -30,6 +32,8 @@ export const SCENARIOS: Record<string, string> = {
   'link-dens':
     'Like settings; the team Acme has 2 dens on this machine and Home lab has none: Remove on the Profiles page and in Settings → This machine → Shared with.',
   'link-dens-unknown': 'Like link-dens, but the runner is off: the number of dens is not known.',
+  'lost-link':
+    'Like settings; config.json lost a link with 2 dens, and the den of a removed link waits for the next start: the notice in Settings → This machine → Shared with.',
   'fleet-updates':
     'Settings → Updates → Relay and nodes: linux-box cannot check (no token) and the hub knows v0.3.1, raspberry never checked (unknown), the others are current.',
   'update-running': 'Homebrew: the updater installs v0.3.1 (step Download at 42%), with its app_update job.',
@@ -288,6 +292,12 @@ export function applyScenario(
       addDen(studio, { kind: 'shell', name: 'build-box' }, 'stopped', 600, { [LINK_LABEL]: 'l-t-acme' })
       addDen(studio, { kind: 'shell', name: 'my-shell' }, 'running', 120)
       patchSettings({ runner_enabled: name === 'link-dens' })
+      break
+    case 'lost-link':
+      studio.images.seed('docker', KINDS, 'ready')
+      addDen(studio, { kind: 'desktop', name: 'agent-browser' }, 'running', 30, { [LINK_LABEL]: '3f9c2a1b7d4e' })
+      addDen(studio, { kind: 'shell', name: 'build-box' }, 'stopped', 600, { [LINK_LABEL]: '3f9c2a1b7d4e' })
+      addDen(studio, { kind: 'shell', name: 'old-shell' }, 'stopped', 900, { [LINK_LABEL]: REMOVED_LINK })
       break
     case 'clone':
       seedClone(nodes)

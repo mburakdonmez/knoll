@@ -39,7 +39,12 @@ type Backend interface {
 	CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error)
 	// SetLinkURL moves a link to a new URL of its relay and keeps its dens.
 	SetLinkURL(ctx context.Context, id, relayURL string) (model.NodeLink, error)
+	// DeleteLink removes a link and deletes its dens. For a lost link it deletes only the dens.
 	DeleteLink(ctx context.Context, id string) error
+	// LostLinks are the link ids that dens have and config.json does not have.
+	LostLinks(ctx context.Context) ([]model.LostLink, error)
+	// MoveLinkDens moves all dens of a lost link and returns their number.
+	MoveLinkDens(ctx context.Context, id string, req model.MoveDensRequest) (int, error)
 	// DeleteProfileLinks deletes the links that the profile created.
 	DeleteProfileLinks(ctx context.Context, profile string) error
 	// Updater serves /api/v1/updates; nil when this process does not update.
@@ -183,6 +188,25 @@ func New(cfg Config) (*Hub, error) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	h.mux.HandleFunc("GET /api/v1/lost-links", func(w http.ResponseWriter, r *http.Request) {
+		h.respond(w, func() (any, error) {
+			lost, err := h.b.LostLinks(r.Context())
+			if lost == nil {
+				lost = []model.LostLink{}
+			}
+			return lost, err
+		})
+	})
+	h.mux.HandleFunc("POST /api/v1/lost-links/{id}/move", func(w http.ResponseWriter, r *http.Request) {
+		var req model.MoveDensRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		h.respond(w, func() (any, error) {
+			n, err := h.b.MoveLinkDens(r.Context(), r.PathValue("id"), req)
+			return model.MoveDensResult{Dens: n}, err
+		})
 	})
 	h.mux.HandleFunc("GET /api/v1/updates", h.handleUpdates(func(u Updater, _ *http.Request) (any, error) { return u.Status(), nil }))
 	h.mux.HandleFunc("POST /api/v1/updates/check", h.handleUpdates(func(u Updater, r *http.Request) (any, error) { return u.Check(r.Context()) }))

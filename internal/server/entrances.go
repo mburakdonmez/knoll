@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -94,7 +93,7 @@ func (r entranceRelay) dialURL(linkID, eid, protocol string, idleSec int) (strin
 	insecure := s.cfg.InsecureRelay
 	s.mu.Unlock()
 	if link == nil {
-		return "", nil, fmt.Errorf("no link %q on this node", linkID)
+		return "", nil, noLinkErr(linkID)
 	}
 	u, err := tunnel.CheckRelayURL(link.RelayURL, insecure)
 	if err != nil {

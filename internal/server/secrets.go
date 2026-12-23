@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/runner"
@@ -85,7 +84,7 @@ func (r secretResolver) api(linkID string) (*tunnel.API, string, error) {
 	insecure := s.cfg.InsecureRelay
 	s.mu.Unlock()
 	if link == nil {
-		return nil, "", fmt.Errorf("no link %q on this node", linkID)
+		return nil, "", noLinkErr(linkID)
 	}
 	api, err := tunnel.NewAPI(link.RelayURL, link.NodeToken, insecure)
 	if err != nil {

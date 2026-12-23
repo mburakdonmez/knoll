@@ -26,7 +26,7 @@ func openActivity(home string, prune bool) (*activity.Log, error) {
 // Activity is the activity log of this node.
 func (r *Runner) Activity() *activity.Log { return r.act }
 
-// registerLogs gives every stored den a log (dens from before the log).
+// registerLogs gives every stored den a log (dens from before the log) with the link of the den.
 func (r *Runner) registerLogs(ctx context.Context) {
 	recs, err := r.store.List(ctx)
 	if err != nil {
@@ -34,8 +34,10 @@ func (r *Runner) registerLogs(ctx context.Context) {
 		return
 	}
 	for _, rec := range recs {
-		if !r.act.Known(rec.ID) {
+		if link, _, ok := r.act.Scope(rec.ID); !ok {
 			r.ensureLog(rec)
+		} else if link != rec.LinkID {
+			r.setLogLink(rec.ID, rec.LinkID) // Knoll stopped during a move to another link
 		}
 	}
 }
@@ -43,6 +45,13 @@ func (r *Runner) registerLogs(ctx context.Context) {
 func (r *Runner) ensureLog(rec store.Record) {
 	if err := r.act.Register(rec.ID, rec.Name, rec.LinkID, nil); err != nil {
 		r.log.Warn("cannot make the activity log of a den", "den", rec.ID, "err", err)
+	}
+}
+
+// setLogLink moves the log of a den to the link of the den. Until then, no link reads it.
+func (r *Runner) setLogLink(id, link string) {
+	if err := r.act.SetLink(id, link); err != nil {
+		r.log.Warn("move the activity log of a den to its link", "den", id, "err", err)
 	}
 }
 
@@ -64,6 +73,15 @@ func (r *Runner) ActivityScope(ctx context.Context, id string) (string, error) {
 		return "", notFound("no den %q on this node", id)
 	}
 	return name, nil
+}
+
+// ActivityAfter is the seq of the last entry that the caller of ctx may not read (0: it reads all). After a
+// move of the den to another link, the callers of that link read only what came after the move.
+func (r *Runner) ActivityAfter(ctx context.Context, id string) int64 {
+	if _, linked := LinkFromContext(ctx); !linked {
+		return 0
+	}
+	return r.act.LinkSeq(id)
 }
 
 // LogEvent writes e for the den e.Den when the log knows it. err sets the result.

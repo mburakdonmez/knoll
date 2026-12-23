@@ -379,6 +379,24 @@ type LinkPatch struct {
 	RelayURL string `json:"relay_url"`
 }
 
+// LostLink is a link id that dens of this node have and config.json does not have.
+type LostLink struct {
+	ID      string `json:"id"`
+	Dens    int    `json:"dens"`
+	Removed bool   `json:"removed,omitempty"` // a user removed the link: the next start deletes its dens
+}
+
+// MoveDensRequest is POST /api/v1/lost-links/{id}/move: exactly one of To and Local.
+type MoveDensRequest struct {
+	To    string `json:"to,omitempty"` // a link id of this node
+	Local bool   `json:"local,omitempty"`
+}
+
+// MoveDensResult is the number of dens that moved.
+type MoveDensResult struct {
+	Dens int `json:"dens"`
+}
+
 // RelayIdentityRequest is POST /api/v1/relay/identity. It holds no credential:
 // MAC proves the node token (docs/ARCHITECTURE.md, "Relay identity check").
 type RelayIdentityRequest struct {

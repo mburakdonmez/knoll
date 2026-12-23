@@ -22,6 +22,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/runner"
+	"github.com/mburakdonmez/knoll/internal/store"
 )
 
 func TestMain(m *testing.M) {
@@ -57,6 +58,21 @@ type fakeNode struct {
 	dens   map[string]string // den id -> link id
 	seq    int
 	closed bool
+	home   string // its knoll.db has the dens that the API made
+	down   bool   // the engine does not answer: a delete fails
+}
+
+// MoveLinkDens moves the dens as the runner does, without its checks.
+func (f *fakeNode) MoveLinkDens(ctx context.Context, from, to string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ids []string
+	for id, l := range f.dens {
+		if l == from {
+			f.dens[id], ids = to, append(ids, id)
+		}
+	}
+	return len(ids), withStore(f.home, func(st *store.Store) error { return st.MoveLink(ctx, from, to, ids) })
 }
 
 func (f *fakeNode) Close() error { f.mu.Lock(); f.closed = true; f.mu.Unlock(); return nil }
@@ -97,6 +113,12 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.seq++
 		id := fmt.Sprintf("%012x", f.seq)
 		f.dens[id] = link
+		if err := withStore(f.home, func(st *store.Store) error {
+			return st.Insert(r.Context(), store.Record{Den: model.Den{ID: id, Name: id, Kind: model.KindShell, State: model.StateRunning, CreatedAt: time.Now()}, LinkID: link})
+		}); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
 		w.WriteHeader(201)
 		json.NewEncoder(w).Encode(den(id))
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/v1/dens/"):
@@ -105,7 +127,13 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":{"code":"not_found"}}`, 404)
 			return
 		}
+		if f.down {
+			w.WriteHeader(409)
+			json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineNotReady}})
+			return
+		}
 		delete(f.dens, id)
+		_ = withStore(f.home, func(st *store.Store) error { return st.Delete(r.Context(), id) }) // no row: a den of the test
 		w.WriteHeader(204)
 	default:
 		http.NotFound(w, r)
@@ -134,7 +162,7 @@ func fakeNodes(t *testing.T) *fakeNodeList {
 	startNode = func(_ context.Context, cfg NodeConfig) (http.Handler, io.Closer, error) {
 		list.mu.Lock()
 		defer list.mu.Unlock()
-		n := &fakeNode{id: cfg.NodeID, jobs: cfg.Jobs, dens: map[string]string{}}
+		n := &fakeNode{id: cfg.NodeID, jobs: cfg.Jobs, home: cfg.Home, dens: map[string]string{}}
 		if len(list.nodes) > 0 {
 			prev := list.nodes[len(list.nodes)-1]
 			prev.mu.Lock()

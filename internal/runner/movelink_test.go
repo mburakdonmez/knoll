@@ -1,0 +1,224 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mburakdonmez/knoll/internal/activity"
+	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
+)
+
+// linkDen makes a running den through a link.
+func linkDen(t *testing.T, r *Runner, link string, req model.CreateDenRequest) model.Den {
+	t.Helper()
+	req.Kind = model.KindShell
+	b, err := r.Create(WithSecretsGrant(WithLink(context.Background(), link), testGrant, testUser), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return waitState(t, r, b.ID, model.StateRunning)
+}
+
+func logTexts(t *testing.T, r *Runner, ctx context.Context, id string) []string {
+	t.Helper()
+	if _, err := r.ActivityScope(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.act.Flush()
+	p, err := r.act.Query(ctx, id, activity.Query{Floor: r.ActivityAfter(ctx, id), Limit: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range p.Events {
+		out = append(out, e.Action)
+	}
+	return out
+}
+
+// A move to a team takes the dens and leaves what belongs to the old relay: secrets, entrances of its
+// members, and its activity.
+func TestMoveLinkDens(t *testing.T) {
+	shortEntranceTimes(t)
+	f := seedImages(newFake())
+	f.ports = map[int]string{80: echoListener(t)}
+	r := newTestRunner(t, tempHome(t), f, Config{Entrances: &fakeEntranceRelay{dial: echoListener(t)}})
+	ctx := context.Background()
+	old, next := WithLink(ctx, "old"), WithLink(ctx, "new")
+	a, b := linkDen(t, r, "old", model.CreateDenRequest{}), linkDen(t, r, "old", model.CreateDenRequest{Labels: map[string]string{"app": "x"}})
+	keep, local := linkDen(t, r, "keep", model.CreateDenRequest{}), runningShell(t, r)
+	if _, err := r.SetPort(ctx, b.ID, 80, "tcp", model.PortRequest{}, "local"); err != nil {
+		t.Fatal(err)
+	}
+	for id, req := range map[string]model.EntranceRequest{
+		"be_00000000000a": {Den: b.ID, RemotePort: 80, Port: 8080, Mode: model.ForwardPersistent},
+		"be_00000000000b": {Node: "node-2", Den: "0123456789ab", RemotePort: 5432},
+	} {
+		if _, err := r.CreateEntrance(old, a.ID, req, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine, err := r.CreateEntrance(ctx, a.ID, model.EntranceRequest{Den: b.ID, RemotePort: 80, Port: 9090, Mode: model.ForwardPersistent}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := r.MoveLinkDens(ctx, "old", "new")
+	if err != nil || n != 2 {
+		t.Fatalf("move = %d, %v", n, err)
+	}
+	if got := ids(t, r, next); len(got) != 2 || !got[a.ID] || !got[b.ID] {
+		t.Fatalf("the new link sees %v", got)
+	}
+	if got := ids(t, r, old); len(got) != 0 {
+		t.Fatalf("the old link sees %v", got)
+	}
+	if got := ids(t, r, WithLink(ctx, "keep")); len(got) != 1 || !got[keep.ID] {
+		t.Fatalf("another link sees %v", got)
+	}
+	if rec, _ := r.store.Get(ctx, b.ID); rec.Labels[backend.LabelLink] != "new" || rec.Labels["app"] != "x" {
+		t.Fatalf("labels %v", rec.Labels)
+	}
+	if rec, _ := r.store.Get(ctx, local.ID); rec.LinkID != "" || rec.Labels[backend.LabelLink] != "" {
+		t.Fatalf("local den %q %v", rec.LinkID, rec.Labels)
+	}
+	if es, err := r.Entrances(ctx); err != nil || len(es) != 1 || es[0].ID != mine.ID {
+		t.Fatalf("entrances %+v, %v", es, err)
+	}
+	if rows, err := r.store.Entrances(ctx); err != nil || len(rows) != 1 || rows[0].ID != mine.ID {
+		t.Fatalf("rows %+v, %v", rows, err)
+	}
+
+	// The operator reads all entries, the new team only the ones after the move.
+	if got := logTexts(t, r, next, a.ID); !slices.Equal(got, []string{"den.move"}) {
+		t.Fatalf("the new team reads %v", got)
+	}
+	if got := logTexts(t, r, ctx, a.ID); !slices.Contains(got, "entrance.create") || !slices.Contains(got, "den.move") {
+		t.Fatalf("the operator reads %v", got)
+	}
+	if _, err := r.ActivityScope(old, a.ID); Code(err) != model.ErrNotFound {
+		t.Fatalf("the old link reads the log: %v", err)
+	}
+}
+
+// A move to no link gives local dens, and a restart of the node keeps them so.
+func TestMoveLinkDensToLocal(t *testing.T) {
+	home := tempHome(t)
+	f := seedImages(newFake())
+	r := newTestRunner(t, home, f, Config{})
+	a := linkDen(t, r, "old", model.CreateDenRequest{})
+	if n, err := r.MoveLinkDens(context.Background(), "old", ""); err != nil || n != 1 {
+		t.Fatalf("move = %d, %v", n, err)
+	}
+	r.Close()
+	r = newTestRunner(t, home, f, Config{})
+	rec, err := r.store.Get(context.Background(), a.ID)
+	if _, labeled := rec.Labels[backend.LabelLink]; err != nil || rec.LinkID != "" || labeled {
+		t.Fatalf("link %q, labels %v, %v", rec.LinkID, rec.Labels, err)
+	}
+	if got := ids(t, r, WithLink(context.Background(), "old")); len(got) != 0 {
+		t.Fatalf("the old link sees %v", got)
+	}
+}
+
+// Secrets of the old team do not go to the new team: a running den has them in memory, so it must stop first.
+func TestMoveLinkDensWithSecrets(t *testing.T) {
+	ctx := context.Background()
+	fs := newSecretsFS()
+	f := seedImages(newFake())
+	f.execHook = fs.exec
+	r := newTestRunner(t, tempHome(t), f, Config{Secrets: &fakeResolver{}})
+	a := linkDen(t, r, "old", model.CreateDenRequest{Secrets: secretRefs()})
+	linkDen(t, r, "old", model.CreateDenRequest{})
+	if _, err := r.MoveLinkDens(ctx, "old", "new"); Code(err) != model.ErrConflict || !strings.Contains(err.Error(), "Stop it") {
+		t.Fatalf("move of a running den with secrets = %v", err)
+	}
+	if got := ids(t, r, WithLink(ctx, "old")); len(got) != 2 {
+		t.Fatalf("a refused move took a den: the old link sees %v", got)
+	}
+	on := true
+	if _, _, err := r.Update(ctx, a.ID, model.UpdateDenRequest{DeleteOnStop: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.MoveLinkDens(ctx, "old", "new"); err == nil || !strings.Contains(err.Error(), "Turn off Delete when stopped") {
+		t.Fatalf("move of a den that a stop deletes = %v", err)
+	}
+	on = false
+	if _, _, err := r.Update(ctx, a.ID, model.UpdateDenRequest{DeleteOnStop: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Stop(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.MoveLinkDens(ctx, "old", "new"); err != nil || n != 2 {
+		t.Fatalf("move = %d, %v", n, err)
+	}
+	rec, err := r.store.Get(ctx, a.ID)
+	if err != nil || len(rec.Secrets) != 0 || rec.SecretsGrant != "" || rec.SecretsBy != "" {
+		t.Fatalf("secrets %+v grant %q by %q, %v", rec.Secrets, rec.SecretsGrant, rec.SecretsBy, err)
+	}
+	if b, err := r.Start(ctx, a.ID); err != nil || b.State != model.StateRunning {
+		t.Fatalf("start after the move: %v, %v", b.State, err)
+	}
+}
+
+// A den in work does not move, and then no den moves.
+func TestMoveLinkDensBusy(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRunner(t, tempHome(t), seedImages(newFake()), Config{})
+	a := linkDen(t, r, "old", model.CreateDenRequest{})
+	linkDen(t, r, "old", model.CreateDenRequest{})
+	refused := func(want string) {
+		t.Helper()
+		if _, err := r.MoveLinkDens(ctx, "old", "new"); Code(err) != model.ErrConflict || !strings.Contains(err.Error(), want) {
+			t.Fatalf("move = %v, want %q", err, want)
+		}
+		if got := ids(t, r, WithLink(ctx, "old")); len(got) != 2 {
+			t.Fatalf("the old link sees %v", got)
+		}
+	}
+	unlock := r.lock(a.ID)
+	refused("is busy")
+	unlock()
+	if err := r.store.PutClone(ctx, store.Clone{ID: "cccccccccccc", SourceID: a.ID, Direction: store.CloneOut, Phase: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	refused("a clone")
+	if err := r.store.DeleteClone(ctx, "cccccccccccc"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.MoveLinkDens(ctx, "old", "new"); err != nil || n != 2 {
+		t.Fatalf("move = %d, %v", n, err)
+	}
+}
+
+// The delete of a removed link keeps a den whose engine does not answer: else its container comes back later
+// as a den of a link that nobody removes any more.
+func TestDeleteReachableOnly(t *testing.T) {
+	f := seedImages(newFake())
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	a := linkDen(t, r, "old", model.CreateDenRequest{})
+	f.mu.Lock()
+	f.infoErr = errors.New("down")
+	f.mu.Unlock()
+	r.engineMu.Lock()
+	for _, c := range r.conns {
+		c.infoAt = c.infoAt.Add(-engineInfoTTL * 2)
+	}
+	r.engineMu.Unlock()
+	ctx := WithLink(context.Background(), "old")
+	if err := r.Delete(WithReachableOnly(ctx), a.ID); ErrorDetail(err).Detail != model.DetailEngineNotReady {
+		t.Fatalf("delete = %v", err)
+	}
+	if _, err := r.store.Get(ctx, a.ID); err != nil {
+		t.Fatalf("the den is forgotten: %v", err)
+	}
+	if err := r.Delete(ctx, a.ID); err != nil {
+		t.Fatalf("a delete by a user = %v", err)
+	}
+}

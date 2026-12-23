@@ -251,6 +251,8 @@ type fakeBackend struct {
 	localID     string
 	local       http.Handler
 	links       []model.NodeLink
+	lost        []model.LostLink
+	moved       []model.MoveDensRequest
 	deletedFrom []string
 	updater     Updater
 	releases    Releases
@@ -297,6 +299,16 @@ func (f *fakeBackend) DeleteLink(_ context.Context, id string) error {
 		}
 	}
 	return NotFound("no link %q", id)
+}
+func (f *fakeBackend) LostLinks(context.Context) ([]model.LostLink, error) { return f.lost, nil }
+func (f *fakeBackend) MoveLinkDens(_ context.Context, id string, req model.MoveDensRequest) (int, error) {
+	for _, l := range f.lost {
+		if l.ID == id {
+			f.moved = append(f.moved, req)
+			return l.Dens, nil
+		}
+	}
+	return 0, NotFound("no lost link %q", id)
 }
 func (f *fakeBackend) DeleteProfileLinks(_ context.Context, profile string) error {
 	f.mu.Lock()
@@ -534,6 +546,26 @@ func TestProfileLoginForms(t *testing.T) {
 	}
 	if code, _ := e.do("DELETE", "/api/v1/profiles/dev", nil, nil); code != 404 {
 		t.Fatalf("delete again: %d", code)
+	}
+}
+
+func TestLostLinksEndpoints(t *testing.T) {
+	e := newEnv(t)
+	if code, body := e.do("GET", "/api/v1/lost-links", nil, nil); code != 200 || body != "[]\n" {
+		t.Fatalf("no lost links: %d %s", code, body)
+	}
+	e.b.lost = []model.LostLink{{ID: "x1", Dens: 2}}
+	if _, body := e.do("GET", "/api/v1/lost-links", nil, nil); body != `[{"id":"x1","dens":2}]`+"\n" {
+		t.Fatalf("lost links: %s", body)
+	}
+	if code, body := e.do("POST", "/api/v1/lost-links/x1/move", model.MoveDensRequest{To: "l1"}, nil); code != 200 || body != `{"dens":2}`+"\n" {
+		t.Fatalf("move: %d %s", code, body)
+	}
+	if code, _ := e.do("POST", "/api/v1/lost-links/x2/move", model.MoveDensRequest{Local: true}, nil); code != 404 {
+		t.Fatalf("move of an unknown link: %d", code)
+	}
+	if len(e.b.moved) != 1 || e.b.moved[0].To != "l1" {
+		t.Fatalf("moves %+v", e.b.moved)
 	}
 }
 

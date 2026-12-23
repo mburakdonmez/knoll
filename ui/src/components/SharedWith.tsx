@@ -9,6 +9,7 @@ import { ChangeLinkUrlDialog } from './ChangeLinkUrlDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { DeletedDens } from './DeletedDens'
 import { ErrorNote } from './ErrorNote'
+import { LostLinks } from './LostLinks'
 
 /** Settings → This machine: the teams this machine is shared with (node links). */
 export function SharedWith() {
@@ -75,6 +76,7 @@ export function SharedWith() {
           ))}
         </ul>
       )}
+      <LostLinks links={list} />
 
       <AddLinkDialog open={adding} onClose={() => setAdding(false)} onAdded={() => links.reload()} />
       {moving && <ChangeLinkUrlDialog link={moving} onClose={() => setMoving(null)} onChanged={() => links.reload()} />}

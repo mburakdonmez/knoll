@@ -607,6 +607,14 @@ export interface NodeLink {
   created_at: string
 }
 
+/** A link id that dens of this machine have and config.json does not have. */
+export interface LostLink {
+  id: string
+  dens: number
+  /** The user removed the link: the next start of Knoll deletes the dens. */
+  removed?: boolean
+}
+
 export interface LinkRequest {
   profile?: string
   team?: string
