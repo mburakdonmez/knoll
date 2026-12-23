@@ -133,6 +133,25 @@ describe('updates card', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Close jobs' }))
   })
 
+  // A relay that hangs holds the node list. The open dialog finds the jobs when the list comes, and the button does not wait.
+  it('names the jobs also when the node list loads after the click', async () => {
+    const now = new Date().toISOString()
+    let answer = () => {}
+    const listed = new Promise<void>((r) => (answer = r))
+    localApp('/settings', {
+      'GET /api/v1/nodes': () => listed.then(() => json(200, [LOCAL_NODE])),
+      'GET /api/v1/nodes/n1/api/v1/jobs': () => json(200, [job({ started_at: now, created_at: now })]),
+      'GET /api/v1/updates': () => json(200, status()),
+    })
+    fireEvent.click(await within(await card()).findByRole('button', { name: 'Update now' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Upgrade Knoll' })
+    expect(within(dialog).getByText('Knoll still reads the jobs that the restart cancels.')).toBeTruthy()
+    expect((within(dialog).getByRole('button', { name: 'Update now' }) as HTMLButtonElement).disabled).toBe(false)
+    answer()
+    expect((await within(dialog).findByTestId('upgrade-jobs')).textContent).toContain('The restart cancels “Build Desktop image”.')
+    expect(dialog.textContent).not.toContain('Knoll still reads')
+  })
+
   // The update waited already: the dialog tells the rest of the wait, or that the restart now cancels the jobs.
   it.each([
     { left: 90, jobs: 2, text: 'The restart cancels “Build A” and “Build B”. Wait until the jobs end, or cancel them in the Jobs panel. Knoll waits at most 1 hour 30 minutes.' },

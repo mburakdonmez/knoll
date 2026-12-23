@@ -4,7 +4,7 @@ import type { Job } from '../../api/types'
 import { useApp } from '../../app-context'
 import { usePoll } from '../../hooks/usePoll'
 import { openJobsPanel, restartJobs, useJobs, waitLeft } from '../../lib/jobs'
-import { onUpgradeOpen, type UpgradeOpen, type UpgradeTarget, type UpgradeView } from '../../lib/upgrade'
+import { onUpgrade, type UpgradeOpen, type UpgradeTarget, type UpgradeView } from '../../lib/upgrade'
 import { versionLabel } from '../../lib/updates'
 import { Dialog } from '../Dialog'
 import { ErrorNote } from '../ErrorNote'
@@ -13,7 +13,14 @@ import { UpgradeProgress } from './UpgradeProgress'
 /** The one upgrade dialog of the app, for openUpgrade and openUpgradeView. Layout mounts it once. */
 export function UpgradeDialogHost() {
   const [open, setOpen] = useState<{ n: number; o: UpgradeOpen } | null>(null)
-  useEffect(() => onUpgradeOpen((o) => setOpen((prev) => ({ n: (prev?.n ?? 0) + 1, o }))), [])
+  useEffect(
+    () =>
+      onUpgrade(
+        (o) => setOpen((prev) => ({ n: (prev?.n ?? 0) + 1, o })),
+        (o) => setOpen((prev) => (prev && 'button' in prev.o && 'button' in o && prev.o.button === o.button ? { n: prev.n, o } : prev)),
+      ),
+    [],
+  )
   if (!open) return null
   return <UpgradeDialog key={open.n} open={open.o} onClose={() => setOpen(null)} />
 }
@@ -21,10 +28,11 @@ export function UpgradeDialogHost() {
 /**
  * The upgrade of one target in three steps: the confirm with what restarts; when the target refuses, why and
  * what removes the reason (root access in the app, a GitHub token on that machine), then Try again; then the
- * progress until the end.
+ * progress until the end. The confirm follows the target of its button until the user starts the upgrade.
  */
 export function UpgradeDialog({ open, onClose }: { open: UpgradeOpen; onClose: () => void }) {
-  const target = 'target' in open ? open.target : null
+  const [started, setStarted] = useState<UpgradeTarget | null>(null)
+  const target = started ?? ('target' in open ? open.target : null)
   const [view, setView] = useState<UpgradeView | null>('view' in open ? open.view : null)
   const [refusal, setRefusal] = useState<UpgradeRefusal | null>(null)
   const [error, setError] = useState<unknown>(null)
@@ -36,6 +44,7 @@ export function UpgradeDialog({ open, onClose }: { open: UpgradeOpen; onClose: (
   /** Runs before (a remedy, or nothing), then starts the upgrade; a refusal shows its reason and remedies. */
   const run = async (before?: () => Promise<unknown>) => {
     if (!target) return
+    setStarted(target)
     setBusy(true)
     setError(null)
     try {
@@ -102,6 +111,7 @@ function Confirm({ target, onShowJobs }: { target: UpgradeTarget; onShowJobs: ()
       {target.notes.map((n) => (
         <p key={n}>{n}</p>
       ))}
+      {target.jobsLoading && <p className="muted small">Knoll still reads the jobs that the restart cancels.</p>}
       {target.jobsRef && <RestartJobs nodeRef={target.jobsRef} remote={target.kind === 'node'} waitsUntil={target.waitsUntil} onShowJobs={onShowJobs} />}
     </div>
   )

@@ -12,6 +12,8 @@ export interface NodeJobs {
 export interface JobsState {
   /** Online nodes with their jobs, in node list order. */
   nodes: NodeJobs[]
+  /** The node list, or the jobs of its nodes, did not answer yet. */
+  loading: boolean
   /** Running and queued jobs over all nodes, plus running local recordings. */
   active: number
   /** The jobs of a node by its ref; empty until the first answer. */

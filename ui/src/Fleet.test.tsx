@@ -549,6 +549,31 @@ describe('relays page', () => {
     else expect(within(dialog).queryByTestId('upgrade-jobs')).toBeNull()
   })
 
+  it('the confirm of the relay names the jobs also when the node list loads after the click', async () => {
+    const now = new Date().toISOString()
+    const own = summary({
+      version: '0.2.90',
+      api_features: ['jobs', 'upgrade'],
+      ready: true,
+      update: { current: '0.2.90', latest: '0.2.91', channel: 'stable', method: 'self', relay_host: true } as UpdateStatus,
+    })
+    let answer = () => {}
+    const listed = new Promise<void>((r) => (answer = r))
+    relays(true, {
+      update: { method: 'self', relay_host: true },
+      routes: {
+        'GET /api/v1/nodes': () => listed.then(() => json(200, [own])),
+        [`GET ${API}/jobs`]: () => json(200, [job({ started_at: now, created_at: now })]),
+      },
+    })
+    fireEvent.click(await within(await screen.findByRole('row', { name: 'relay.example' })).findByRole('button', { name: /Upgrade relay/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Knoll still reads the jobs that the restart cancels.')).toBeTruthy()
+    answer()
+    expect((await within(dialog).findByTestId('upgrade-jobs')).textContent).toContain('The restart cancels “Build Desktop image”.')
+    expect(dialog.textContent).not.toContain('Knoll still reads')
+  })
+
   it('operator: totals and an upgrade that confirms first', async () => {
     const calls = relays(true)
     const card = await screen.findByRole('row', { name: 'relay.example' })
@@ -721,13 +746,41 @@ describe('relay upgrade when the relay cannot install by itself', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'GET' && c.path === '/api/v1/nodes')).toBe(true))
     fireEvent.click(await within(r).findByRole('button', { name: 'Upgrade relay' }))
     const dialog = await screen.findByRole('dialog')
+    // The node list can load after the click.
+    await waitFor(() => expect(dialog.textContent).toContain('The node linux-box runs on the same machine and upgrades Knoll there.'))
     expect(dialog.textContent).toContain('v0.2.90 → v0.2.91.')
-    expect(dialog.textContent).toContain('The node linux-box runs on the same machine and upgrades Knoll there.')
     expect(dialog.textContent).toContain('The node restarts. Dens keep running.')
     expect(dialog.textContent).toContain('This also upgrades and restarts the relay on linux-box.')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Upgrade' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.path === `${API}/upgrade`)?.body).toEqual({ version: '0.2.91' }))
     expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/admin/upgrade'))).toBe(false)
+  })
+
+  it.each([
+    { name: 'before the start, the dialog finds the node', started: false },
+    { name: 'after the start, the dialog keeps its target', started: true },
+  ])('the node list loads after the click: $name', async ({ started }) => {
+    let answer = () => {}
+    const listed = new Promise<void>((r) => (answer = r))
+    const calls = relays(true, {
+      update: MANUAL,
+      routes: { ...ROOT_REFUSAL, 'GET /api/v1/nodes': () => listed.then(() => json(200, [hostNode()])), [`GET ${API}/jobs`]: () => json(200, []) },
+    })
+    fireEvent.click(await within(await row()).findByRole('button', { name: 'Upgrade relay' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('The relay restarts.')
+    if (!started) {
+      answer()
+      await waitFor(() => expect(dialog.textContent).toContain('The node linux-box runs on the same machine'))
+      return
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Upgrade relay' }))
+    await within(dialog).findByTestId('upgrade-refusal')
+    answer()
+    await waitFor(() => expect(calls.some((c) => c.path === `${API}/jobs`)).toBe(true))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/admin/upgrade'))).toHaveLength(2))
+    expect(calls.some((c) => c.method === 'POST' && c.path === `${API}/upgrade`)).toBe(false)
   })
 
   it('the same node seen through two profiles is one match', async () => {
@@ -775,7 +828,7 @@ describe('relay upgrade when the relay cannot install by itself', () => {
     const card2 = await screen.findByRole('region', { name: 'Relay version' })
     fireEvent.click(await within(card2).findByRole('button', { name: /Upgrade relay/ }))
     dialog = await screen.findByRole('dialog')
-    expect(dialog.textContent).toContain('This also upgrades and restarts the relay on linux-box.')
+    await waitFor(() => expect(dialog.textContent).toContain('This also upgrades and restarts the relay on linux-box.'))
   })
 })
 

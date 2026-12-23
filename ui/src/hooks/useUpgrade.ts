@@ -21,6 +21,9 @@ function nodeNotes(node: NodeSummary, restartsRelay = !!node.update?.restarts_re
   return notes
 }
 
+/** The restart can cancel jobs that this app did not read yet. */
+const jobsLoading = (jobs: JobsState | null, st: UpdateStatus | undefined) => !st?.no_restart && !!jobs?.loading
+
 /** The upgrade of a node to next: the same in every place that shows it. */
 function nodeTarget(client: ApiClient, jobs: JobsState | null, node: NodeSummary, next: string | undefined): UpgradeTarget {
   const ref = node.ref || node.id
@@ -32,6 +35,7 @@ function nodeTarget(client: ApiClient, jobs: JobsState | null, node: NodeSummary
     notes: nodeNotes(node),
     confirmLabel: 'Upgrade',
     jobsRef: node.update?.no_restart ? undefined : ref,
+    jobsLoading: jobsLoading(jobs, node.update),
     waitsUntil: node.update?.waits_until,
     blocked: upgradeBlocked(node),
     start: async () => {
@@ -60,6 +64,7 @@ function hostNodeTarget(api: RelayApi, jobs: JobsState | null, node: NodeSummary
     confirmLabel: 'Upgrade',
     danger: true,
     jobsRef: st?.no_restart ? undefined : ref,
+    jobsLoading: jobsLoading(jobs, st),
     waitsUntil: st?.waits_until,
     blocked: upgradeBlocked(node),
     running: job ? { kind: 'relay', api, jobId: job.id } : runs ? { kind: 'relay', api, jobId: st?.run?.state === 'running' ? st.run.id : undefined } : undefined,
@@ -159,6 +164,7 @@ export function useRelayUpgrade(view: RelayView, onStarted?: () => void): Upgrad
     confirmLabel: 'Upgrade relay',
     danger: true,
     jobsRef: own && !st.no_restart ? own.ref || own.id : undefined,
+    jobsLoading: jobsLoading(jobs, st) || (viaNode && nodes.loading),
     waitsUntil: st.waits_until,
     blocked: relayBlocked(info, st, v, files),
     running: runs ? { kind: 'relay', api: view.api, jobId: st.run?.state === 'running' ? st.run.id : undefined } : undefined,
@@ -190,7 +196,8 @@ const CONFIRM_NOTE: Partial<Record<UpdateStatus['method'], string>> = {
 export function useLocalUpgrade(): UpgradeTarget | null {
   const { client } = useApp()
   const updates = useUpdates()
-  const node = useJobs()?.nodes.find((n) => n.node.local)?.node
+  const jobs = useJobs()
+  const node = jobs?.nodes.find((n) => n.node.local)?.node
   const st = updates?.status
   if (!updates || !st) return null
   const runs = st.state === 'downloading' || st.state === 'installing'
@@ -203,6 +210,7 @@ export function useLocalUpgrade(): UpgradeTarget | null {
     notes: [CONFIRM_NOTE[st.method] ?? 'Knoll installs the new version.'],
     confirmLabel: restart ? 'Restart to update' : st.method === 'service' ? 'Install' : 'Update now',
     jobsRef: node && !st.no_restart ? node.ref || node.id : undefined,
+    jobsLoading: jobsLoading(jobs, st),
     waitsUntil: st.waits_until,
     running: runs ? { kind: 'local' } : undefined,
     start: async () => {
