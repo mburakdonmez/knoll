@@ -134,20 +134,52 @@ func (c *Client) ResolveDen(ctx context.Context, node, ref string) (*model.Den, 
 // on one node when nodeRef is set, else on every node. Several matches fail
 // with the refs of their nodes.
 func (c *Client) FindDen(ctx context.Context, nodeRef, ref string) (*model.NodeSummary, *model.Den, error) {
+	m := c.FindDens(ctx, nodeRef, []string{ref})[0]
+	return m.Node, m.Den, m.Err
+}
+
+// DenMatch is the answer of FindDens for one ref: Node and Den, or Err.
+type DenMatch struct {
+	Ref  string
+	Node *model.NodeSummary
+	Den  *model.Den
+	Err  error
+}
+
+// FindDens is FindDen for several refs with one den list. The answers are in
+// the order of refs. An empty ref fails without the list.
+func (c *Client) FindDens(ctx context.Context, nodeRef string, refs []string) []DenMatch {
+	var list model.DenList
+	var err error
+	if slices.ContainsFunc(refs, func(ref string) bool { return ref != "" }) {
+		list, err = c.densOn(ctx, nodeRef)
+	}
+	out := make([]DenMatch, len(refs))
+	for i, ref := range refs {
+		out[i] = DenMatch{Ref: ref, Err: err}
+		if err == nil || ref == "" {
+			out[i].Node, out[i].Den, out[i].Err = selectEntry(list, ref)
+		}
+	}
+	return out
+}
+
+// densOn is AllDens of the node nodeRef names, or of every node when it is empty.
+func (c *Client) densOn(ctx context.Context, nodeRef string) (model.DenList, error) {
+	if nodeRef == "" {
+		return c.AllDens(ctx, "")
+	}
+	n, err := c.ResolveNode(ctx, nodeRef)
+	if err != nil {
+		return model.DenList{}, err
+	}
+	return c.AllDens(ctx, NodeRef(n))
+}
+
+// selectEntry applies the FindDen rules to a den list.
+func selectEntry(list model.DenList, ref string) (*model.NodeSummary, *model.Den, error) {
 	if ref == "" {
 		return nil, nil, &Error{Status: 400, Code: model.ErrBadRequest, Message: "a den id or name is required"}
-	}
-	filter := ""
-	if nodeRef != "" {
-		n, err := c.ResolveNode(ctx, nodeRef)
-		if err != nil {
-			return nil, nil, err
-		}
-		filter = NodeRef(n)
-	}
-	list, err := c.AllDens(ctx, filter)
-	if err != nil {
-		return nil, nil, err
 	}
 	var hits []model.DenEntry
 	for _, e := range list.Dens {

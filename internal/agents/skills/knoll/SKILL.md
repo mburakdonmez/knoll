@@ -48,7 +48,7 @@ Add `--json` to every CLI command that you parse. Errors go to stderr as `knoll:
 
    MCP: `list_dens`, `create_den`.
 5. Do the work. Load the skill for the task (below).
-6. Remove dens that you created and no longer need: `knoll den rm task-1`. MCP: `delete_den`.
+6. Remove dens that you created and no longer need: `knoll den rm task-1 --yes`. MCP: `delete_den`.
 
 ## Where commands go
 

@@ -225,6 +225,42 @@ func TestFindDen(t *testing.T) {
 	}
 }
 
+// An empty ref fails before the first request, so its error does not depend on the hub or the node.
+func TestFindDenEmptyRef(t *testing.T) {
+	requests := 0
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	defer hub.Close()
+	c := apiclient.New(hub.URL, "")
+	const want = "a den id or name is required (bad_request)"
+
+	for _, node := range []string{"", "ghost"} {
+		if _, _, err := c.FindDen(ctx(t), node, ""); !apiclient.IsBadRequest(err) || err.Error() != want {
+			t.Fatalf("node %q: got %v", node, err)
+		}
+		for i, m := range c.FindDens(ctx(t), node, []string{"", ""}) {
+			if !apiclient.IsBadRequest(m.Err) || m.Err.Error() != want {
+				t.Fatalf("node %q, ref %d of two empty refs: got %v", node, i, m.Err)
+			}
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("%d requests for empty refs", requests)
+	}
+
+	m := c.FindDens(ctx(t), "", []string{"dev", "", "desk"})
+	if m[1].Err == nil || m[1].Err.Error() != want {
+		t.Fatalf("empty ref among others: got %v", m[1].Err)
+	}
+	for _, i := range []int{0, 2} {
+		if m[i].Err == nil || m[i].Err.Error() == want {
+			t.Fatalf("%q: got %v, want the error of the hub", m[i].Ref, m[i].Err)
+		}
+	}
+}
+
 func TestSelectCreateNode(t *testing.T) {
 	nodes := []model.NodeSummary{
 		{ID: "local", Ref: "local", Name: "laptop", Local: true, Online: true},

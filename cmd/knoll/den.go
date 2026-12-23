@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -337,116 +338,309 @@ func formatResources(r model.Resources) string {
 	return cpus + ", " + mem
 }
 
+// denAction is a command that does one thing to each den it gets: rm, start,
+// stop or restart.
+type denAction struct {
+	verb string // for "could not <verb> a, b"
+	call func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error)
+	line func(b *model.Den) string // the output line of a den that call returned
+
+	// question is what to ask before the first call; nil or "" asks nothing.
+	question func(dens []*model.Den) string
+	yes      bool // do not ask
+	// recheck runs directly before call when time went by since the command read
+	// the den: it asked, or it handled another den. An error is a failure of the
+	// den. With yes it does not run.
+	recheck func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) error
+
+	// rm prints no JSON, and names a failed den on stderr also when it gets only one name.
+	rm bool
+}
+
+// runDenAction resolves every ref, asks at most once, then does a to each den
+// in argument order. It goes on after a failure and names the refs that failed.
+func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
+	ctx, cancel := commandContext(cmd)
+	defer cancel()
+	// The number of arguments picks the form of the output and of the errors.
+	one := len(refs) == 1
+	fail := func(m *apiclient.DenMatch) {
+		fmt.Fprintln(cmd.ErrOrStderr(), visible(fmt.Sprintf("%s: %v", m.Ref, m.Err)))
+	}
+	done := []*model.Den{}
+	printDone := func() error {
+		switch {
+		case !cli.json || a.rm:
+		case !one:
+			return printJSON(cmd.OutOrStdout(), done)
+		case len(done) == 1:
+			return printJSON(cmd.OutOrStdout(), done[0])
+		}
+		return nil
+	}
+
+	c, err := newClient(ctx)
+	if err != nil {
+		return errors.Join(err, printDone())
+	}
+	found := c.FindDens(ctx, cli.node, refs)
+	type key struct{ node, den string }
+	seen := map[key]bool{}
+	var todo []*apiclient.DenMatch // each den and each bad ref once
+	var dens []*model.Den
+	for i := range found {
+		m := &found[i]
+		k := key{den: m.Ref}
+		if m.Err == nil {
+			k = key{apiclient.NodeRef(m.Node), m.Den.ID}
+		}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		todo = append(todo, m)
+		switch {
+		case m.Err == nil:
+			dens = append(dens, m.Den)
+		case one && !a.rm:
+			return visibleError{m.Err}
+		default:
+			fail(m)
+		}
+	}
+	stale := false // time went by since the command read the dens
+	if len(dens) > 0 && a.question != nil && !a.yes {
+		if q := a.question(dens); q != "" {
+			if err := confirm(cmd, false, visible(q)); err != nil {
+				return errors.Join(err, printDone())
+			}
+			stale = true
+		}
+	}
+
+	var failed []string
+	for _, m := range todo {
+		if m.Err == nil {
+			node, b := apiclient.NodeRef(m.Node), m.Den
+			if stale && a.recheck != nil && !a.yes {
+				m.Err = a.recheck(c, ctx, node, b)
+			}
+			stale = true
+			if m.Err == nil {
+				b, m.Err = a.call(c, ctx, node, b)
+			}
+			if m.Err == nil {
+				done = append(done, b)
+				if !cli.json {
+					fmt.Fprintln(cmd.OutOrStdout(), visible(a.line(b)))
+				}
+				continue
+			}
+			if one && !a.rm {
+				return visibleError{m.Err}
+			}
+			fail(m)
+		}
+		failed = append(failed, m.Ref)
+	}
+	if len(failed) > 0 {
+		err = fmt.Errorf("could not %s %s", a.verb, visible(strings.Join(failed, ", ")))
+	}
+	return errors.Join(err, printDone())
+}
+
+// visible returns s with each control, format and line separator character as a
+// Go escape, for example \x1b. Text from a node goes through it to the terminal.
+func visible(s string) string {
+	var out strings.Builder
+	for _, r := range s {
+		out.WriteString(visibleRune(r))
+	}
+	return out.String()
+}
+
+func visibleRune(r rune) string {
+	if strconv.IsGraphic(r) {
+		return string(r)
+	}
+	q := strconv.QuoteRuneToASCII(r)
+	return q[1 : len(q)-1]
+}
+
+// maxLabel is the longest name or id of a den in a question or an output line,
+// in characters. A name that Knoll accepts has at most 40.
+const maxLabel = 64
+
+// label is visible for a name or an id of a den. It cuts a long one between two
+// characters or escapes, and shows … there.
+func label(s string) string {
+	var out strings.Builder
+	n := 0
+	for _, r := range s {
+		v := visibleRune(r)
+		if n += utf8.RuneCountInString(v); n > maxLabel {
+			return out.String() + "…"
+		}
+		out.WriteString(v)
+	}
+	return out.String()
+}
+
+// visibleError is an error with visible text.
+type visibleError struct{ err error }
+
+func (e visibleError) Error() string { return visible(e.err.Error()) }
+func (e visibleError) Unwrap() error { return e.err }
+
+// denLabel is "dev (4f1c2a9b7d3e)". Dens of two nodes can have the same name,
+// so the id is there too.
+func denLabel(b *model.Den) string { return label(b.Name) + " (" + label(b.ID) + ")" }
+
+func denLabels(dens []*model.Den) string {
+	labels := make([]string, len(dens))
+	for i, b := range dens {
+		labels[i] = denLabel(b)
+	}
+	return strings.Join(labels, ", ")
+}
+
 func denRmCmd() *cobra.Command {
-	return &cobra.Command{
+	var yes bool
+	cmd := &cobra.Command{
 		Use:     "rm <den>...",
 		Aliases: []string{"remove", "delete"},
 		Short:   "Remove dens and everything in them",
-		Args:    cobra.MinimumNArgs(1),
+		Long: `Remove dens and everything in them. You cannot undo this.
+
+On a terminal, the command asks once and names every den that it removes. --yes skips the question.
+Without a terminal, the command removes the dens without a question, also without --yes.`,
+		Example: `  knoll den rm dev
+  knoll den rm dev desk --yes`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := commandContext(cmd)
-			defer cancel()
-			c, err := newClient(ctx)
-			if err != nil {
-				return err
-			}
-			var failed []string
-			for _, ref := range args {
-				n, b, err := target(ctx, c, ref)
-				if err == nil {
-					err = c.DeleteDen(ctx, apiclient.NodeRef(n), b.ID)
-				}
-				if err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", ref, err)
-					failed = append(failed, ref)
-					continue
-				}
-				if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Removed %s (%s)\n", b.Name, b.ID)
-				}
-			}
-			if len(failed) > 0 {
-				return fmt.Errorf("could not remove %s", strings.Join(failed, ", "))
-			}
-			return nil
+			return runDenAction(cmd, args, denAction{
+				verb: "remove",
+				call: func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error) {
+					return b, c.DeleteDen(ctx, node, b.ID)
+				},
+				line:     func(b *model.Den) string { return "Removed " + denLabel(b) },
+				question: rmQuestion,
+				// v0.3.1 had no question: scripts without a terminal keep working without --yes.
+				yes: yes || !inputTTY(cmd),
+				rm:  true,
+			})
 		},
 	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before the command removes the dens")
+	return cmd
 }
 
-func denStateCmd(use, short, verb string, call func(*apiclient.Client, context.Context, string, string) (*model.Den, error)) *cobra.Command {
+func rmQuestion(dens []*model.Den) string {
+	if len(dens) == 1 {
+		return fmt.Sprintf("Remove den %s and everything in it?", denLabels(dens))
+	}
+	return fmt.Sprintf("Remove these %d dens and everything in them: %s?", len(dens), denLabels(dens))
+}
+
+// denCall is a client call that changes the state of one den.
+type denCall func(c *apiclient.Client, ctx context.Context, node, id string) (*model.Den, error)
+
+func (f denCall) onDen(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error) {
+	return f(c, ctx, node, b.ID)
+}
+
+func stateLine(done string, b *model.Den) string {
+	return fmt.Sprintf("%s %s: %s", done, denLabel(b), b.State)
+}
+
+func denStateCmd(verb, short, done string, call denCall) *cobra.Command {
 	return &cobra.Command{
-		Use:   use + " <den>",
+		Use:   verb + " <den>...",
 		Short: short,
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := commandContext(cmd)
-			defer cancel()
-			c, err := newClient(ctx)
-			if err != nil {
-				return err
-			}
-			n, b, err := target(ctx, c, args[0])
-			if err != nil {
-				return err
-			}
-			if b, err = call(c, ctx, apiclient.NodeRef(n), b.ID); err != nil {
-				return err
-			}
-			if cli.json {
-				return printJSON(cmd.OutOrStdout(), b)
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %s (%s): %s\n", verb, b.Name, b.ID, b.State)
-			return nil
+			return runDenAction(cmd, args, denAction{
+				verb: verb,
+				call: call.onDen,
+				line: func(b *model.Den) string { return stateLine(done, b) },
+			})
 		},
 	}
 }
 
 func denStartCmd() *cobra.Command {
-	return denStateCmd("start", "Start a stopped den", "Started", (*apiclient.Client).StartDen)
+	return denStateCmd("start", "Start stopped dens", "Started", (*apiclient.Client).StartDen)
 }
 
 func denStopCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
-		Use:   "stop <den>",
-		Short: "Stop a running den (files are kept; a den made with --rm is deleted)",
-		Args:  cobra.ExactArgs(1),
+		Use:   "stop <den>...",
+		Short: "Stop running dens (files are kept; a den made with --rm is deleted)",
+		Long: `Stop running dens. The files are kept, but a den made with --rm is deleted with its files.
+
+When a den was made with --rm, the command asks once before it stops the first den. Without a
+terminal, it needs --yes. If the answer is not yes, the command stops no den.`,
+		Example: `  knoll den stop dev desk
+  knoll den stop dev job --yes`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := commandContext(cmd)
-			defer cancel()
-			c, err := newClient(ctx)
-			if err != nil {
-				return err
-			}
-			n, b, err := target(ctx, c, args[0])
-			if err != nil {
-				return err
-			}
-			if b.DeleteOnStop {
-				if err := confirm(cmd, yes, fmt.Sprintf("Den %s is deleted when it stops (--rm), with its files. Stop and delete it?", b.Name)); err != nil {
-					return err
-				}
-			}
-			if b, err = c.StopDen(ctx, apiclient.NodeRef(n), b.ID); err != nil {
-				return err
-			}
-			if cli.json {
-				return printJSON(cmd.OutOrStdout(), b)
-			}
-			if b.Deleted {
-				fmt.Fprintf(cmd.OutOrStdout(), "Stopped and deleted %s (%s)\n", b.Name, b.ID)
-				return nil
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s (%s): %s\n", b.Name, b.ID, b.State)
-			return nil
+			return runDenAction(cmd, args, denAction{
+				verb: "stop",
+				call: denCall((*apiclient.Client).StopDen).onDen,
+				line: func(b *model.Den) string {
+					if b.Deleted {
+						return "Stopped and deleted " + denLabel(b)
+					}
+					return stateLine("Stopped", b)
+				},
+				question: stopQuestion,
+				yes:      yes,
+				recheck:  stillKept,
+			})
 		},
 	}
-	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before a stop deletes the den (--rm)")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before a stop deletes a den (--rm)")
 	return cmd
 }
 
+// stillKept fails when a stop now deletes b and no question named b: someone
+// can turn on DeleteOnStop after the command read the dens.
+func stillKept(c *apiclient.Client, ctx context.Context, node string, b *model.Den) error {
+	if b.DeleteOnStop {
+		return nil // the question named it
+	}
+	now, err := c.Den(ctx, node, b.ID)
+	if err != nil {
+		return err
+	}
+	if now.DeleteOnStop {
+		return errors.New("not stopped: a stop now deletes this den (--rm), and no question named it. Run the command again")
+	}
+	return nil
+}
+
+// stopQuestion names the dens that a stop deletes; "" when there is none.
+func stopQuestion(dens []*model.Den) string {
+	var temp []*model.Den
+	for _, b := range dens {
+		if b.DeleteOnStop {
+			temp = append(temp, b)
+		}
+	}
+	switch {
+	case len(temp) == 0:
+		return ""
+	case len(dens) == 1:
+		return fmt.Sprintf("Den %s is deleted when it stops (--rm), with its files. Stop and delete it?", label(temp[0].Name))
+	case len(temp) == 1:
+		return fmt.Sprintf("Den %s is deleted when it stops (--rm), with its files. Stop %d dens and delete 1 of them?", denLabel(temp[0]), len(dens))
+	}
+	return fmt.Sprintf("Dens %s are deleted when they stop (--rm), with their files. Stop %d dens and delete %d of them?", denLabels(temp), len(dens), len(temp))
+}
+
 func denRestartCmd() *cobra.Command {
-	return denStateCmd("restart", "Stop a den and start it again (a den made with --rm stays)", "Restarted", (*apiclient.Client).RestartDen)
+	return denStateCmd("restart", "Stop dens and start them again (a den made with --rm stays)", "Restarted", (*apiclient.Client).RestartDen)
 }
 
 func denSetCmd() *cobra.Command {

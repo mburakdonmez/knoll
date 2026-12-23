@@ -16,12 +16,13 @@ knoll den create --kind shell --name dev --node build-box --prepare --json
 knoll den ls --json
 knoll den stop dev
 knoll den start dev
-knoll den rm dev
+knoll den rm dev --yes
 ```
 
 - `create` waits until the den runs. `--no-wait` returns at once.
 - `--prepare` gets a missing den image first. Without it, a missing image fails with `image_missing` and creates nothing.
-- `stop` ends the programs. The files stay. `rm` deletes the den and all its files. Ask the user before you remove a den that you did not create.
+- `stop` ends the programs. The files stay. `rm` deletes the den and all its files. Ask the user before you remove a den that you did not create. On a terminal, `rm` asks first: `--yes` skips the question.
+- `start`, `stop`, `restart` and `rm` take several dens: `knoll den stop dev desk`. They go on after a failure and exit with a non-zero code. With `--json` and two or more names, `start`, `stop` and `restart` print an array of the dens that succeeded.
 - `create --rm` makes a temporary den for a one-off task: any stop deletes it with its files, also the end of its main program. `restart` keeps it. `stop` of such a den needs `--yes`. `set dev --rm=false` keeps it.
 
 MCP: `create_den` (`delete_on_stop`), `clone_den`, `list_dens`, `start_den`, `stop_den`, `restart_den`, `set_delete_on_stop`, `delete_den`.

@@ -13,7 +13,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// inputTTY reports whether create may ask for a node; tests replace it.
+// inputTTY reports whether a command may ask a question; tests replace it.
 var inputTTY = inputIsTerminal
 
 // createNode is the node of `den create`: --node, else the only node that

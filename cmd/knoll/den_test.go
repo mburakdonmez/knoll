@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -36,6 +37,12 @@ type result struct {
 // run executes a fresh den command tree against hub.
 func run(t *testing.T, hub *apiclienttest.Hub, stdin string, args ...string) result {
 	t.Helper()
+	return runIn(t, context.Background(), hub, strings.NewReader(stdin), args...)
+}
+
+// runIn is run with a context and any input.
+func runIn(t *testing.T, ctx context.Context, hub *apiclienttest.Hub, stdin io.Reader, args ...string) result {
+	t.Helper()
 	t.Setenv("KNOLL_HOME", tempDir(t))
 	t.Setenv("KNOLL_TOKEN", "")
 	cli = clientFlags{}
@@ -46,7 +53,7 @@ func run(t *testing.T, hub *apiclienttest.Hub, stdin string, args ...string) res
 	root := &cobra.Command{Use: "knoll", SilenceUsage: true, SilenceErrors: true}
 	b := &cobra.Command{Use: "den"}
 	addClientFlags(b, true)
-	b.AddCommand(denLsCmd(), denCreateCmd(), denCloneCmd(), denRmCmd(), denStopCmd(), denRestartCmd(), denSetCmd(), denExecCmd(), denCpCmd(),
+	b.AddCommand(denLsCmd(), denCreateCmd(), denCloneCmd(), denRmCmd(), denStartCmd(), denStopCmd(), denRestartCmd(), denSetCmd(), denExecCmd(), denCpCmd(),
 		denScreenshotCmd(), denInputCmd(), denRecordCmd(), denLogsCmd(), denSecretCmd())
 	root.AddCommand(b)
 	var out, errOut bytes.Buffer
@@ -55,9 +62,9 @@ func run(t *testing.T, hub *apiclienttest.Hub, stdin string, args ...string) res
 		withRuntimeHint(sub)
 	}
 	root.SetErr(&errOut)
-	root.SetIn(strings.NewReader(stdin))
+	root.SetIn(stdin)
 	root.SetArgs(append([]string{"den", "--url", hub.URL(), "--token", hub.Token}, args...))
-	res.err = root.Execute()
+	res.err = root.ExecuteContext(ctx)
 	res.stdout, res.stderr = out.String(), errOut.String()
 	return res
 }
@@ -256,6 +263,12 @@ func TestNoRuntimeHint(t *testing.T) {
 
 func runRuntime(t *testing.T, hub *apiclienttest.Hub, args ...string) result {
 	t.Helper()
+	return runRuntimeIn(t, context.Background(), hub, strings.NewReader(""), args...)
+}
+
+// runRuntimeIn is runRuntime with a context and any input.
+func runRuntimeIn(t *testing.T, ctx context.Context, hub *apiclienttest.Hub, stdin io.Reader, args ...string) result {
+	t.Helper()
 	t.Setenv("KNOLL_HOME", tempDir(t))
 	cli = clientFlags{}
 	root := &cobra.Command{Use: "knoll", SilenceUsage: true, SilenceErrors: true}
@@ -269,9 +282,9 @@ func runRuntime(t *testing.T, hub *apiclienttest.Hub, args ...string) result {
 	var out, errOut bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&errOut)
-	root.SetIn(strings.NewReader(""))
+	root.SetIn(stdin)
 	root.SetArgs(append([]string{"runtime", "--url", hub.URL(), "--token", hub.Token}, args...))
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
 	return result{stdout: out.String(), stderr: errOut.String(), err: err}
 }
 
@@ -413,9 +426,7 @@ func TestCreateNeedsNodeWhenSeveralCan(t *testing.T) {
 		t.Fatalf("create --node: %+v", r)
 	}
 
-	old := inputTTY
-	inputTTY = func(*cobra.Command) bool { return true }
-	t.Cleanup(func() { inputTTY = old })
+	onTerminal(t)
 	r = run(t, hub, "2\n", "create", "--kind", "shell", "--name", "picked")
 	if r.err != nil || !strings.Contains(r.stderr, "1) laptop  this machine") || !strings.Contains(r.stderr, "2) gpu  team Acme (p@relay)") ||
 		!strings.Contains(r.stdout, "Den picked") || !strings.Contains(r.stdout, "on node gpu") {

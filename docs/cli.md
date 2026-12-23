@@ -232,6 +232,39 @@ knoll den create --kind desktop --prepare --source release   # prepare a missing
 
 Or add `--prepare --source release` (or `build`) to the create command. Preparing needs `manage` on the node. Without it, ask a team manager.
 
+#### Start, stop, restart and remove
+
+```sh
+knoll den stop dev desk              # stop two dens; the files stay
+knoll den start dev desk
+knoll den restart dev desk
+knoll den rm dev desk                # asks once on a terminal, then removes both
+knoll den rm dev desk --yes          # does not ask
+```
+
+`start`, `stop`, `restart` and `rm` take one or more dens, each by name or id:
+
+- Knoll finds every den before it asks a question or changes a den. Then it handles the dens one at a time, in the order of the arguments.
+- Each den gets one line, for example `Stopped dev (4f1c2a9b7d3e): stopped`. When you give the same den two times, also by name and by id, Knoll handles it once.
+- A failure does not stop the command. It prints `<name>: <error>` on stderr, goes on with the next den, and ends with `could not stop <names>` and a non-zero exit code. With one name, `start`, `stop` and `restart` print only the error.
+
+`rm` asks once on a terminal and names every den that it removes. `--yes` (`-y`) skips the question. Without a terminal, `rm` removes the dens without a question, also without `--yes`, so that scripts from before this option keep working.
+
+A script that a person starts in a terminal has that terminal as its input. Thus `rm` asks there too, and the script waits for the answer. The question goes to stderr, so a script that hides stderr waits with no text. Add `--yes` to `rm` in such a script.
+
+`stop` asks only when it deletes a den: see [Temporary dens](#temporary-dens). If the answer is not `y` or `yes`, the command changes no den and the exit code is not zero.
+
+With `--json`, the number of names in the command picks the output:
+
+| Command | One name | Two or more names |
+|---|---|---|
+| `start`, `stop`, `restart` | The den object. No output on a failure. | One array of the den objects that succeeded, in the order of the arguments. `[]` when none did. |
+| `rm` | No output | No output |
+
+Failures are on stderr and in the exit code, not in the JSON.
+
+In the questions, the output lines and the errors of these commands, a control character, a Unicode format character or a line separator in a name shows as an escape, for example `\x1b`. The questions and the output lines cut a name or an id after 64 characters and show `…` there. The JSON has the name as it is.
+
 #### Temporary dens
 
 ```sh
@@ -249,7 +282,7 @@ knoll den set job --rm                           # delete it when it stops again
 - The runtime or the computer stops the den. The runtime does not start such a den again. The node deletes it when it sees the runtime again.
 - The creation fails, or the start of a restart fails. `GET` of the den then answers 404 with the reason, for 15 minutes, so `create` and the app show why.
 
-`restart` stops and starts the den as one action: the den stays. On a terminal `stop` asks first. Without a terminal it needs `--yes`. The list and the den page show the badge **Temporary**.
+`restart` stops and starts the den as one action: the den stays. On a terminal `stop` asks first. Without a terminal it needs `--yes`. With several dens, `stop` asks once, before it stops the first den, and names every den that it deletes. Without a yes it stops no den, also not the dens without `--rm`. Without `--yes`, `stop` reads a den that no question named again, directly before it stops the den. After a question it does this for each such den, and without a question for each den after the first one. If a stop now deletes the den, the command does not stop it and reports a failure. The list and the den page show the badge **Temporary**.
 
 `set --rm=false` (**Keep this den** in the app) keeps the den when it stops. It needs `manage` on the den. `set --rm` turns the setting on again. It needs `manage` and `delete`, and a running den: a stopped den would be deleted at once. Recordings that ran end, and their files stay, as on a remove. The activity log stays 7 days, as on a remove.
 
