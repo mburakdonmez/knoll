@@ -19,6 +19,7 @@ import { usePoll, type Poll } from '../hooks/usePoll'
 import { useNodeRelay } from '../hooks/useNodeRelay'
 import { usePrepare } from '../hooks/usePrepare'
 import { useSave } from '../hooks/useSave'
+import { useTabFocus } from '../hooks/useTabFocus'
 import { can, notAllowed } from '../lib/allowed'
 import { hasFeature } from '../lib/features'
 import { nextVersion } from '../lib/fleetUpdates'
@@ -73,6 +74,8 @@ export function NodePage({ nodeRef, tab: rawTab }: { nodeRef: string; tab?: stri
   const upgradeJob = latestUpgradeJob(useJobs()?.forNode(nodeRef) ?? [])
   const upgradeActive = !!upgradeJob && isActive(upgradeJob)
 
+  const denCount = dens.data?.dens.length ?? summary?.dens.total
+  const tabList = useTabFocus(tab, denCount !== undefined)
   const onTabKey = (e: KeyboardEvent) => {
     const next = tabForKey(e, TABS, tab)
     if (next && next !== tab) navigate(`${base}/${next}`)
@@ -146,7 +149,7 @@ export function NodePage({ nodeRef, tab: rawTab }: { nodeRef: string; tab?: stri
         </div>
       )}
 
-      <div role="tablist" aria-label="Node views" className="tabs" onKeyDown={onTabKey}>
+      <div ref={tabList} role="tablist" aria-label="Node views" className="tabs" onKeyDown={onTabKey}>
         {TABS.map((t) => (
           <Link
             key={t}
@@ -156,11 +159,11 @@ export function NodePage({ nodeRef, tab: rawTab }: { nodeRef: string; tab?: stri
             aria-selected={tab === t}
             tabIndex={tab === t ? 0 : -1}
             className={tab === t ? 'tab active' : 'tab'}
+            // The selected tab adds no history entry.
+            onClick={tab === t ? (e) => e.preventDefault() : undefined}
           >
             {TAB_LABEL[t]}
-            {t === 'dens' && (dens.data || summary) && (
-              <span className="count-pill">{dens.data ? dens.data.dens.length : summary?.dens.total}</span>
-            )}
+            {t === 'dens' && denCount !== undefined && <span className="count-pill">{denCount}</span>}
           </Link>
         ))}
       </div>

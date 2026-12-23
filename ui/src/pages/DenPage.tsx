@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useState, type KeyboardEvent } from 'react'
 import { Link, useLocation, useSearch } from 'wouter'
 import type { Den, NodeSummary, SecretUseAction } from '../api/types'
 import { useApp } from '../app-context'
@@ -16,6 +16,7 @@ import { ScreenshotMenu } from '../components/recording/ScreenshotMenu'
 import { useDenRecordings } from '../hooks/useDenRecordings'
 import { usePoll } from '../hooks/usePoll'
 import { useNodeRelay } from '../hooks/useNodeRelay'
+import { useTabFocus } from '../hooks/useTabFocus'
 import { can, notAllowed, viewOnly } from '../lib/allowed'
 import { TagEditor } from '../components/TagEditor'
 import { denHref } from '../lib/dens'
@@ -95,20 +96,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
     const asked = new URLSearchParams(search).get('use')
     return asked === null ? null : asked === 'clipboard' || asked === 'file' || asked === 'type' ? asked : 'default'
   })
-  const tabRefs = useRef(new Map<Tab, HTMLButtonElement>())
-  const loaded = b !== undefined
-  useEffect(() => {
-    const el = tabRefs.current.get(tab)
-    const strip = el?.parentElement
-    if (!el || !strip) return
-    // Focus inside the tab list follows the selected tab: after a key, and after Back or Forward.
-    if (strip.contains(document.activeElement)) el.focus({ preventScroll: true })
-    // On a narrow screen the strip scrolls. Not scrollIntoView: it also scrolls the page.
-    const box = strip.getBoundingClientRect()
-    const own = el.getBoundingClientRect()
-    if (own.left < box.left) strip.scrollLeft += own.left - box.left
-    else if (own.right > box.right) strip.scrollLeft += own.right - box.right
-  }, [tab, loaded])
+  const tabList = useTabFocus(tab, b !== undefined)
   // The terminal takes the focus after a page load and a click on its tab, for as long as that address
   // shows. It does not after a key, Back or Forward.
   const [opened, setOpened] = useState<{ tab?: string } | null>(() => (openedByHistory() ? null : { tab: rawTab }))
@@ -464,14 +452,10 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
           )}
           {recordings.running.length > 0 && <div className="rec-bar">{recIndicator}</div>}
 
-          <div role="tablist" aria-label="Den views" className="tabs" onKeyDown={onTabKey}>
+          <div ref={tabList} role="tablist" aria-label="Den views" className="tabs" onKeyDown={onTabKey}>
             {tabs.map((t) => (
               <button
                 key={t}
-                ref={(el) => {
-                  if (el) tabRefs.current.set(t, el)
-                  else tabRefs.current.delete(t)
-                }}
                 type="button"
                 role="tab"
                 id={`tab-${t}`}

@@ -5,6 +5,7 @@ import type { Team, User } from '../../api/types'
 import { useApp } from '../../app-context'
 import { ErrorNote } from '../../components/ErrorNote'
 import { usePoll } from '../../hooks/usePoll'
+import { useTabFocus } from '../../hooks/useTabFocus'
 import { isManager } from '../../lib/allowed'
 import { relayHasFeature } from '../../lib/features'
 import { plansOn } from '../../lib/seats'
@@ -96,6 +97,7 @@ export function TeamPage({ relay, teamId, tab: rawTab, base }: Props) {
 
   const panel: PanelProps | null =
     t && user ? { relay, team: t, user, reloadTeam: team.reload, onGone, secrets, operator: !!who.data?.operator } : null
+  const tabList = useTabFocus(selected, panel ? tabs.length : 0)
 
   return (
     <div className="page team-page">
@@ -122,7 +124,7 @@ export function TeamPage({ relay, teamId, tab: rawTab, base }: Props) {
 
       {panel && (
         <>
-          <div role="tablist" aria-label="Team" className="tabs" onKeyDown={onKey}>
+          <div ref={tabList} role="tablist" aria-label="Team" className="tabs" onKeyDown={onKey}>
             {tabs.map((x) => (
               <Link
                 key={x}
@@ -131,6 +133,8 @@ export function TeamPage({ relay, teamId, tab: rawTab, base }: Props) {
                 aria-selected={selected === x}
                 tabIndex={selected === x ? 0 : -1}
                 className={selected === x ? 'tab active' : 'tab'}
+                // The selected tab adds no history entry.
+                onClick={selected === x ? (e) => e.preventDefault() : undefined}
               >
                 {LABELS[x]}
               </Link>

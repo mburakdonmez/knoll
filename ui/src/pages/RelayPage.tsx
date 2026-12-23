@@ -11,6 +11,7 @@ import { TeamsTab } from '../components/relay/TeamsTab'
 import { UsersTab } from '../components/relay/UsersTab'
 import { usePoll } from '../hooks/usePoll'
 import { useRelaySources } from '../hooks/useRelaySources'
+import { useTabFocus } from '../hooks/useTabFocus'
 import { useRelayUpgrade } from '../hooks/useUpgrade'
 import { RELAY_FEATURE_SINCE } from '../lib/features'
 import { relayHost } from '../lib/format'
@@ -39,6 +40,7 @@ export function RelayPage({ relayRef, tab: rawTab }: { relayRef: string; tab?: s
   const info = v?.info
   const name = info?.name || relayRef
 
+  const tabList = useTabFocus(tab, v !== undefined)
   const onTabKey = (e: KeyboardEvent) => {
     const next = tabForKey(e, tabs, tab)
     if (next && next !== tab) navigate(`${base}/${next}`)
@@ -93,7 +95,7 @@ export function RelayPage({ relayRef, tab: rawTab }: { relayRef: string; tab?: s
 
       {props && (
         <>
-          <div role="tablist" aria-label="Relay views" className="tabs" onKeyDown={onTabKey}>
+          <div ref={tabList} role="tablist" aria-label="Relay views" className="tabs" onKeyDown={onTabKey}>
             {tabs.map((t) => (
               <Link
                 key={t}
@@ -103,6 +105,8 @@ export function RelayPage({ relayRef, tab: rawTab }: { relayRef: string; tab?: s
                 aria-selected={tab === t}
                 tabIndex={tab === t ? 0 : -1}
                 className={tab === t ? 'tab active' : 'tab'}
+                // The selected tab adds no history entry.
+                onClick={tab === t ? (e) => e.preventDefault() : undefined}
               >
                 {LABEL[t]}
               </Link>
