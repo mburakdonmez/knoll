@@ -5625,9 +5625,10 @@ label.check {
 .den-page .vnc-toolbar > .spacer {
   margin-left: -0.8rem;
 }
-/* The offsets are the padding of the toolbar: the menu opens below the last line, at its right end. */
+/* The offsets are the padding of the toolbar: the menu opens below the last line, at its right end. So the button is there too. */
 .den-page .vnc-menu {
   position: static;
+  margin-left: auto;
 }
 .den-page .vnc-menu .menu-panel {
   top: calc(100% - 0.15rem);
