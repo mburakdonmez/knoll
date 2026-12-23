@@ -4,9 +4,9 @@ import { RelayApi } from '../api/relay'
 import type { Profile } from '../api/types'
 import { useApp } from '../app-context'
 import { AddProfileDialog } from '../components/AddProfileDialog'
-import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ErrorNote } from '../components/ErrorNote'
 import { ProfileStatus } from '../components/ProfileSwitcher'
+import { RemoveProfileDialog } from '../components/RemoveProfileDialog'
 import { CreateTeamDialog } from '../components/TeamSwitcher'
 import { usePoll } from '../hooks/usePoll'
 import { dateTime, relayHost } from '../lib/format'
@@ -20,11 +20,9 @@ export function ProfilesPage() {
   const search = useSearch()
   const adding = new URLSearchParams(search).get('add') === '1'
   const profiles = usePoll((signal) => client.profiles(signal), 15_000, 'profiles')
-  const links = usePoll((signal) => client.links(signal), 0, 'links')
   const [removing, setRemoving] = useState<Profile | null>(null)
   const [error, setError] = useState<unknown>(null)
   const list = profiles.data ?? []
-  const linksOf = (p: Profile) => (links.data ?? []).filter((l) => l.profile === p.name)
 
   return (
     <div className="page">
@@ -119,30 +117,7 @@ export function ProfilesPage() {
         onClose={() => navigate('/profiles', { replace: true })}
         onAdded={() => profiles.reload()}
       />
-      <ConfirmDialog
-        open={removing !== null}
-        title="Remove profile"
-        confirmLabel="Remove profile"
-        danger
-        onClose={() => setRemoving(null)}
-        onConfirm={async () => {
-          await client.removeProfile(removing!.name)
-          profiles.reload()
-          links.reload()
-        }}
-      >
-        <p>
-          Sign out of <strong>{removing?.user.email}</strong> on {removing && relayHost(removing.relay_url)} and remove the
-          profile?
-        </p>
-        {removing && linksOf(removing).length > 0 && (
-          <p className="danger-text">
-            This also removes {linksOf(removing).length === 1 ? 'the link' : `the ${linksOf(removing).length} links`} that
-            this profile created ({linksOf(removing).map((l) => l.team_name).join(', ')}). Dens created through{' '}
-            {linksOf(removing).length === 1 ? 'that link' : 'those links'} are deleted on this node.
-          </p>
-        )}
-      </ConfirmDialog>
+      {removing && <RemoveProfileDialog profile={removing} onClose={() => setRemoving(null)} onRemoved={() => profiles.reload()} />}
     </div>
   )
 }

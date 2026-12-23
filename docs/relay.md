@@ -138,7 +138,7 @@ When `knoll serve` runs, link changes apply at once. Else the next `knoll serve`
 3. On each node, find the links of this relay with `knoll link ls`. Each link of the relay needs its own set-url. For each one, run `knoll link set-url <link id> <new URL>`, or select **Change URL** in **Settings** → **This machine** → **Shared with**.
 4. On each machine with a profile of this relay, sign in again with the same profile name: `knoll login --relay <new URL> --name <profile>`. `knoll profile ls` shows the names. `set-url` does not change profiles.
 
-CAUTION: Do not remove the old profile before you moved all its links. `knoll profile rm`, `knoll logout` and **Remove** on the Profiles page also remove the links that belong to the profile, and delete their dens. A moved link does not belong to a profile with another URL any more, so it stays. A sign-in with the same name replaces the profile and keeps all links.
+CAUTION: Do not remove the old profile before you moved all its links. `knoll profile rm`, `knoll logout` and **Remove** on the Profiles page also remove the links that belong to the profile, and delete their dens. They show these links and the number of dens first. A moved link does not belong to a profile with another URL any more, so it stays. A sign-in with the same name replaces the profile and keeps all links.
 
 Do not link the node to the same team again at the old URL. With a profile, `knoll link add` and **Share this machine with a team** refuse this. A pairing code cannot refuse it: it makes a second link, and the moved link cannot connect any more. To repair the moved link, sign in at the new URL and run `knoll link add` with that profile.
 

@@ -209,3 +209,14 @@ func TestLinkSetURLOldServer(t *testing.T) {
 		t.Fatalf("404 of a new hub = %v", r.err)
 	}
 }
+
+// The name of the team comes from the relay: it must not change what the terminal shows.
+func TestLinkRmShowsTheTeamNameAsText(t *testing.T) {
+	s := newSignOut(t)
+	s.b.links[0].TeamName = "Ops\r\x1b[2KNo dens" + strings.Repeat("x", 100)
+	r := s.run("", "link", "rm", "la1")
+	if r.err == nil || strings.ContainsAny(r.err.Error(), "\r\x1b") {
+		t.Fatalf("refusal = %v", r.err)
+	}
+	wantText(t, r.err.Error(), []string{`There are 2 dens of link la1 (team Ops\r\x1b[2KNo densxxx`, "x… on " + signOutRelay + ")"}, nil)
+}

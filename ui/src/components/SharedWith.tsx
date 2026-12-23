@@ -3,6 +3,7 @@ import type { NodeLink } from '../api/types'
 import { useApp } from '../app-context'
 import { usePoll } from '../hooks/usePoll'
 import { relayHost } from '../lib/format'
+import { linkDens } from '../lib/linkDens'
 import { AddLinkDialog } from './AddLinkDialog'
 import { ChangeLinkUrlDialog } from './ChangeLinkUrlDialog'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -17,8 +18,8 @@ export function SharedWith() {
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<NodeLink | null>(null)
   const [moving, setMoving] = useState<NodeLink | null>(null)
-  const dens = usePoll((signal) => (removing ? client.nodeDens(removing.node_id, signal) : Promise.resolve([])), 0, `link-dens:${removing?.id ?? ''}`)
-  const denCount = dens.error ? null : dens.data?.filter((d) => d.labels?.['knoll.link'] === removing?.id).length
+  const dens = usePoll((signal) => linkDens(client, removing ? [removing] : [], signal), 0, `link-dens:${removing?.id ?? ''}`)
+  const removingDens = removing ? dens.data?.[removing.id] : undefined
   const list = links.data ?? []
 
   // /links redirects to #shared-with: bring the section into view once it renders.
@@ -92,7 +93,7 @@ export function SharedWith() {
         <p>
           Stop sharing this machine with <strong>{removing?.team_name}</strong> on {removing && relayHost(removing.relay_url)}?
         </p>
-        <DeletedDens count={denCount} where="here" />
+        <DeletedDens count={removingDens && removingDens.length} where="here" />
         <p>
           Dens of other teams and your own dens stay. If only the URL of the relay changed, use <strong>Change URL</strong> instead: it keeps the
           dens.

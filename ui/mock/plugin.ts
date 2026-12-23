@@ -785,7 +785,10 @@ export function knollMock(): Plugin {
     const nm = p.match(/^\/api\/v1\/nodes\/([^/]+)\/api\/v1(\/.*)$/)
     if (nm) {
       const ref = decodeURIComponent(nm[1])
-      if (ref === LOCAL_NODE) return nodeApi(nodes.get(LOCAL_NODE)!, LOCAL_SCOPE, method, nm[2], url, req, res)
+      if (ref === LOCAL_NODE) {
+        if (settings.runner_enabled === false) throw new HttpError(404, 'not_found', 'no such node') // as the hub does
+        return nodeApi(nodes.get(LOCAL_NODE)!, LOCAL_SCOPE, method, nm[2], url, req, res)
+      }
       const { profile, team, node } = splitRef(ref)
       return profile.relay.handle({
         method,

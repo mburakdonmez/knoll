@@ -116,7 +116,18 @@ knoll profile rename work job
 knoll --profile job team ls   # one command with another profile
 knoll logout                  # sign out of the current profile and remove it
 knoll logout --all
+knoll profile rm work home    # sign out of these profiles and remove them
 ```
+
+CAUTION: When `knoll serve` runs, `logout` and `profile rm` also remove the node links that the profile created. They delete all dens of these links, with all files in them. You cannot undo this.
+
+- Before they delete dens, the commands show each link that has dens and the number of dens, and ask one time for all profiles. The question also says that all links of the profiles go. If you do not answer yes, nothing changes.
+- The commands count again before they remove each profile. If a profile has a new link or a new den, they keep this profile, report an error and go on with the next profile. Then run the command again.
+- When Knoll cannot count the dens, for example because the runner is off, the commands say so and also ask.
+- `--yes` (`-y`) skips the question and the second count. Without a terminal, a sign-out that can delete dens needs `--yes`.
+- A sign-out that deletes no den does not ask.
+- When no `knoll serve` runs, the links and their dens stay, also after the next start. The commands show these links. `knoll link rm <link id>` removes a link and its dens.
+- A link that you moved to a new relay URL with `knoll link set-url` does not belong to a profile with another URL. It stays.
 
 The commands never print a session token. A login on one relay gives no access to other relays.
 

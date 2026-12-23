@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from './App'
 import { LOCAL_TOKEN_KEY } from './api/token'
 import type { NodeLink, NodeSummary, Profile, Settings } from './api/types'
@@ -151,6 +151,159 @@ describe('add profile', () => {
     expect(await within(dialog).findByText('ABCD-EFGH')).toBeTruthy()
     expect(open).toHaveBeenCalledWith('https://r.test/device?code=ABCD-EFGH', '_blank', 'noopener')
     await waitFor(() => expect(polls).toBe(2), { timeout: 4000 })
+  })
+})
+
+describe('remove profile', () => {
+  const P = 'a@x.org@relay.example.org'
+  const link = (id: string, team: string, over: Partial<NodeLink> = {}): NodeLink => ({
+    id,
+    relay_url: 'https://relay.example.org',
+    team_id: `t-${id}`,
+    team_name: team,
+    node_id: 'n1',
+    profile: P,
+    connected: true,
+    created_at: new Date().toISOString(),
+    ...over,
+  })
+  const LINKS = [link('l1', 'Acme'), link('l2', 'Build'), link('l3', 'Moved', { profile: undefined }), link('l4', 'Other', { profile: 'b' })]
+  const den = (id: string, l?: string) => ({ id, labels: l ? { 'knoll.link': l } : undefined })
+  const unavailable = () => json(503, { error: { code: 'unavailable', message: 'the runner is off on this node' } })
+
+  async function openDialog(routes: Routes) {
+    const calls = localApp('/profiles', {
+      'GET /api/v1/profiles': () => json(200, [profile(P, 'a@x.org', 'relay.example.org', { current: true })]),
+      'GET /api/v1/links': () => json(200, LINKS),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => json(200, [den('a', 'l1'), den('b', 'l1'), den('c', 'l2'), den('d', 'l3'), den('e', 'l4'), den('f')]),
+      [`DELETE /api/v1/profiles/${encodeURIComponent(P)}`]: () => new Response(null, { status: 204 }),
+      ...routes,
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+    const dialog = screen.getByRole('dialog', { name: 'Remove profile' })
+    return { calls, dialog, confirm: within(dialog).getByRole('button', { name: /^Remove profile/ }) as HTMLButtonElement }
+  }
+  const removes = (calls: { method: string }[]) => calls.filter((c) => c.method === 'DELETE').length
+
+  it('names the links of the profile and the number of dens that it deletes', async () => {
+    const { calls, dialog, confirm } = await openDialog({})
+    expect(await within(dialog).findByText('This deletes 3 dens that these teams created on this machine')).toBeTruthy()
+    const items = within(within(dialog).getByRole('list', { name: 'Links of this profile' })).getAllByRole('listitem')
+    expect(items.map((x) => x.textContent)).toEqual(['Acme on relay.example.org: 2 dens', 'Build on relay.example.org: 1 den'])
+    fireEvent.click(confirm)
+    await waitFor(() => expect(removes(calls)).toBe(1))
+  })
+
+  it('does not let the user confirm before it knows the links and the dens', async () => {
+    let answerLinks: (r: Response) => void = () => {}
+    let answerDens: (r: Response) => void = () => {}
+    const { calls, dialog, confirm } = await openDialog({
+      'GET /api/v1/links': () => new Promise<Response>((r) => (answerLinks = r)),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => new Promise<Response>((r) => (answerDens = r)),
+    })
+    const stillLoads = () => {
+      expect(confirm.disabled).toBe(true)
+      expect(within(dialog).getByText(/Knoll counts the dens/)).toBeTruthy()
+      expect(dialog.textContent).not.toMatch(/no links|no node links|no dens|deletes no den/i)
+    }
+    stillLoads()
+    answerLinks(json(200, LINKS))
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/v1/nodes/n1/api/v1/dens')).toBe(true))
+    stillLoads()
+    answerDens(json(200, [den('a', 'l2')]))
+    expect(await within(dialog).findByText('This deletes 1 den that these teams created on this machine')).toBeTruthy()
+    expect(confirm.disabled).toBe(false)
+  })
+
+  it.each<[string, { links?: NodeLink[]; dens?: unknown[] }]>([
+    ['a new den and a removed den', { dens: [den('a', 'l1'), den('new', 'l1'), den('c', 'l2')] }],
+    ['a new link', { links: [...LINKS, link('l5', 'New')] }],
+  ])('stops and shows the new numbers after %s', async (_, change) => {
+    let now: { links?: NodeLink[]; dens?: unknown[] } = {}
+    const { calls, dialog, confirm } = await openDialog({
+      'GET /api/v1/links': () => json(200, now.links ?? LINKS),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => json(200, now.dens ?? [den('a', 'l1'), den('b', 'l1'), den('c', 'l2')]),
+    })
+    await within(dialog).findByText(/^This deletes 3 dens/)
+    now = change
+    fireEvent.click(confirm)
+    expect((await within(dialog).findByRole('alert')).textContent).toMatch(/Nothing is removed: a link or a den is new/)
+    expect(removes(calls)).toBe(0)
+    if (change.links) expect(within(dialog).getByText('New')).toBeTruthy()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(removes(calls)).toBe(1))
+  })
+
+  it('shows a higher number when a den is new', async () => {
+    let dens = [den('a', 'l1')]
+    const { calls, dialog, confirm } = await openDialog({ 'GET /api/v1/nodes/n1/api/v1/dens': () => json(200, dens) })
+    await within(dialog).findByText(/^This deletes 1 den /)
+    dens = [...dens, den('b', 'l2')]
+    fireEvent.click(confirm)
+    expect(await within(dialog).findByText(/^This deletes 2 dens/)).toBeTruthy()
+    expect(within(dialog).getByRole('alert')).toBeTruthy()
+    expect(removes(calls)).toBe(0)
+  })
+
+  it.each(['/api/v1/links', '/api/v1/nodes/n1/api/v1/dens'])('stops one time when it cannot read %s again', async (path) => {
+    let fails = false
+    const { calls, dialog, confirm } = await openDialog({
+      'GET /api/v1/links': () => (fails && path.endsWith('links') ? unavailable() : json(200, LINKS)),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => (fails && path.endsWith('dens') ? unavailable() : json(200, [den('a', 'l1')])),
+    })
+    await within(dialog).findByText(/^This deletes 1 den /)
+    fails = true
+    fireEvent.click(confirm)
+    expect((await within(dialog).findByRole('alert')).textContent).toMatch(/Nothing is removed: Knoll cannot count the dens now/)
+    expect(within(dialog).getByText(/The number of dens is not known/)).toBeTruthy()
+    expect(removes(calls)).toBe(0)
+    fireEvent.click(confirm)
+    await waitFor(() => expect(removes(calls)).toBe(1))
+  })
+
+  it.each([
+    ['dens', { 'GET /api/v1/nodes/n1/api/v1/dens': unavailable }],
+    ['links', { 'GET /api/v1/links': unavailable }],
+  ])('says that the number is not known when the list of %s fails, and still removes', async (_, routes) => {
+    const { calls, dialog, confirm } = await openDialog(routes)
+    expect(await within(dialog).findByText(/The number of dens is not known/)).toBeTruthy()
+    expect(within(dialog).getByText('This deletes all dens that these teams created on this machine')).toBeTruthy()
+    expect(dialog.textContent).not.toMatch(/no links|no node links|no dens|deletes no den/i)
+    fireEvent.click(confirm)
+    await waitFor(() => expect(removes(calls)).toBe(1))
+  })
+
+  it('counts the dens when the list of nodes does not answer', async () => {
+    const { dialog } = await openDialog({ 'GET /api/v1/nodes': () => new Promise<Response>(() => {}) })
+    expect(await within(dialog).findByText(/^This deletes 3 dens/)).toBeTruthy()
+  })
+
+  it('does not ask a relay for the dens of a link: their number is not known', async () => {
+    const relayNode = { node_id: 'p:t:n1' }
+    const { calls, dialog } = await openDialog({
+      'GET /api/v1/links': () => json(200, [link('l1', 'Acme'), link('l2', 'Build', relayNode)]),
+      'GET /api/v1/nodes/p%3At%3An1/api/v1/dens': () => json(200, []),
+    })
+    expect(await within(dialog).findByText(/The number of dens is not known/)).toBeTruthy()
+    expect(within(dialog).getAllByRole('listitem').map((x) => x.textContent)).toEqual([
+      'Acme on relay.example.org: 2 dens',
+      'Build on relay.example.org: number of dens not known',
+    ])
+    expect(calls.filter((c) => c.path.endsWith('/dens')).map((c) => c.path)).toEqual(['/api/v1/nodes/n1/api/v1/dens'])
+  })
+
+  it('says that it deletes no den when the links have none, or when there is no link', async () => {
+    const { dialog } = await openDialog({
+      'GET /api/v1/links': () => json(200, LINKS.slice(0, 1)),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => json(200, [den('d', 'l3')]),
+    })
+    expect(await within(dialog).findByText('This team has no dens on this machine, so Knoll deletes no den.')).toBeTruthy()
+    expect(within(dialog).getByText(/Acme/)).toBeTruthy()
+    cleanup()
+    const none = await openDialog({ 'GET /api/v1/links': () => json(200, LINKS.slice(2)) })
+    expect(await within(none.dialog).findByText('This profile has no node links, so Knoll deletes no den.')).toBeTruthy()
+    expect(within(none.dialog).queryByText(/Moved|Other/)).toBeNull()
+    expect(none.calls.some((c) => c.path.endsWith('/dens'))).toBe(false)
   })
 })
 
