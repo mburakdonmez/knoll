@@ -15,7 +15,6 @@ import type {
   MetricsList,
   NodeLink,
   NodeSummary,
-  NodeUsageEntry,
   Profile,
   ProfileLoginPollRequest,
   ProfileLoginRequest,
@@ -23,7 +22,7 @@ import type {
   Settings,
   User,
 } from '../src/api/types.ts'
-import { FEATURE_SINCE, inferFeatures } from '../src/lib/features.ts'
+import { inferFeatures } from '../src/lib/features.ts'
 import { HttpError } from './engines.ts'
 import { MockRelay, type RelayTeam } from './relay.ts'
 import { serveRfb } from './rfb.ts'
@@ -31,12 +30,12 @@ import {
   LINK_LABEL,
   LOCAL_SCOPE,
   addDen,
+  addUsage,
   desktopOf,
   getDen,
   iso,
   json,
   makeNode,
-  NODE_FEATURES,
   nodeApi,
   nodeInfo,
   sendJson,
@@ -52,7 +51,6 @@ import { applyRelaysScenario, seedWslRelay, WSL_MEMBER, WSL_OPERATOR, WSL_RELAY_
 import { applyScenario, LOCAL_NODE, makeStudio, SCENARIOS } from './scenarios.ts'
 import { MOCK_VERSION, MockUpdates, type UpdateStart } from './updates.ts'
 import { allPace, endedRun, MockUpgradeAll, type AllRelay } from './upgradeAll.ts'
-import { denUsage, nodeUsage } from './metrics.ts'
 
 // Dev-only Knoll API. Env: KNOLL_MOCK_CONTEXT=relay, KNOLL_MOCK_PLANS=off, KNOLL_MOCK_SIGNUP, KNOLL_MOCK_EMAIL=off, KNOLL_MOCK_ONBOARDED=1,
 // KNOLL_MOCK_ENGINE_FAIL=<step id> (the built-in runtime fails at that step, for example "boot"),
@@ -483,29 +481,10 @@ export function knollMock(): Plugin {
     for (const p of profiles) {
       if (!p.relay.userOf(p.token)) continue
       for (const t of p.relay.teamsOf(p.user.id)) {
-        for (const s of p.relay.nodeSummaries(t, p.user.id)) {
-          if (s.id === LOCAL_NODE) continue
-          const ref = `${p.name}:${t.id}:${s.id}`
-          const n = p.relay.nodes.get(s.id)
-          if (!n || !s.online) {
-            list.errors.push({ node_ref: ref, node_name: s.name, error: 'node is offline' })
-            continue
-          }
-          for (const b of n.dens.values()) {
-            if (!p.relay.denVisible(t, p.user.id, b)) continue
-            list.dens.push({
-              den: p.relay.decorate(t, p.user.id, b),
-              node_ref: ref,
-              node_id: s.id,
-              node_name: s.name,
-              profile: p.name,
-              team_id: t.id,
-              team_name: t.name,
-              relay_url: p.relayUrl,
-              via: 'relay',
-            })
-          }
-        }
+        const { dens, errors } = p.relay.denList(t, p.user.id, p.relayUrl)
+        const ref = (id: string) => `${p.name}:${t.id}:${id}`
+        for (const e of dens) if (e.node_id !== LOCAL_NODE) list.dens.push({ ...e, node_ref: ref(e.node_id), profile: p.name })
+        for (const e of errors) if (e.node_ref !== LOCAL_NODE) list.errors.push({ ...e, node_ref: ref(e.node_ref) })
       }
     }
     return list
@@ -514,16 +493,8 @@ export function knollMock(): Plugin {
   /** GET /api/v1/metrics/current of the hub: the usage of every online node with the metrics feature. */
   const hubMetrics = (): MetricsList => {
     const list: MetricsList = { nodes: [], dens: [], errors: [] }
-    const add = (n: MockNode, dens: Den[], place: Omit<NodeUsageEntry, 'node' | 'node_name'>) => {
-      if (!(n.info.api_features ?? NODE_FEATURES).includes('metrics')) {
-        list.errors!.push({ node_ref: place.node_ref, node_name: n.info.name, error: 'no usage', needs_version: FEATURE_SINCE.metrics })
-        return
-      }
-      list.nodes!.push({ ...place, node: nodeUsage(n, dens), node_name: n.info.name })
-      for (const b of dens) list.dens!.push({ ...place, usage: denUsage(n, b), node_id: n.info.id, node_name: n.info.name })
-    }
     const studio = nodes.get(LOCAL_NODE)!
-    add(studio, [...studio.dens.values()], { node_ref: LOCAL_NODE, via: 'local' })
+    addUsage(list, studio, [...studio.dens.values()], { node_ref: LOCAL_NODE, via: 'local' })
     for (const p of profiles) {
       if (!p.relay.userOf(p.token)) continue
       for (const t of p.relay.teamsOf(p.user.id)) {
@@ -531,7 +502,7 @@ export function knollMock(): Plugin {
           const n = p.relay.nodes.get(s.id)
           if (s.id === LOCAL_NODE || !n || !s.online) continue
           const dens = [...n.dens.values()].filter((b) => p.relay.denVisible(t, p.user.id, b))
-          add(n, dens, { node_ref: `${p.name}:${t.id}:${s.id}`, profile: p.name, team_id: t.id, team_name: t.name, via: 'relay' })
+          addUsage(list, n, dens, { node_ref: `${p.name}:${t.id}:${s.id}`, profile: p.name, team_id: t.id, team_name: t.name, via: 'relay' })
         }
       }
     }

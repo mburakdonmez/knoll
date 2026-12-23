@@ -15,8 +15,10 @@ import type {
   ImageActionRequest,
   ImageSource,
   Job,
+  MetricsList,
   NodeEngine,
   NodeInfo,
+  NodeUsageEntry,
   PrepareRequest,
   PrepareResponse,
   Resources,
@@ -32,7 +34,7 @@ import { HttpError, MockEngines } from './engines.ts'
 import { portsApi } from './ports.ts'
 import { MockImages, MockPrepare } from './images.ts'
 import { MockJobs, type JobSpec } from './jobs.ts'
-import { metricsRoute } from './metrics.ts'
+import { denUsage, metricsRoute, nodeUsage } from './metrics.ts'
 import { FEATURE_SINCE } from '../src/lib/features.ts'
 import { REMOTE_UPGRADE_MS, remoteProgress } from './updates.ts'
 import { desktopFrame, FakeDesktop } from './rfb.ts'
@@ -459,6 +461,17 @@ async function importArchive(n: MockNode, scope: Scope, url: URL, req: IncomingM
   const b = addDen(n, { kind: from.kind, name: finalName, engine, resources: from.resources, display: from.display }, 'running', 0, scope.labels)
   scope.onCreate?.(b)
   return b
+}
+
+/** Adds the usage of a node and its dens to GET /api/v1/metrics/current of the hub or the relay. */
+export function addUsage(list: MetricsList, n: MockNode, dens: Den[], place: Omit<NodeUsageEntry, 'node' | 'node_name'>) {
+  if (!(n.info.api_features ?? NODE_FEATURES).includes('metrics')) {
+    const since = FEATURE_SINCE.metrics
+    list.errors!.push({ node_ref: place.node_ref, node_name: n.info.name, error: `Needs Knoll v${since} on the node`, needs_version: since })
+    return
+  }
+  list.nodes!.push({ ...place, node: nodeUsage(n, dens), node_name: n.info.name })
+  for (const b of dens) list.dens!.push({ ...place, usage: denUsage(n, b), node_id: n.info.id, node_name: n.info.name })
 }
 
 /** The Node API of one mock node, rooted at its "/api/v1". */
