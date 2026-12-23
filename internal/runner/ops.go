@@ -170,12 +170,35 @@ func containerRuns(ctx context.Context, be backend.Backend, rec store.Record) (b
 	return c.Running, nil
 }
 
+// errClosing answers a call that waits when the runner closes: a stop of Knoll or a change of its settings.
+var errClosing = errorf(model.ErrUnavailable, "The node changes its settings or stops. The den continues as it is.")
+
+// closing returns errClosing for an error that comes while the runner closes: err then names only a
+// canceled call or a closed store.
+func (r *Runner) closing(err error) error {
+	if err != nil && r.ctx.Err() != nil {
+		return errClosing
+	}
+	return err
+}
+
+// untilClose returns a ctx that also ends when the runner closes.
+func (r *Runner) untilClose(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(r.ctx, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
 // startSecrets gets the secrets that launch injects. It refuses a den that has no container to start.
+// The wait for the relay ends when the runner closes.
 func (r *Runner) startSecrets(ctx context.Context, rec store.Record) ([]model.ResolvedSecret, error) {
 	if rec.ContainerID == "" {
 		return nil, conflict("den %s has no container; delete it and create it again", rec.Name)
 	}
-	return r.resolveSecrets(ctx, rec)
+	ctx, cancel := r.untilClose(ctx)
+	defer cancel()
+	vals, err := r.resolveSecrets(ctx, rec)
+	return vals, r.closing(err)
 }
 
 // launch starts the container of a den, injects vals and wipes them. ran tells that the container ran
@@ -200,21 +223,21 @@ func (r *Runner) launch(ctx context.Context, be backend.Backend, rec *store.Reco
 }
 
 // becomeReady waits until a den is ready and stores the result. A wait that ends with ctx or with the
-// runner stores nothing. Callers hold the lock of the den.
+// runner stores nothing. After an error, the state running tells that the den is ready but the store
+// refused it. Callers hold the lock of the den.
 func (r *Runner) becomeReady(ctx context.Context, be backend.Backend, rec *store.Record) error {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := r.untilClose(ctx)
 	defer cancel()
-	defer context.AfterFunc(r.ctx, cancel)()
 	if err := r.waitReady(ctx, be, *rec); err != nil {
 		if ctx.Err() == nil {
 			rec.State, rec.Error = model.StateError, err.Error()
 			_ = r.store.SetState(r.ctx, rec.ID, rec.State, rec.Error)
 		}
-		return errorf(model.ErrUnavailable, "den %s did not become ready: %v", rec.Name, err)
+		return r.closing(errorf(model.ErrUnavailable, "den %s did not become ready: %v", rec.Name, err))
 	}
 	rec.State, rec.Error = model.StateRunning, ""
 	if err := r.store.SetState(ctx, rec.ID, rec.State, ""); err != nil {
-		return err
+		return r.closing(err)
 	}
 	r.touch(rec.ID)
 	r.kickEntrances(rec.ID)
@@ -237,14 +260,16 @@ func (r *Runner) Stop(ctx context.Context, id string) (model.Den, error) {
 	if err != nil {
 		return rec.Den, err
 	}
-	switch rec.State {
-	case model.StateCreating:
+	if rec.State == model.StateCreating {
 		return rec.Den, conflict("den %s is still being created", rec.Name)
-	case model.StateStopped:
-		if !rec.DeleteOnStop {
-			return rec.Den, nil
+	}
+	runs := true
+	if rec.State == model.StateStopped { // a canceled start or restart can leave the container running
+		if runs, err = containerRuns(ctx, be, rec); err != nil {
+			return rec.Den, err
 		}
-	default:
+	}
+	if runs {
 		if err := r.stop(ctx, be, &rec); err != nil && (!rec.DeleteOnStop || rec.State != model.StateError) {
 			return rec.Den, err
 		}
@@ -296,18 +321,18 @@ func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 	defer unlock()
 	rec, err := r.get(ctx, id)
 	if err != nil {
-		return rec.Den, err
+		return rec.Den, r.closing(err)
 	}
 	be, err := r.denBackend(ctx, rec.Den)
 	if err != nil {
-		return rec.Den, err
+		return rec.Den, r.closing(err)
 	}
 	if rec.State == model.StateCreating {
 		return rec.Den, conflict("den %s is still being created", rec.Name)
 	}
 	runs, err := containerRuns(ctx, be, rec)
 	if err != nil {
-		return rec.Den, err
+		return rec.Den, r.closing(err)
 	}
 
 	vals, err := r.startSecrets(ctx, rec)
@@ -321,7 +346,7 @@ func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 
 	done, ok := r.track()
 	if !ok {
-		return rec.Den, errorf(model.ErrUnavailable, "the node is shutting down")
+		return rec.Den, errClosing
 	}
 	state, msg := rec.State, rec.Error
 	if runs {
@@ -336,8 +361,13 @@ func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartStartLimit)
 	defer cancel()
 	err = r.launch(startCtx, be, &rec, vals, false)
-	if err == nil && state == model.StateError {
-		rec.State, rec.Error = state, msg // until the den is ready, also when the wait ends early
+	keep := state == model.StateError // until the den is ready, also when the wait ends early
+	if err != nil {
+		// A temporary den keeps the reason: after the limit, a sweep deletes it.
+		keep, state, msg = rec.DeleteOnStop, model.StateError, msgNotRestarted+err.Error()
+	}
+	if keep {
+		rec.State, rec.Error = state, msg
 		_ = r.store.SetState(context.WithoutCancel(ctx), id, state, msg)
 	}
 	done()
@@ -346,10 +376,15 @@ func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 	}
 
 	if err := r.becomeReady(ctx, be, &rec); err != nil {
+		if rec.State == model.StateRunning {
+			return rec.Den, err // the den is ready: never delete it
+		}
 		return r.notRestarted(ctx, be, rec, err)
 	}
 	return rec.Den, nil
 }
+
+const msgNotRestarted = "it did not start again: "
 
 // notRestarted ends a restart whose den does not run again because of err: a den with DeleteOnStop is
 // deleted. It stays when the step only ended early, with its context or with the runner: then the next
@@ -358,7 +393,7 @@ func (r *Runner) notRestarted(step context.Context, be backend.Backend, rec stor
 	if !rec.DeleteOnStop || step.Err() != nil || r.ctx.Err() != nil {
 		return rec.Den, err
 	}
-	if derr := r.deleteStopped(step, be, rec, "it did not start again: "+err.Error(), true); derr != nil {
+	if derr := r.deleteStopped(step, be, rec, msgNotRestarted+err.Error(), true); derr != nil {
 		return rec.Den, errors.Join(err, derr)
 	}
 	return rec.Den, r.notFoundGone(step, rec.ID)

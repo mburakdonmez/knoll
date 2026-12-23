@@ -36,7 +36,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - UI: a den in the state `error` has **Start**, **Restart** and **Stop** on its page, and **Start** and **Stop** in the dens list. A temporary den has no **Start** there (#16).
 - A client that cancels `restart` after the stop began ends only the wait: the den still starts and gets its secrets. A den that was in the state `error` shows `error` again while the node waits until it is ready (#16).
 - `restart` gets the secrets of a den before it stops it. If they are not available, the restart fails and changes nothing. Before, the den stopped, and a temporary den was deleted (#16).
-- A change of the node settings or a stop of Knoll during a `restart` does not leave the den stopped (#16).
+- When the node settings change or Knoll stops during a `restart`, Knoll first waits until the container of the den runs again and has its secrets. The system can end Knoll before that: then the den can stay stopped (#16).
+- A `start` or `restart` that waits when the node settings change or Knoll stops ends with an error that says so. The den continues as it is (#16).
+- `stop` directly after a canceled `start` or `restart` stops the den. Before, it could answer that the den is stopped while the den ran (#16).
+- A restart does not delete a temporary den that is ready when Knoll cannot store its state. When the start in a restart takes too long, the deleted den keeps the true reason (#16).
 - `start` of a den in the state `error` does not stop its running container when Knoll cannot write the secrets (#16).
 - A stop waits at most 10 seconds in total for the deletes of secret files. Before, a den that did not answer could block its own stop (#16).
 - UI: **Start**, **Restart**, **Stop** and **Delete** wait up to 7 minutes for the node. Before, the UI canceled the call earlier than the node, and a den that was not ready showed as running (#16).

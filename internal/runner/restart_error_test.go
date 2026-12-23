@@ -2,8 +2,10 @@ package runner
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,12 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/activity"
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
 )
 
-const msgTestNotReady = "not ready after 1m0s"
+const (
+	msgTestNotReady = "not ready after 1m0s"
+	msgTestClosing  = "The node changes its settings or stops. The den continues as it is."
+)
 
 // failedDen creates a shell den in the state error whose container runs,
 // and forgets the engine calls of the creation.
@@ -843,8 +849,8 @@ func TestCloseDoesNotWaitForARestartThatWaits(t *testing.T) {
 					release()
 					select {
 					case err := <-done:
-						if err == nil || Code(err) == model.ErrNotFound {
-							t.Fatalf("restart: %v, want an error and no delete", err)
+						if Code(err) != model.ErrUnavailable || err.Error() != msgTestClosing {
+							t.Fatalf("restart: %v (%s), want %q", err, Code(err), msgTestClosing)
 						}
 					case <-time.After(5 * time.Second):
 						t.Fatal("the restart goes on after Close")
@@ -937,6 +943,282 @@ func TestSecretFileDeleteAtStopInError(t *testing.T) {
 			}
 			if got := pendingFiles(t, r, id); len(got) != 0 {
 				t.Fatalf("pending files %v", got)
+			}
+		})
+	}
+}
+
+// A canceled restart or start can leave the state stopped while the container runs. Stop must stop it, also
+// when it waited for the lock during that call.
+func TestStopAfterACanceledCall(t *testing.T) {
+	type call = func(*Runner, context.Context, string) (model.Den, error)
+	for _, tc := range []struct {
+		name, during string
+		state        model.DenState
+		call         call
+		want         []string
+	}{
+		{"restart", "stop", model.StateRunning, (*Runner).Restart, []string{"stop", "start", "stop"}},
+		{"restart", "start", model.StateRunning, (*Runner).Restart, []string{"stop", "start", "stop"}},
+		{"restart", "wait", model.StateRunning, (*Runner).Restart, []string{"stop", "start", "stop"}},
+		{"restart", "wait", model.StateError, (*Runner).Restart, []string{"stop", "start", "stop"}},
+		{"start", "wait", model.StateStopped, (*Runner).Start, []string{"start", "stop"}},
+	} {
+		for _, temporary := range []bool{false, true} {
+			if temporary && tc.state == model.StateStopped {
+				continue // a temporary den that stopped is deleted
+			}
+			for _, waits := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s from %s canceled during the %s, temporary %v, stop waits %v", tc.name, tc.state, tc.during, temporary, waits), func(t *testing.T) {
+					f := seedImages(newFake())
+					r := newTestRunner(t, tempHome(t), f, Config{})
+					bg := context.Background()
+					b := failedDen(t, r, f, "dev", temporary)
+					c := denContainer(f, b.ID)
+					if tc.state != model.StateError {
+						f.set(func() { c.Running = tc.state == model.StateRunning })
+						if err := r.store.SetState(bg, b.ID, tc.state, ""); err != nil {
+							t.Fatal(err)
+						}
+					}
+					block, probed := make(chan struct{}), make(chan struct{})
+					tell := sync.OnceFunc(func() { close(probed) })
+					f.set(func() {
+						switch tc.during {
+						case "stop":
+							f.stopBlock = block
+						case "start":
+							f.startBlock = block
+						}
+						f.execHook = func(context.Context, backend.ExecOptions) (backend.ExecResult, error) {
+							tell()
+							return backend.ExecResult{ExitCode: 1}, nil // not ready
+						}
+					})
+					ctx, cancel := context.WithCancel(bg)
+					defer cancel()
+					called := make(chan error, 1)
+					go func() {
+						_, err := tc.call(r, ctx, b.ID)
+						called <- err
+					}()
+					switch tc.during {
+					case "stop":
+						waitFor(t, "the stop", func() bool {
+							f.mu.Lock()
+							defer f.mu.Unlock()
+							return len(f.calls) == 1
+						})
+					case "start":
+						waitFor(t, "the end of the stop", func() bool {
+							f.mu.Lock()
+							defer f.mu.Unlock()
+							return !c.Running
+						})
+					default:
+						<-probed
+					}
+					var got model.Den
+					stopped := make(chan error, 1)
+					stop := func() {
+						den, err := r.Stop(bg, b.ID)
+						got = den
+						stopped <- err
+					}
+					if waits {
+						go stop()
+						time.Sleep(50 * time.Millisecond) // it waits for the lock by then
+					}
+					cancel()
+					close(block)
+					if err := <-called; err == nil {
+						t.Fatal("the canceled call has no error")
+					}
+					if !waits {
+						stop() // before a list corrects the state
+					}
+					if err := <-stopped; err != nil || got.State != model.StateStopped || got.Deleted != temporary {
+						t.Fatalf("stop: %+v %v", got, err)
+					}
+					wantCalls(t, f, tc.want...)
+					if temporary {
+						wantGone(t, r, f, b.ID, "")
+						return
+					}
+					if den, err := r.Get(bg, b.ID); err != nil || den.State != model.StateStopped || denContainer(f, b.ID).Running {
+						t.Fatalf("after the stop: %+v %v", den, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Nothing says "stopped" while the engine does not answer.
+func TestStopOfAStoppedDenAsksTheEngine(t *testing.T) {
+	f := seedImages(newFake())
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	ctx := context.Background()
+	b := failedDen(t, r, f, "dev", false)
+	if _, err := r.Stop(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.takeCalls()
+	if got, err := r.Stop(ctx, b.ID); err != nil || got.State != model.StateStopped {
+		t.Fatalf("second stop: %+v %v", got, err)
+	}
+	wantCalls(t, f)
+	f.set(func() { f.inspectErr = fmt.Errorf("%w: no answer", backend.ErrUnavailable) })
+	if _, err := r.Stop(ctx, b.ID); Code(err) != model.ErrUnavailable {
+		t.Fatalf("stop without an engine: %v", err)
+	}
+}
+
+// The restart does not delete the den itself after its limit: an engine that hangs would hold the lock. The
+// sweep that deletes it must know the reason.
+func TestRestartLimitKeepsTheReasonOfTheDelete(t *testing.T) {
+	for during, want := range map[string][]string{"start": {"stop"}, "injection": {"stop", "start", "stop"}} {
+		for _, state := range []model.DenState{model.StateError, model.StateRunning} {
+			t.Run(fmt.Sprintf("%s from %s", during, state), func(t *testing.T) {
+				old := restartStartLimit
+				restartStartLimit = 100 * time.Millisecond
+				t.Cleanup(func() { restartStartLimit = old })
+				r, f, fs, b := secretDen(t, state, true)
+				reason := "it did not start again: "
+				f.set(func() {
+					if during == "start" {
+						f.startBlock = make(chan struct{})
+						return
+					}
+					f.execHook = func(ctx context.Context, opts backend.ExecOptions) (backend.ExecResult, error) {
+						if len(opts.Cmd) > 2 && opts.Cmd[2] == secretsSetup {
+							<-ctx.Done()
+							return backend.ExecResult{}, ctx.Err()
+						}
+						return fs.exec(ctx, opts)
+					}
+				})
+				if during == "injection" {
+					reason += "den dev: " + msgNotInjected
+				}
+				if _, err := r.Restart(linkedCtx(), b.ID); err == nil {
+					t.Fatal("the restart has no error")
+				}
+				wantCalls(t, f, want...)
+				r.sweepDeleteOnStop(context.Background())
+				wantGone(t, r, f, b.ID, reason)
+				r.act.Flush()
+				page, err := r.act.Query(context.Background(), b.ID, activity.Query{Groups: []string{model.ActivityGroupLifecycle}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(page.Events, func(e model.ActivityEvent) bool {
+					return e.Action == "den.delete" && strings.Contains(e.Text, reason)
+				}) {
+					t.Fatalf("no delete with %q in the activity log: %+v", reason, page.Events)
+				}
+			})
+		}
+	}
+}
+
+// Close waits for the work that waits for the lock of the den. So a call that holds the lock and waits for a
+// relay ends when the runner closes, and it says why.
+func TestCloseEndsTheWaitForTheRelay(t *testing.T) {
+	for name, call := range map[string]func(*Runner, context.Context, string) (model.Den, error){"restart": (*Runner).Restart, "start": (*Runner).Start} {
+		for _, work := range []string{"reinject", "secret sweep"} {
+			t.Run(name+" and "+work, func(t *testing.T) {
+				r, f, _, b := secretDen(t, model.StateError, true)
+				slow := &slowResolver{in: make(chan struct{}), block: make(chan struct{})}
+				release := sync.OnceFunc(func() { close(slow.block) })
+				defer release() // only for a test that fails: the relay does not answer
+				r.cfg.Secrets = slow
+				rec, err := r.store.Get(context.Background(), b.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec.State = model.StateRunning // as the work saw the den before
+				done := make(chan error, 1)
+				go func() {
+					_, err := call(r, linkedCtx(), b.ID)
+					done <- err
+				}()
+				<-slow.in
+				if work == "reinject" {
+					r.scheduleReinject(f, []store.Record{rec})
+				} else {
+					r.scheduleSecretSweep(f, []store.Record{rec})
+				}
+				time.Sleep(50 * time.Millisecond) // it waits for the lock by then
+				closed := make(chan struct{})
+				go func() {
+					r.Close()
+					close(closed)
+				}()
+				select {
+				case <-closed:
+				case <-time.After(5 * time.Second):
+					t.Fatal("Close waits for the relay")
+				}
+				if err := <-done; Code(err) != model.ErrUnavailable || err.Error() != msgTestClosing {
+					t.Fatalf("%s: %v (%s), want %q", name, err, Code(err), msgTestClosing)
+				}
+				wantCalls(t, f)
+				if c := denContainer(f, b.ID); c == nil || !c.Running {
+					t.Fatal("the container does not run")
+				}
+			})
+		}
+	}
+}
+
+func TestStartThatWaitsForReadyWhenTheRunnerCloses(t *testing.T) {
+	f := seedImages(newFake())
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	b := failedDen(t, r, f, "dev", false)
+	in := make(chan struct{})
+	tell := sync.OnceFunc(func() { close(in) })
+	f.set(func() {
+		f.execHook = func(context.Context, backend.ExecOptions) (backend.ExecResult, error) {
+			tell()
+			return backend.ExecResult{ExitCode: 1}, nil
+		}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Start(context.Background(), b.ID)
+		done <- err
+	}()
+	<-in
+	r.Close()
+	if err := <-done; Code(err) != model.ErrUnavailable || err.Error() != msgTestClosing {
+		t.Fatalf("start: %v (%s), want %q", err, Code(err), msgTestClosing)
+	}
+}
+
+// The den runs again. That the store cannot keep its state is no reason to delete its files.
+func TestRestartKeepsAReadyDenThatTheStoreRefuses(t *testing.T) {
+	for _, state := range []model.DenState{model.StateError, model.StateRunning} {
+		t.Run(string(state), func(t *testing.T) {
+			r, f, _, b := secretDen(t, state, true)
+			db, err := sql.Open("sqlite", "file:"+filepath.Join(r.cfg.Home, "knoll.db")+"?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(`CREATE TRIGGER refuse BEFORE UPDATE OF state ON dens WHEN NEW.state='running' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Restart(linkedCtx(), b.ID); err == nil || Code(err) == model.ErrNotFound || !strings.Contains(err.Error(), "the disk is full") {
+				t.Fatalf("restart: %v, want the error of the store", err)
+			}
+			wantCalls(t, f, "stop", "start")
+			if _, err := db.Exec(`DROP TRIGGER refuse`); err != nil {
+				t.Fatal(err)
+			}
+			wantSame(t, r, b.ID, state)
+			if c := denContainer(f, b.ID); c == nil || !c.Running {
+				t.Fatal("the container does not run")
 			}
 		})
 	}
