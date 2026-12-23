@@ -724,6 +724,8 @@ export interface UpdateStatus {
   error?: string
   /** A job made the update wait, until this time at most. From then on, the next try runs it, and the restart cancels the jobs. */
   waits_until?: string
+  /** An update restarts no Knoll, so it cancels no job. The method does not tell it. Absent from Knoll 0.3.1 and older. */
+  no_restart?: boolean
   /** The release source needs a GitHub token. */
   auth_required?: boolean
   /** The new version is installed and waits for a restart. "ready" without it: downloaded, not installed. */

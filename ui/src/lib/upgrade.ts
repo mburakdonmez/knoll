@@ -56,7 +56,7 @@ export interface UpgradeTarget {
   notes: string[]
   confirmLabel: string
   danger?: boolean
-  /** The node whose jobs the restart cancels: the confirm names them. */
+  /** The node whose jobs the restart cancels: the confirm names them. Undefined when the upgrade restarts nothing. */
   jobsRef?: string
   /** The upgrade waited for jobs, until this time at most (UpdateStatus.waits_until). */
   waitsUntil?: string

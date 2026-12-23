@@ -151,6 +151,25 @@ describe('updates card', () => {
     expect((await within(dialog).findByTestId('upgrade-jobs')).textContent).toContain(text)
   })
 
+  // Knoll restarts some services by itself, so the method is not enough: only no_restart removes the warning.
+  it.each([
+    { no_restart: undefined, warns: true },
+    { no_restart: true, warns: false },
+  ])('warns about jobs for a service only when the update restarts it: no_restart $no_restart', async ({ no_restart, warns }) => {
+    const now = new Date().toISOString()
+    localApp('/settings', {
+      'GET /api/v1/nodes': () => json(200, [LOCAL_NODE]),
+      'GET /api/v1/nodes/n1/api/v1/jobs': () => json(200, [job({ started_at: now, created_at: now })]),
+      'GET /api/v1/updates': () => json(200, status({ method: 'service', no_restart })),
+    })
+    const c = await card()
+    await screen.findByLabelText(/^Jobs.*1/)
+    fireEvent.click(within(c).getByRole('button', { name: 'Install' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Upgrade Knoll' })
+    expect(within(dialog).queryByTestId('upgrade-jobs') !== null).toBe(warns)
+    if (!warns) expect(dialog.textContent).not.toMatch(/cancels|Build Desktop image/)
+  })
+
   it('shows no jobs in the dialog when none blocks', async () => {
     localApp('/settings', {
       'GET /api/v1/nodes': () => json(200, [LOCAL_NODE]),

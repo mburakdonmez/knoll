@@ -244,6 +244,7 @@ func (m *Manager) rootUnknown() bool {
 func (m *Manager) Status() model.UpdateStatus {
 	s := m.settings()
 	end, waited := ReadWait(m.cfg.Home).End(m.current.String(), m.cfg.Now())
+	restarts := m.restarts(m.mode(true, false))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.cfg.Plan
@@ -254,6 +255,7 @@ func (m *Manager) Status() model.UpdateStatus {
 	if !m.release {
 		st.Current = m.cfg.Version
 	}
+	st.NoRestart = !restarts
 	if waited {
 		st.WaitsUntil = &end
 	}

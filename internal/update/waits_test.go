@@ -670,3 +670,30 @@ func TestAtQuitInstallsAWaitingUpdate(t *testing.T) {
 		t.Fatal("the quit does not install the update")
 	}
 }
+
+// The status tells whether an update restarts a Knoll: the upgrade dialog warns about the jobs only then. The method
+// service does not tell it, because Knoll restarts a service that its service manager starts again.
+func TestStatusTellsIfAnUpdateRestarts(t *testing.T) {
+	for _, tt := range []struct {
+		name, method string
+		restart      bool
+		want         bool // NoRestart
+	}{
+		{"service that Knoll restarts", model.UpdateMethodService, true, false},
+		{"service that the user restarts", model.UpdateMethodService, false, true},
+		{"knoll serve in a terminal", model.UpdateMethodSelf, true, false},
+		{"package", model.UpdateMethodDeb, false, false},
+	} {
+		s := newCLISetup(t)
+		cfg := s.config()
+		cfg.Plan.Method = tt.method
+		if tt.restart {
+			cfg.Restart = s.restart
+		}
+		m := New(cfg)
+		if got := m.Status().NoRestart; got != tt.want {
+			t.Errorf("%s: no restart %v", tt.name, got)
+		}
+		m.Close()
+	}
+}
