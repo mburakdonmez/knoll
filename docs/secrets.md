@@ -144,7 +144,7 @@ How it works:
 2. The node asks the relay for the value with its node token and the grant (`POST /api/v1/nodes/{id}/secrets/use`). The relay checks again that you still have `use`, takes the current version and writes the audit entry `use_clipboard`, `use_file` or `use_type`.
 3. The node sends the value on the standard input of a process in the den. The value is never a command argument, so `ps` does not show it.
 4. A process in the den does the delete or the clear later. It deletes the file only when it is still the same file, and clears the clipboard only when it still holds the value.
-5. The node also records each pending delete: the den, the path, the inode and the time, never the value. A stop deletes the pending files of the den first. A start and a node start delete the files whose time is over, and start a new timer for the others. So a file in `/tmp` does not stay on the disk of a stopped den.
+5. The node also records each pending delete: the den, the path, the inode and the time, never the value. A stop deletes the pending files of the den first. A start and a node start delete the files whose time is over, and start a new timer for the others. So a file in `/tmp` does not stay on the disk of a stopped den. The stop waits at most 10 seconds for these deletes: if the den does not answer, a file can stay until the next start.
 
 Errors:
 

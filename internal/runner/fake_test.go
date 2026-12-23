@@ -34,6 +34,7 @@ type fakeBackend struct {
 	volumes    map[string]map[string]string // name -> labels
 	seq        int
 	startBlock chan struct{} // when set, Start waits for it to close
+	stopBlock  chan struct{} // when set, Stop waits for it to close
 	calls      []string      // the Start ("start") and Stop ("stop") calls, in order
 	stopErr    error         // when set, Stop fails and changes nothing
 	inspectErr error         // when set, Inspect fails: the engine does not answer
@@ -449,16 +450,23 @@ func (f *fakeBackend) exit(den string) {
 	}
 }
 
-func (f *fakeBackend) Start(ctx context.Context, id string) error {
-	f.mu.Lock()
-	block := f.startBlock
-	f.mu.Unlock()
+// waitCall waits while block is open. A canceled call fails, as an HTTP call to a real engine does.
+func waitCall(ctx context.Context, block chan struct{}) error {
 	if block != nil {
 		select {
 		case <-block:
 		case <-ctx.Done():
-			return ctx.Err()
 		}
+	}
+	return ctx.Err()
+}
+
+func (f *fakeBackend) Start(ctx context.Context, id string) error {
+	f.mu.Lock()
+	block := f.startBlock
+	f.mu.Unlock()
+	if err := waitCall(ctx, block); err != nil {
+		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -473,9 +481,15 @@ func (f *fakeBackend) Start(ctx context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeBackend) Stop(_ context.Context, id string, _ time.Duration) error {
+func (f *fakeBackend) Stop(ctx context.Context, id string, _ time.Duration) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, "stop")
+	block := f.stopBlock
+	f.mu.Unlock()
+	if err := waitCall(ctx, block); err != nil {
+		return err
+	}
+	f.mu.Lock()
 	if err := f.stopErr; err != nil {
 		f.mu.Unlock()
 		return err
