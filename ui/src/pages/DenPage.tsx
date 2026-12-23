@@ -346,9 +346,11 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                         ? 'Stop the recording first'
                         : copying
                           ? copyingReason
-                          : failed && !temporary
-                            ? 'Stop and start again; running programs end'
-                            : 'Stop and start again; the den stays'
+                          : temporary
+                            ? 'Stop and start again; if the den does not start, it is deleted'
+                            : failed
+                              ? 'Stop and start again; running programs end'
+                              : 'Stop and start again; the den stays'
                   }
                   onClick={() => void restart()}
                 >
@@ -450,7 +452,8 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
             <div className="callout warn" role="note" data-testid="temporary-note">
               <span>
                 <strong>Temporary.</strong> This den is deleted with its files when it stops: Stop, the end of its main
-                program, or a stop of the runtime or the computer. Restart keeps it.
+                program, or a stop of the runtime or the computer. Restart keeps it, but deletes it if it does not start
+                again.
               </span>
               <button
                 type="button"

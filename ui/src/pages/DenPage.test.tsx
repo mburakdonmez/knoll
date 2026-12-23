@@ -134,7 +134,7 @@ describe('DenPage of a den in error', () => {
         <DenPage nodeRef="n1" denId="b1" />
       </AppContext.Provider>,
     )
-    await screen.findByText('not ready after 3m0s')
+    await waitFor(() => expect(actions()).toBeTruthy())
     return calls
   }
   const power = () =>
@@ -171,6 +171,12 @@ describe('DenPage of a den in error', () => {
     expect(posts(calls)).toEqual([])
     fireEvent.click(within(dialog).getByRole('button', { name: 'Stop and delete' }))
     await waitFor(() => expect(posts(calls)).toEqual([`${B}/stop`]))
+  })
+
+  it.each(['error', 'running'] as const)('tells that a restart can delete a temporary den in the state %s', async (state) => {
+    await renderError({ delete_on_stop: true, state })
+    expect((await button('Restart')).title).toMatch(/if the den does not start, it is deleted/)
+    expect(screen.getByTestId('temporary-note').textContent).toMatch(/Restart keeps it, but deletes it if it does not start again/)
   })
 
   it('restarts a temporary den with one call', async () => {

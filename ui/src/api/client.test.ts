@@ -122,13 +122,15 @@ describe('ApiClient errors', () => {
 })
 
 describe('ApiClient requests', () => {
-  it('waits longer for a start and a restart than the node waits for a desktop den', async () => {
+  it('waits longer for a lifecycle call than the node needs for the restart of a desktop den', async () => {
     const limits = vi.spyOn(AbortSignal, 'timeout')
     const { c } = client(() => json(200, { id: 'b1' }))
     await c.startDen('n1', 'b1')
     await c.restartDen('n1', 'b1')
-    // The node: 10 s for the stop and 180 s until the den is ready (stopGrace and readyDesktop in internal/runner).
-    expect(limits.mock.calls.map(([ms]) => ms > 190_000)).toEqual([true, true])
+    await c.stopDen('n1', 'b1')
+    await c.deleteDen('n1', 'b1')
+    // The node: restartLimit (90 s) and readyDesktop (180 s) in internal/runner. Stop and delete wait for the same lock.
+    expect(limits.mock.calls.map(([ms]) => ms > 270_000)).toEqual([true, true, true, true])
     limits.mockRestore()
   })
 

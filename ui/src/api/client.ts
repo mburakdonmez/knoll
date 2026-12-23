@@ -49,8 +49,11 @@ import type {
 import { ERROR_CODES } from './types'
 
 const DEFAULT_TIMEOUT_MS = 30_000
-/** Start and restart: longer than the node waits (10 s for the stop, 3 min for a desktop den), so the node decides. */
-const START_TIMEOUT_MS = 5 * 60_000
+/**
+ * Start and restart: longer than the node needs (90 s for a restart, then 3 min until a desktop den is ready), so the
+ * node decides the result. Stop and delete wait for a start that runs.
+ */
+const LIFECYCLE_TIMEOUT_MS = 5 * 60_000
 
 /** Finer reason of an error: which image or engine blocks the request. */
 export interface ErrorExtra {
@@ -407,18 +410,18 @@ export class ApiClient {
     return this.request<Den>('POST', `${nodePath(nodeId)}/dens`, { body: req, timeoutMs: 120_000 })
   }
   deleteDen(nodeId: string, id: string) {
-    return this.request<void>('DELETE', denPath(nodeId, id), { timeoutMs: 60_000 })
+    return this.request<void>('DELETE', denPath(nodeId, id), { timeoutMs: LIFECYCLE_TIMEOUT_MS })
   }
   startDen(nodeId: string, id: string) {
-    return this.request<Den>('POST', `${denPath(nodeId, id)}/start`, { timeoutMs: START_TIMEOUT_MS })
+    return this.request<Den>('POST', `${denPath(nodeId, id)}/start`, { timeoutMs: LIFECYCLE_TIMEOUT_MS })
   }
   /** Stops a den. A den with delete_on_stop is deleted: the answer has deleted set. */
   stopDen(nodeId: string, id: string) {
-    return this.request<Den>('POST', `${denPath(nodeId, id)}/stop`, { timeoutMs: 60_000 })
+    return this.request<Den>('POST', `${denPath(nodeId, id)}/stop`, { timeoutMs: LIFECYCLE_TIMEOUT_MS })
   }
   /** Stops and starts a den as one action: a den with delete_on_stop stays (node feature delete_on_stop). */
   restartDen(nodeId: string, id: string) {
-    return this.request<Den>('POST', `${denPath(nodeId, id)}/restart`, { timeoutMs: START_TIMEOUT_MS })
+    return this.request<Den>('POST', `${denPath(nodeId, id)}/restart`, { timeoutMs: LIFECYCLE_TIMEOUT_MS })
   }
   /** Changes the settings of a den (node feature delete_on_stop). */
   updateDen(nodeId: string, id: string, req: UpdateDenRequest) {
