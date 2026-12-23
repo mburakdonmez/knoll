@@ -11,6 +11,7 @@ import type {
   APITokenRequest,
   BillingInfo,
   Den,
+  DenList,
   Credentials,
   DeviceAuth,
   Group,
@@ -19,6 +20,7 @@ import type {
   InviteRequest,
   Me,
   Member,
+  MetricsList,
   NodeSummary,
   PlanCatalog,
   RelayInfo,
@@ -43,7 +45,7 @@ import { portRangeError } from '../src/lib/entranceLimits.ts'
 import { TAG_RE, actionsFor, parseResource, parseSubject } from '../src/lib/rules.ts'
 import { allowed, decide, type Caller, type Target } from './authz.ts'
 import { HttpError } from './engines.ts'
-import { LINK_LABEL, hex, iso, json, nodeApi, nodeInfo, sendJson, type MockNode, type Scope } from './nodes.ts'
+import { LINK_LABEL, addUsage, hex, iso, json, nodeApi, nodeInfo, sendJson, type MockNode, type Scope } from './nodes.ts'
 import { MockSecrets } from './secrets.ts'
 import { MOCK_VERSION, REMOTE_UPGRADE_MS, remoteProgress } from './updates.ts'
 
@@ -239,6 +241,7 @@ export class MockRelay {
         'entrance_dial',
         'entrance_limits',
         'manage',
+        'metrics',
         'relay_identity',
         'relay_ports',
         'routes',
@@ -445,6 +448,48 @@ export class MockRelay {
 
   denVisible(t: RelayTeam, userId: string, b: Den): boolean {
     return b.labels?.[LINK_LABEL] === this.linkId(t.id) && this.can(t, userId, this.denTarget(t, b), 'view')
+  }
+
+  /** GET /api/v1/dens: the dens that the user may see on the nodes of the team, or on one node. */
+  denList(t: RelayTeam, userId: string, relayUrl: string, node?: string | null): DenList {
+    const list: DenList = { dens: [], errors: [] }
+    for (const s of this.nodeSummaries(t, userId)) {
+      if (node && s.id !== node) continue
+      if (!s.online) {
+        list.errors.push({ node_ref: s.id, node_name: s.name, error: 'node is offline' })
+        continue
+      }
+      for (const b of this.nodes.get(s.id)!.dens.values()) {
+        if (!this.denVisible(t, userId, b)) continue
+        list.dens.push({
+          den: this.decorate(t, userId, b),
+          node_ref: s.id,
+          node_id: s.id,
+          node_name: s.name,
+          team_id: t.id,
+          team_name: t.name,
+          relay_url: relayUrl,
+          via: 'relay',
+        })
+      }
+    }
+    return list
+  }
+
+  /** GET /api/v1/metrics/current: the usage of the same nodes and dens as in denList. */
+  metricsList(t: RelayTeam, userId: string, node?: string | null): MetricsList {
+    const list: MetricsList = { nodes: [], dens: [], errors: [] }
+    for (const s of this.nodeSummaries(t, userId)) {
+      if (node && s.id !== node) continue
+      if (!s.online) {
+        list.errors!.push({ node_ref: s.id, node_name: s.name, error: 'node is offline' })
+        continue
+      }
+      const n = this.nodes.get(s.id)!
+      const dens = [...n.dens.values()].filter((b) => this.denVisible(t, userId, b))
+      addUsage(list, n, dens, { node_ref: s.id, team_id: t.id, team_name: t.name, via: 'relay' })
+    }
+    return list
   }
 
   decorate(t: RelayTeam, userId: string, b: Den): Den {
@@ -814,6 +859,12 @@ export class MockRelay {
 
     // Nodes of the current team
     if (p === '/api/v1/nodes' && method === 'GET') return send(200, this.nodeSummaries(this.pickTeam(uid, c.team), uid))
+    if (p === '/api/v1/dens' && method === 'GET') {
+      const base = this.opts.url || `http://${req.headers.host}`
+      return send(200, this.denList(this.pickTeam(uid, c.team), uid, base, c.url.searchParams.get('node')))
+    }
+    if (p === '/api/v1/metrics/current' && method === 'GET')
+      return send(200, this.metricsList(this.pickTeam(uid, c.team), uid, c.url.searchParams.get('node')))
     const nm = p.match(/^\/api\/v1\/nodes\/([^/]+)$/)
     if (nm) {
       const t = this.pickTeam(uid, c.team)
