@@ -115,6 +115,108 @@ describe('DenPage restart notice', () => {
   })
 })
 
+describe('DenPage of a den in error', () => {
+  async function renderError(over: Partial<Den> = {}, features = ['record', 'delete_on_stop'], recording = false) {
+    const current = den({ state: 'error', error: 'not ready after 3m0s', ...over })
+    const calls = mockFetch({
+      [`GET ${B}`]: () => json(200, current),
+      'GET /api/v1/nodes': () => json(200, [{ id: 'n1', ref: 'n1', name: 'studio', local: true, online: true, via: 'local', api_features: features }]),
+      [`GET ${B}/recordings`]: () => json(200, recording ? [running] : []),
+      'GET /api/v1/local/recordings': () => json(200, []),
+      [`POST ${B}/start`]: () => json(200, den(over)),
+      [`POST ${B}/restart`]: () => json(200, den(over)),
+      [`POST ${B}/stop`]: () => json(200, { ...current, state: 'stopped', error: undefined, deleted: current.delete_on_stop }),
+    })
+    const client = new ApiClient({ getToken: () => 't' })
+    const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
+    render(
+      <AppContext.Provider value={state}>
+        <DenPage nodeRef="n1" denId="b1" />
+      </AppContext.Provider>,
+    )
+    await screen.findByText('not ready after 3m0s')
+    return calls
+  }
+  const power = () =>
+    within(actions())
+      .getAllByRole('button')
+      .map((b) => b.textContent)
+      .filter((t) => t === 'Start' || t === 'Restart' || t === 'Stop')
+  const button = (name: string) => within(actions()).findByRole('button', { name }) as Promise<HTMLButtonElement>
+
+  for (const name of ['Start', 'Restart', 'Stop']) {
+    it(`offers Start, Restart and Stop, and ${name} sends one call`, async () => {
+      const calls = await renderError()
+      await button('Restart')
+      expect(power()).toEqual(['Start', 'Restart', 'Stop'])
+      fireEvent.click(await button(name))
+      await waitFor(() => expect(posts(calls)).toEqual([`${B}/${name.toLowerCase()}`]))
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+  }
+
+  it('tells the difference between Start and Restart', async () => {
+    await renderError()
+    expect((await button('Restart')).title).toMatch(/programs end/)
+    expect((await button('Start')).title).toMatch(/programs continue/)
+  })
+
+  it('offers only Restart and Stop on a temporary den, and Stop asks first', async () => {
+    window.history.replaceState(null, '', '/dens/n1/b1')
+    const calls = await renderError({ delete_on_stop: true })
+    await button('Restart')
+    expect(power()).toEqual(['Restart', 'Stop'])
+    fireEvent.click(await button('Stop'))
+    const dialog = await screen.findByRole('dialog', { name: 'Stop and delete den' })
+    expect(posts(calls)).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop and delete' }))
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/stop`]))
+  })
+
+  it('restarts a temporary den with one call', async () => {
+    const calls = await renderError({ delete_on_stop: true })
+    fireEvent.click(await button('Restart'))
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/restart`]))
+  })
+
+  it('offers no Restart when the node does not have it', async () => {
+    await renderError({}, ['record'])
+    await screen.findByRole('button', { name: /Record/ })
+    expect(power()).toEqual(['Start', 'Stop'])
+  })
+
+  it('disables the actions without use, and says why', async () => {
+    await renderError({ allowed: ['view'] })
+    await button('Restart')
+    for (const name of ['Start', 'Restart', 'Stop']) {
+      const btn = await button(name)
+      expect(btn.disabled).toBe(true)
+      expect(btn.title).toContain('"use" on this den')
+    }
+  })
+
+  it('disables the actions while a clone copies the den', async () => {
+    await renderError({ clone: { role: 'source', job_id: 'j1', peer: 'c1' } })
+    await button('Restart')
+    for (const name of ['Start', 'Restart', 'Stop']) {
+      const btn = await button(name)
+      expect(btn.disabled).toBe(true)
+      expect(btn.title).toBe('Wait until the copy for the clone ends')
+    }
+  })
+
+  it('blocks Restart while a recording runs, and Stop asks first', async () => {
+    const calls = await renderError({ recording: true }, ['record', 'delete_on_stop'], true)
+    await screen.findByRole('button', { name: 'Stop recording' })
+    const restart = await button('Restart')
+    expect(restart.disabled).toBe(true)
+    expect(restart.title).toBe('Stop the recording first')
+    fireEvent.click(await button('Stop'))
+    expect(await screen.findByRole('dialog', { name: 'Stop den' })).toBeTruthy()
+    expect(posts(calls)).toEqual([])
+  })
+})
+
 describe('DenPage logs and activity tabs', () => {
   it('shows the hint of the Logs tab', async () => {
     window.history.replaceState(null, '', '/dens/n1/b1')

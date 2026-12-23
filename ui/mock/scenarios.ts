@@ -1,4 +1,4 @@
-import type { DenKind, Settings, UpdateStatus } from '../src/api/types.ts'
+import type { CreateDenRequest, DenKind, Settings, UpdateStatus } from '../src/api/types.ts'
 import { seedClone } from './clones.ts'
 import { imageMock } from './images.ts'
 import type { JobSpec } from './jobs.ts'
@@ -53,6 +53,8 @@ export const SCENARIOS: Record<string, string> = {
   'gvisor-external': 'Runtimes: Docker Engine on Linux has a runsc that the user set up: Knoll does not change it.',
   'gvisor-desktop': 'Runtimes: Docker Desktop without gVisor: Add gVisor.',
   'gvisor-unknown': 'Runtimes: a Docker engine that Knoll does not know: the hint line with the install guide link.',
+  'den-error':
+    'Dens in the state error on studio: dev and temp (temporary) did not become ready and their containers run, job exited, old has no container.',
   readme:
     'README screenshots: the relay relay.example.com with the team Acme, the nodes linux-box and gpu-server and this machine, all current; desktop dens show a real desktop.',
   clone:
@@ -138,6 +140,20 @@ export function applyScenario(
       addDen(studio, { kind: 'desktop', name: 'agent-browser-with-a-long-name', engine: 'builtin', isolation: 'runsc' }, 'running', 30).ports = [5173, 8080]
       addDen(studio, { kind: 'shell', name: 'dev-shell', engine: 'builtin', resources: { cpus: 2, memory_mb: 4096 } }, 'running', 120)
       addDen(studio, { kind: 'shell', name: 'build-box', engine: 'builtin' }, 'stopped', 600)
+      break
+    }
+    case 'den-error': {
+      studio.images.seed('docker', KINDS, 'ready')
+      const notReady = 'not ready after 3m0s: dial tcp 127.0.0.1:5900: connect: connection refused'
+      const failed = (req: CreateDenRequest, container: 'running' | 'exited' | 'gone', error: string, temporary = false) => {
+        const b = addDen(studio, req, 'error', 30, undefined, req.name)
+        Object.assign(b, { error, delete_on_stop: temporary || undefined })
+        studio.failed.set(b.id, container)
+      }
+      failed({ kind: 'desktop', name: 'dev' }, 'running', notReady)
+      failed({ kind: 'desktop', name: 'temp' }, 'running', notReady, true)
+      failed({ kind: 'shell', name: 'job' }, 'exited', 'container exited (code 1)')
+      failed({ kind: 'shell', name: 'old' }, 'gone', 'the container was removed outside knoll')
       break
     }
     case 'gvisor-add':
