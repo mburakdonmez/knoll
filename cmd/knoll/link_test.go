@@ -164,14 +164,11 @@ func localHubStub(t *testing.T, home string, features []string, dens []model.Den
 		j(w, 200, model.Me{Context: "local", Version: "0.3.1", APIFeatures: features})
 	})
 	mux.HandleFunc("GET /api/v1/links", func(w http.ResponseWriter, _ *http.Request) {
-		j(w, 200, []model.NodeLink{{ID: "l1", RelayURL: "https://relay.example.com", TeamName: "Ops", NodeID: "n9"}})
+		j(w, 200, []model.NodeLink{{ID: "l1", RelayURL: "https://relay.example.com", TeamName: "Ops", NodeID: "n1"}})
 	})
-	nodes := []model.NodeSummary{{ID: "n9", Ref: "p:t1:n9", Via: "relay"}}
 	if dens != nil {
-		nodes = append(nodes, model.NodeSummary{ID: "n1", Ref: "n1", Local: true, Via: "local"})
 		mux.HandleFunc("GET /api/v1/nodes/n1/api/v1/dens", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, dens) })
 	}
-	mux.HandleFunc("GET /api/v1/nodes", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, nodes) })
 	mux.HandleFunc("POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
 		var rq model.LinkRequest
 		_ = json.NewDecoder(r.Body).Decode(&rq)
@@ -211,4 +208,15 @@ func TestLinkSetURLOldServer(t *testing.T) {
 	if r := runCLIAt(t, home, listen, "", "link", "set-url", "l1", "https://relay.example.com"); r.err == nil || strings.Contains(r.err.Error(), "knoll update") {
 		t.Fatalf("404 of a new hub = %v", r.err)
 	}
+}
+
+// The name of the team comes from the relay: it must not change what the terminal shows.
+func TestLinkRmShowsTheTeamNameAsText(t *testing.T) {
+	s := newSignOut(t)
+	s.b.links[0].TeamName = "Ops\r\x1b[2KNo dens" + strings.Repeat("x", 100)
+	r := s.run("", "link", "rm", "la1")
+	if r.err == nil || strings.ContainsAny(r.err.Error(), "\r\x1b") {
+		t.Fatalf("refusal = %v", r.err)
+	}
+	wantText(t, r.err.Error(), []string{`There are 2 dens of link la1 (team Ops\r\x1b[2KNo densxxx`, "x… on " + signOutRelay + ")"}, nil)
 }

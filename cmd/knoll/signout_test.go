@@ -19,6 +19,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/hub"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/profiles"
 	"github.com/mburakdonmez/knoll/internal/server"
 )
 
@@ -63,6 +64,9 @@ type signOutCase struct {
 	late    bool         // the server does not answer the first GET /healthz
 	noLinks bool         // GET /api/v1/links fails
 	keeps   string       // DELETE of this profile fails
+	reads   atomic.Int32 // GET /api/v1/links calls
+
+	onDelete func(profile string) // runs before the hub removes a profile
 }
 
 func signOutLink(id, team, profile, relay string) model.NodeLink {
@@ -108,6 +112,7 @@ func newSignOut(t *testing.T) *signOutCase {
 		}
 	})
 	mux.HandleFunc("GET /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
+		s.reads.Add(1)
 		if s.noLinks {
 			http.Error(w, `{"error":{"code":"internal","message":"config.json is broken"}}`, 500)
 			return
@@ -118,6 +123,9 @@ func newSignOut(t *testing.T) *signOutCase {
 		if r.PathValue("name") == s.keeps {
 			http.Error(w, `{"error":{"code":"internal","message":"delete failed"}}`, 500)
 			return
+		}
+		if s.onDelete != nil {
+			s.onDelete(r.PathValue("name"))
 		}
 		h.ServeHTTP(w, r)
 	})
@@ -134,6 +142,7 @@ func newSignOut(t *testing.T) *signOutCase {
 func (s *signOutCase) run(stdin string, args ...string) result {
 	s.t.Helper()
 	s.health.Store(0)
+	s.reads.Store(0)
 	return runCLIAt(s.t, s.home, s.listen, stdin, args...)
 }
 
@@ -198,9 +207,12 @@ func wantText(t *testing.T, text string, want, not []string) {
 }
 
 const (
-	densLa1 = "There are 2 dens of link la1 (team Ops on " + signOutRelay + ", profile a) on this machine."
-	densLa2 = "There is 1 den of link la2 (team Build on " + signOutRelay + ", profile a) on this machine."
-	densLb1 = "There is 1 den of link lb1 (team Bob on " + signOutRelay + ", profile b) on this machine."
+	densLa1 = "There are 2 dens of link la1 (team \"Ops\" on " + signOutRelay + ", profile \"a\") on this machine."
+	densLa2 = "There is 1 den of link la2 (team \"Build\" on " + signOutRelay + ", profile \"a\") on this machine."
+	densLb1 = "There is 1 den of link lb1 (team \"Bob\" on " + signOutRelay + ", profile \"b\") on this machine."
+
+	leaves     = "This also removes all links of the profile, so this machine leaves their teams."
+	leavesMany = "This also removes all links of these profiles, so this machine leaves their teams."
 )
 
 // Each command names the links that have dens, and the total. Without a yes it changes nothing.
@@ -209,14 +221,14 @@ func TestSignOutAsksBeforeItDeletesDens(t *testing.T) {
 		args      []string
 		want, not []string
 	}{
-		{[]string{"profile", "rm", "a"}, []string{densLa1, densLa2, "DELETES these 3 dens, with all files in them", "profile a and remove it?"}, []string{"la3", "lb1", "lm1"}},
+		{[]string{"profile", "rm", "a"}, []string{densLa1, densLa2, "DELETES these 3 dens, with all files in them", leaves, `profile "a" and remove it?`}, []string{"la3", "lb1", "lm1"}},
 		{[]string{"profile", "rm", "a", "nope", "a"}, []string{densLa1, densLa2, "DELETES these 3 dens"}, []string{"lb1"}},
-		{[]string{"profile", "rm", "a", "b"}, []string{densLa1, densLa2, densLb1, "DELETES these 4 dens", "2 profiles (a, b) and remove them?"}, []string{"la3", "lm1"}},
+		{[]string{"profile", "rm", "a", "b"}, []string{densLa1, densLa2, densLb1, "DELETES these 4 dens", leavesMany, `2 profiles ("a", "b") and remove them?`}, []string{"la3", "lm1"}},
 		{[]string{"profile", "rm", "a", "--json"}, []string{densLa1, densLa2}, nil},
-		{[]string{"logout"}, []string{densLb1, "DELETES it, with all files in it", "profile b and remove it?"}, []string{"la1", "lm1"}},
+		{[]string{"logout"}, []string{densLb1, "DELETES it, with all files in it", leaves, `profile "b" and remove it?`}, []string{"la1", "lm1"}},
 		{[]string{"logout", "--json"}, []string{densLb1}, nil},
 		{[]string{"--profile", "a", "logout"}, []string{densLa1, densLa2}, []string{"lb1"}},
-		{[]string{"logout", "--all"}, []string{densLa1, densLa2, densLb1, "DELETES these 4 dens", "3 profiles (a, c, b)"}, []string{"lm1"}},
+		{[]string{"logout", "--all"}, []string{densLa1, densLa2, densLb1, "DELETES these 4 dens", leavesMany, `3 profiles ("a", "c", "b")`}, []string{"lm1"}},
 	} {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {
 			s := newSignOut(t)
@@ -286,6 +298,9 @@ func TestSignOutWithoutDensDoesNotAsk(t *testing.T) {
 	if r := must(t, s.run("", "logout")); r.stdout != "Signed out of b.\n" || r.stderr != "" {
 		t.Fatalf("link without dens = %q %q", r.stdout, r.stderr)
 	}
+	if n := s.reads.Load(); n != 1 {
+		t.Fatalf("%d reads of the links, want 1", n)
+	}
 	s.want("a", "la1 la2 la3 lm1", 8)
 }
 
@@ -310,32 +325,51 @@ func TestSignOutAsksWhenTheDensAreNotKnown(t *testing.T) {
 		s.wantNoChange()
 	}
 	s.b.runnerOff = true
-	refused("The number of dens of link la1 ", "The number of dens of link la2 ", "The number of dens of link la3 ", "DELETES all dens of these links, with")
+	refused("The number of dens of link la1 ", "The number of dens of link la2 ", "The number of dens of link la3 ", "DELETES all dens of these links, with", leaves)
 	s.noLinks = true
-	refused("Knoll cannot read the node links of this machine", "config.json is broken", "DELETES all dens of the links of the profile, with")
+	refused("Knoll cannot read the node links of this machine", "config.json is broken", "DELETES all dens of the links of the profile, with", leaves)
 	must(t, s.run("", "profile", "rm", "a", "--yes"))
 	s.b.runnerOff = false
 	s.want("c b", "lb1 lm1", 6)
 }
 
-// The commands count the dens on this node.
-func TestSignOutCountsTheDensOnThisNode(t *testing.T) {
-	for _, id := range []string{"n9", "b:t1:n1"} {
+// The count asks no relay: one that does not answer must not delay the question. The number of dens of a link
+// is not known when its node id is not the id of the local node.
+func TestSignOutAsksNoRelayForTheDens(t *testing.T) {
+	for id, known := range map[string]bool{"n1": true, "n9": false, "hang:t1:n1": false} {
 		t.Run(id, func(t *testing.T) {
 			s := newSignOut(t)
-			for i := range s.b.links {
-				s.b.links[i].NodeID = id
+			var asked atomic.Int32
+			hang := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				asked.Add(1)
+				<-r.Context().Done()
+			}))
+			t.Cleanup(hang.Close)
+			store, err := profiles.Open(s.home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Put(profiles.Entry{Profile: model.Profile{Name: "hang", RelayURL: hang.URL}, Session: "s"}); err != nil {
+				t.Fatal(err)
+			}
+			s.b.links[0].NodeID = id
+			signOut, linkRm := []string{densLa1, densLa2, "DELETES these 3 dens"}, "There are 2 dens of link la1 (team Ops on "+signOutRelay+") on this machine."
+			if !known {
+				signOut = []string{"The number of dens of link la1 (", densLa2, "DELETES all dens of these links"}
+				linkRm = "The number of dens of link la1 (team Ops on " + signOutRelay + ") is not known."
 			}
 			r := s.run("", "profile", "rm", "a")
 			if r.err == nil {
 				t.Fatal("the profile is removed without a question")
 			}
-			wantText(t, r.err.Error(), []string{densLa1, densLa2, "DELETES these 3 dens"}, []string{"not known"})
+			wantText(t, r.err.Error(), signOut, nil)
 			if r = s.run("", "link", "rm", "la1"); r.err == nil {
 				t.Fatal("the link is removed without a question")
 			}
-			wantText(t, r.err.Error(), []string{"There are 2 dens of link la1 (team Ops on " + signOutRelay + ") on this machine."}, nil)
-			s.wantNoChange()
+			wantText(t, r.err.Error(), []string{linkRm}, nil)
+			if n := asked.Load(); n != 0 {
+				t.Errorf("the relay got %d requests", n)
+			}
 		})
 	}
 }
@@ -350,31 +384,103 @@ func TestSignOutStopsWhenSomethingIsNew(t *testing.T) {
 		links  string
 		dens   int
 	}{
-		{"den of a named link", func(b *signOutBackend, _ *signOutCase) { b.dens = append(b.dens, denOf("la1", "new")) }, "link la1 (team Ops ", all, 10},
-		{"den of a link without dens", func(b *signOutBackend, _ *signOutCase) { b.dens = append(b.dens, denOf("la3", "new")) }, "link la3 (team Empty ", all, 10},
+		{"den of a named link", func(b *signOutBackend, _ *signOutCase) { b.dens = append(b.dens, denOf("la1", "new")) }, `link la1 (team "Ops" `, all, 10},
+		{"den of a link without dens", func(b *signOutBackend, _ *signOutCase) { b.dens = append(b.dens, denOf("la3", "new")) }, `link la3 (team "Empty" `, all, 10},
 		{"one den for another", func(b *signOutBackend, _ *signOutCase) {
 			b.dens = slices.DeleteFunc(b.dens, func(d model.Den) bool { return d.ID == "den-la1-0" })
 			b.dens = append(b.dens, denOf("la1", "new"))
-		}, "link la1 (team Ops ", all, 9},
+		}, `link la1 (team "Ops" `, all, 9},
 		{"link without dens", func(b *signOutBackend, _ *signOutCase) {
-			b.links = append(b.links, signOutLink("lb2", "New", "b", signOutRelay))
-		}, "link lb2 (team New ", all + " lb2", 9},
+			b.links = append(b.links, signOutLink("la4", "New", "a", signOutRelay))
+		}, `link la4 (team "New" `, all + " la4", 9},
 		{"dens not known now", func(b *signOutBackend, _ *signOutCase) { b.runnerOff = true }, "cannot count the dens", all, 9},
 		{"links not readable now", func(_ *signOutBackend, s *signOutCase) { s.noLinks = true }, "config.json is broken", all, 9},
 	} {
-		for _, args := range [][]string{{"profile", "rm", "a", "b"}, {"logout", "--all", "--json"}} {
-			t.Run(c.name+" "+args[0], func(t *testing.T) {
+		for _, args := range [][]string{{"profile", "rm", "a"}, {"--profile", "a", "logout"}} {
+			t.Run(c.name+" "+args[len(args)-1], func(t *testing.T) {
 				s := newSignOut(t)
 				duringQuestion(t, func() { c.change(s.b, s) })
 				r := s.run("y\n", args...)
 				if r.err == nil || r.stdout != "" {
 					t.Fatalf("stdout %q, %v", r.stdout, r.err)
 				}
-				wantText(t, r.err.Error(), []string{"nothing is removed: ", c.want, "Run the command again"}, nil)
+				wantText(t, r.err.Error(), []string{"a: the profile is not removed: ", c.want, "Run the command again"}, nil)
 				s.want("a c b", c.links, c.dens)
 			})
 		}
 	}
+}
+
+// The removal of one profile takes time. The commands count again before each profile, also when they did not ask.
+// They keep a profile with something new, and go on with the others.
+func TestSignOutCountsAgainBeforeEachProfile(t *testing.T) {
+	newDen := func(s *signOutCase) { s.b.dens = append(s.b.dens, denOf("lb1", "new")) }
+	noDens := func(s *signOutCase) {
+		s.b.dens = slices.DeleteFunc(s.b.dens, func(d model.Den) bool {
+			return slices.Contains([]string{"la1", "la2", "lb1"}, d.Labels[backend.LabelLink])
+		})
+	}
+	rm := []string{"profile", "rm", "a", "b", "c"}
+	const removed = "Removed profile a.\nRemoved profile c.\n"
+	for _, c := range []struct {
+		name     string
+		args     []string
+		before   func(*signOutCase) // before the command
+		onDelete func(*signOutCase) // while the hub removes profile a
+		stdout   string
+		want     string // "": b goes too
+		links    string
+		dens     int
+	}{
+		{"new den after a yes", rm, nil, newDen, removed, "link lb1 (", "lb1 lm1", 7},
+		{"new den without a question", rm, noDens, newDen, removed, "link lb1 (", "lb1 lm1", 6},
+		{"new link", rm, nil, func(s *signOutCase) { s.b.links = append(s.b.links, signOutLink("lb2", "New", "b", signOutRelay)) }, removed, "link lb2 (", "lb1 lm1 lb2", 6},
+		{"dens not known now", rm, nil, func(s *signOutCase) { s.b.runnerOff = true }, removed, "cannot count the dens", "lb1 lm1", 6},
+		{"logout", []string{"logout", "--all", "--json"}, nil, newDen, "{\n  \"signed_out\": [\n    \"a\",\n    \"c\"\n  ]\n}\n", "link lb1 (", "lb1 lm1", 7},
+		{"--yes", append(slices.Clone(rm), "--yes"), nil, newDen, "Removed profile a.\nRemoved profile b.\nRemoved profile c.\n", "", "lm1", 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSignOut(t)
+			stdin := ""
+			if c.before != nil {
+				c.before(s)
+			} else if c.want != "" {
+				onTerminal(t)
+				stdin = "y\n"
+			}
+			s.onDelete = func(profile string) {
+				if profile == "a" {
+					c.onDelete(s)
+				}
+			}
+			r := s.run(stdin, c.args...)
+			if r.stdout != c.stdout {
+				t.Errorf("stdout = %q", r.stdout)
+			}
+			if c.want == "" {
+				must(t, r)
+				if n := s.reads.Load(); n != 0 {
+					t.Errorf("%d reads of the links", n)
+				}
+				s.want("", c.links, c.dens)
+				return
+			}
+			if r.err == nil {
+				t.Fatal("no error")
+			}
+			wantText(t, r.err.Error(), []string{"b: the profile is not removed: ", c.want, "Run the command again"}, []string{"a: ", "c: "})
+			s.want("b", c.links, c.dens)
+		})
+	}
+	t.Run("first profile", func(t *testing.T) {
+		s := newSignOut(t)
+		duringQuestion(t, func() { s.b.dens = append(s.b.dens, denOf("la1", "new")) })
+		r := s.run("y\n", "profile", "rm", "a", "b")
+		if r.err == nil || r.stdout != "Removed profile b.\n" {
+			t.Fatalf("stdout %q, %v", r.stdout, r.err)
+		}
+		s.want("a c", "la1 la2 la3 lm1", 9)
+	})
 }
 
 // Fewer dens or links, a new link of another profile, and a number that was not known do not stop the sign-out.
@@ -400,13 +506,15 @@ func TestSignOutGoesOnAfterYes(t *testing.T) {
 
 // Team and profile names can come from a relay: they must not change what the terminal shows.
 func TestSignOutShowsNamesAsText(t *testing.T) {
-	name := "z\x1b[2J\x1b[H" + strings.Repeat("x", 100) + "@relay.example.com"
-	shown := `z\x1b[2J\x1b[H` + strings.Repeat("x", 100) + "@relay.example.com"
+	// The no-break spaces look like normal ones, and a profile name can hold them.
+	name := "z\x1b[2J)?\u00a0No\u00a0den\u00a0goes\"(" + strings.Repeat("x", 100) + "@relay.example.com"
+	quoted := `"z\x1b[2J)?\u00a0No\u00a0den\u00a0goes\"(` + strings.Repeat("x", 100) + `@relay.example.com"`
+	shown := "z\\x1b[2J)?\u00a0No\u00a0den\u00a0goes\"(" + strings.Repeat("x", 100) + "@relay.example.com"
 	setup := func(t *testing.T) *signOutCase {
 		s := newSignOut(t)
 		must(t, runCLI(t, s.home, "password1\n", "login", "--relay", s.relay.URL(), "--email", "ann@example.com", "--name", name))
 		s.b.links[0].Profile = name
-		s.b.links[0].TeamName = "Ops\r\x1b[2KNo dens" + strings.Repeat("x", 100)
+		s.b.links[0].TeamName = "Ops\"). No dens\r\x1b[2K" + strings.Repeat("x", 100)
 		return s
 	}
 	asText := func(t *testing.T, text string, want ...string) {
@@ -416,17 +524,17 @@ func TestSignOutShowsNamesAsText(t *testing.T) {
 		}
 		wantText(t, text, want, nil)
 	}
-	link := `link la1 (team Ops\r\x1b[2KNo dens`
+	link := `link la1 (team "Ops\"). No dens\r\x1b[2Kxxx`
 	t.Run("question", func(t *testing.T) {
 		s := setup(t)
 		r := s.run("", "profile", "rm", name)
 		if r.err == nil {
 			t.Fatal("no refusal")
 		}
-		asText(t, r.err.Error(), link, "… on "+signOutRelay+", profile "+shown+")", "Sign out of profile "+shown+" and remove it?")
+		asText(t, r.err.Error(), link, "x\"… on "+signOutRelay+", profile "+quoted+")", "Sign out of profile "+quoted+" and remove it?")
 		onTerminal(t)
 		r = s.run("n\n", "logout", "--all")
-		asText(t, r.stderr, link, "Sign out of 4 profiles (a, c, b, "+shown+") and remove them?")
+		asText(t, r.stderr, link, `Sign out of 4 profiles ("a", "c", "b", `+quoted+") and remove them?")
 	})
 	t.Run("new den", func(t *testing.T) {
 		s := setup(t)
@@ -435,7 +543,7 @@ func TestSignOutShowsNamesAsText(t *testing.T) {
 		if r.err == nil {
 			t.Fatal("no error")
 		}
-		asText(t, r.err.Error(), link, "profile "+shown+")")
+		asText(t, r.err.Error(), shown+": the profile is not removed: ", link, "profile "+quoted+")")
 	})
 	t.Run("removed", func(t *testing.T) {
 		s := setup(t)
@@ -455,7 +563,7 @@ func TestSignOutShowsNamesAsText(t *testing.T) {
 		s.saveLinks()
 		s.listen = "127.0.0.1:1"
 		r := must(t, s.run("", "--profile", name, "logout"))
-		asText(t, r.stderr, link, "profile "+shown+")")
+		asText(t, r.stderr, link, "profile "+quoted+")")
 		asText(t, r.stdout, "Signed out of "+shown+".\n")
 	})
 }
@@ -512,7 +620,7 @@ func TestSignOutWithoutServer(t *testing.T) {
 	if r.stdout != "" {
 		t.Fatalf("stdout = %q", r.stdout)
 	}
-	wantText(t, r.stderr, []string{"link la1 (team Ops on " + signOutRelay + ", profile a)", "link la2 ", "link la3 ", "and their dens stay", "knoll link rm <link id>"}, []string{"lb1", "lm1", "[y/N]"})
+	wantText(t, r.stderr, []string{`link la1 (team "Ops" on ` + signOutRelay + `, profile "a")`, "link la2 ", "link la3 ", "and their dens stay", "knoll link rm <link id>"}, []string{"lb1", "lm1", "[y/N]"})
 	s.want("b", "la1 la2 la3 lb1 lm1", 9)
 	if ls, err := server.ReadLinks(s.home); err != nil || len(ls) != 5 {
 		t.Fatalf("saved links = %+v, %v", ls, err)

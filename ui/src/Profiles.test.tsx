@@ -161,7 +161,7 @@ describe('remove profile', () => {
     relay_url: 'https://relay.example.org',
     team_id: `t-${id}`,
     team_name: team,
-    node_id: 'n9',
+    node_id: 'n1',
     profile: P,
     connected: true,
     created_at: new Date().toISOString(),
@@ -263,8 +263,6 @@ describe('remove profile', () => {
 
   it.each([
     ['dens', { 'GET /api/v1/nodes/n1/api/v1/dens': unavailable }],
-    ['nodes', { 'GET /api/v1/nodes': unavailable }],
-    ['nodes without this machine', { 'GET /api/v1/nodes': () => json(200, [node({ id: 'n9', ref: 'p:t:n9', local: false, via: 'relay' })]) }],
     ['links', { 'GET /api/v1/links': unavailable }],
   ])('says that the number is not known when the list of %s fails, and still removes', async (_, routes) => {
     const { calls, dialog, confirm } = await openDialog(routes)
@@ -273,6 +271,25 @@ describe('remove profile', () => {
     expect(dialog.textContent).not.toMatch(/no links|no node links|no dens|deletes no den/i)
     fireEvent.click(confirm)
     await waitFor(() => expect(removes(calls)).toBe(1))
+  })
+
+  it('counts the dens when the list of nodes does not answer', async () => {
+    const { dialog } = await openDialog({ 'GET /api/v1/nodes': () => new Promise<Response>(() => {}) })
+    expect(await within(dialog).findByText(/^This deletes 3 dens/)).toBeTruthy()
+  })
+
+  it('does not ask a relay for the dens of a link: their number is not known', async () => {
+    const relayNode = { node_id: 'p:t:n1' }
+    const { calls, dialog } = await openDialog({
+      'GET /api/v1/links': () => json(200, [link('l1', 'Acme'), link('l2', 'Build', relayNode)]),
+      'GET /api/v1/nodes/p%3At%3An1/api/v1/dens': () => json(200, []),
+    })
+    expect(await within(dialog).findByText(/The number of dens is not known/)).toBeTruthy()
+    expect(within(dialog).getAllByRole('listitem').map((x) => x.textContent)).toEqual([
+      'Acme on relay.example.org: 2 dens',
+      'Build on relay.example.org: number of dens not known',
+    ])
+    expect(calls.filter((c) => c.path.endsWith('/dens')).map((c) => c.path)).toEqual(['/api/v1/nodes/n1/api/v1/dens'])
   })
 
   it('says that it deletes no den when the links have none, or when there is no link', async () => {
@@ -296,7 +313,7 @@ describe('links', () => {
     relay_url: 'https://relay.example.org',
     team_id: 't1',
     team_name: 'Acme',
-    node_id: 'n9',
+    node_id: 'n1',
     profile: 'a@x.org@relay.example.org',
     connected: true,
     created_at: new Date().toISOString(),

@@ -293,11 +293,11 @@ func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (
 	l := links[i]
 	dens := densUnknown
 	if hub != nil {
-		dens = countDens(linkDens(ctx, hub), id)
+		dens = countDens(linkDens(ctx, hub, []model.NodeLink{l}), id)
 	} else if n, err := server.LinkDens(ctx, home, id); err == nil {
 		dens = n
 	}
-	warning := densOfLink(dens, fmt.Sprintf("link %s (team %s on %s)", id, dash(l.TeamName), l.RelayURL))
+	warning := densOfLink(dens, visible(fmt.Sprintf("link %s (team %s on %s)", id, label(dash(l.TeamName)), l.RelayURL)))
 	switch dens {
 	case densUnknown:
 		warning += deletesDens("all dens of the link", "them")
@@ -310,25 +310,29 @@ func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (
 	return warning + "To change only the relay URL, use `knoll link set-url`. Remove the link?", nil
 }
 
-// linkDens lists the ids of the dens on this node by link id. nil: not known, for example because the runner is off.
-// The hub names its local node.
-func linkDens(ctx context.Context, hub *apiclient.Client) map[string][]string {
-	nodes, err := hub.Nodes(ctx)
-	if err != nil {
-		return nil
-	}
-	i := slices.IndexFunc(nodes, func(n model.NodeSummary) bool { return n.Via == "local" })
-	if i < 0 {
-		return nil
-	}
-	dens, err := hub.Dens(ctx, apiclient.NodeRef(&nodes[i]))
-	if err != nil {
-		return nil
-	}
+// linkDens lists the ids of the dens of these links on this node, by link id. No entry: not known, for example
+// because the runner is off. The hub sends a request to a relay only for a node ref <profile>:<team>:<node>
+// (hub.ParseRef). So the dens of a node id with ":" are not known, and only the local node answers for each other id.
+func linkDens(ctx context.Context, hub *apiclient.Client, links []model.NodeLink) map[string][]string {
+	nodes := map[string][]model.Den{} // nil: not known
 	ids := map[string][]string{}
-	for _, d := range dens {
-		link := d.Labels[backend.LabelLink]
-		ids[link] = append(ids[link], d.ID)
+	for _, l := range links {
+		dens, ok := nodes[l.NodeID]
+		if !ok && !strings.Contains(l.NodeID, ":") {
+			if list, err := hub.Dens(ctx, l.NodeID); err == nil {
+				dens = emptyIfNil(list)
+			}
+			nodes[l.NodeID] = dens
+		}
+		if dens == nil {
+			continue
+		}
+		ids[l.ID] = []string{}
+		for _, d := range dens {
+			if d.Labels[backend.LabelLink] == l.ID {
+				ids[l.ID] = append(ids[l.ID], d.ID)
+			}
+		}
 	}
 	return ids
 }
@@ -338,10 +342,11 @@ const densUnknown = -1
 
 // countDens is the number of dens of a link in the result of linkDens.
 func countDens(dens map[string][]string, link string) int {
-	if dens == nil {
+	ids, ok := dens[link]
+	if !ok {
 		return densUnknown
 	}
-	return len(dens[link])
+	return len(ids)
 }
 
 // densOfLink tells how many dens the link with this description has.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -276,60 +277,55 @@ func localHub(ctx context.Context) *apiclient.Client {
 }
 
 // confirmSignOut asks before the hub deletes the dens of the links of these profiles. Without a hub (nil)
-// the links stay, and it only says so. After a yes it counts again, see stillCounted.
-// Give the same hub to signOut: a second lookup could find a new server.
-func confirmSignOut(ctx context.Context, cmd *cobra.Command, hub *apiclient.Client, yes bool, targets []profiles.Entry) error {
+// the links stay, and it only says so. Give the same hub to signOut: a second lookup could find a new server.
+// Give the result to signOut too: it is what the command counted, or nil when there is nothing to compare.
+func confirmSignOut(ctx context.Context, cmd *cobra.Command, hub *apiclient.Client, yes bool, targets []profiles.Entry) (*signOutLinks, error) {
 	if len(targets) == 0 {
-		return nil
+		return nil, nil
 	}
 	names := make([]string, 0, len(targets))
+	quoted := make([]string, 0, len(targets))
 	for _, p := range targets {
 		names = append(names, p.Name)
+		quoted = append(quoted, strconv.Quote(p.Name))
 	}
 	if hub == nil {
-		return printKeptLinks(cmd, names)
+		return nil, printKeptLinks(cmd, names)
 	}
 	if yes {
-		return nil
+		return nil, nil
+	}
+	of, question := "the profile", fmt.Sprintf("Sign out of profile %s and remove it?", quoted[0])
+	if len(names) > 1 {
+		of, question = "these profiles", fmt.Sprintf("Sign out of %d profiles (%s) and remove them?", len(names), strings.Join(quoted, ", "))
 	}
 	var warning string
-	asked, readErr := readSignOutLinks(ctx, hub, names)
-	if readErr != nil {
-		of := "the profile"
-		if len(names) > 1 {
-			of = "these profiles"
-		}
-		warning = fmt.Sprintf("Knoll cannot read the node links of this machine (%v), so the number of dens is not known. ", visibleError{readErr}) +
+	counted, err := readSignOutLinks(ctx, hub, names)
+	if err != nil {
+		warning = fmt.Sprintf("Knoll cannot read the node links of this machine (%v), so the number of dens is not known. ", visibleError{err}) +
 			deletesDens("all dens of the links of "+of, "them")
-	} else if warning = asked.warning(); warning == "" {
-		return nil
+	} else if warning = counted.warning(); warning == "" {
+		if len(names) == 1 {
+			return nil, nil // the sign-out follows at once
+		}
+		return counted, nil
 	}
-	question := fmt.Sprintf("Sign out of profile %s and remove it?", visible(names[0]))
-	if len(names) > 1 {
-		question = fmt.Sprintf("Sign out of %d profiles (%s) and remove them?", len(names), visible(strings.Join(names, ", ")))
-	}
-	if err := confirm(cmd, false, warning+question); err != nil || readErr != nil {
-		return err
-	}
-	return asked.stillCounted(ctx, hub, names)
+	return counted, confirm(cmd, false, warning+"This also removes all links of "+of+", so this machine leaves their teams. "+question)
 }
 
-// signOutLinks are the links that go with some profiles, and the ids of their dens by link id (nil: not known).
+// signOutLinks are the links that go with some profiles, and the ids of their dens by link id (no entry: not known).
 type signOutLinks struct {
 	links []model.NodeLink
 	dens  map[string][]string
 }
 
-func readSignOutLinks(ctx context.Context, hub *apiclient.Client, names []string) (signOutLinks, error) {
+func readSignOutLinks(ctx context.Context, hub *apiclient.Client, names []string) (*signOutLinks, error) {
 	links, err := hub.Links(ctx)
 	if err != nil {
-		return signOutLinks{}, err
+		return nil, err
 	}
-	s := signOutLinks{links: linksOf(links, names)}
-	if len(s.links) > 0 {
-		s.dens = linkDens(ctx, hub)
-	}
-	return s, nil
+	links = linksOf(links, names)
+	return &signOutLinks{links, linkDens(ctx, hub, links)}, nil
 }
 
 // linksOf keeps the links that belong to one of these profiles.
@@ -337,27 +333,35 @@ func linksOf(links []model.NodeLink, names []string) []model.NodeLink {
 	return slices.DeleteFunc(links, func(l model.NodeLink) bool { return !slices.Contains(names, l.Profile) })
 }
 
-// profileLinkName describes a link. The name of the team is text of the relay.
+// profileLinkName describes a link. The names can come from a relay, so quotes show where they end.
 func profileLinkName(l model.NodeLink) string {
-	return visible(fmt.Sprintf("link %s (team %s on %s, profile %s)", l.ID, label(dash(l.TeamName)), l.RelayURL, l.Profile))
+	team, cut := []rune(dash(l.TeamName)), ""
+	if len(team) > maxLabel {
+		team, cut = team[:maxLabel], "…"
+	}
+	return fmt.Sprintf("link %s (team %s%s on %s, profile %s)", l.ID, strconv.Quote(string(team)), cut, visible(l.RelayURL), strconv.Quote(l.Profile))
 }
 
 // warning names the links that have dens or an unknown number of them, and the total. "": no den.
-func (s signOutLinks) warning() string {
+func (s *signOutLinks) warning() string {
 	var warning string
-	total := 0
+	named, total, unknown := 0, 0, false
 	for _, l := range s.links {
-		if n := countDens(s.dens, l.ID); n != 0 {
-			warning += densOfLink(n, profileLinkName(l))
-			total += n
+		n := countDens(s.dens, l.ID)
+		if n == 0 {
+			continue
 		}
+		warning += densOfLink(n, profileLinkName(l))
+		named++
+		total += n
+		unknown = unknown || n == densUnknown
 	}
 	switch {
-	case warning == "":
+	case named == 0:
 		return ""
-	case s.dens == nil && len(s.links) == 1:
+	case unknown && named == 1:
 		return warning + deletesDens("all dens of the link", "them")
-	case s.dens == nil:
+	case unknown:
 		return warning + deletesDens("all dens of these links", "them")
 	case total == 1:
 		return warning + deletesDens("it", "it")
@@ -365,27 +369,30 @@ func (s signOutLinks) warning() string {
 	return warning + deletesDens(fmt.Sprintf("these %d dens", total), "them")
 }
 
-// stillCounted fails when the hub now has a link or a den of these profiles that the question did not count:
-// someone can add one while the question is open.
-func (s signOutLinks) stillCounted(ctx context.Context, hub *apiclient.Client, names []string) error {
-	now, err := readSignOutLinks(ctx, hub, names)
+// check fails when the hub now has a link or a den of the profile that the command did not count: someone can
+// add one while the question is open or while another profile goes. s is nil when there is nothing to compare.
+func (s *signOutLinks) check(ctx context.Context, hub *apiclient.Client, profile string) error {
+	if s == nil {
+		return nil
+	}
+	now, err := readSignOutLinks(ctx, hub, []string{profile})
 	if err != nil {
-		return fmt.Errorf("nothing is removed: Knoll cannot read the node links of this machine again (%w). Run the command again", visibleError{err})
+		return fmt.Errorf("the profile is not removed: Knoll cannot read the node links of this machine again (%w). Run the command again", err)
 	}
 	for _, l := range now.links {
 		if !slices.ContainsFunc(s.links, func(o model.NodeLink) bool { return o.ID == l.ID }) {
-			return fmt.Errorf("nothing is removed: %s is new, and the question did not count it. Run the command again", profileLinkName(l))
+			return fmt.Errorf("the profile is not removed: %s is new, and the command did not ask about it. Run the command again", profileLinkName(l))
 		}
-		if s.dens == nil {
+		counted, ok := s.dens[l.ID]
+		if !ok {
 			continue // the question said that the number is not known
 		}
-		if now.dens == nil {
-			return errors.New("nothing is removed: Knoll cannot count the dens of the links again. Run the command again")
+		dens, ok := now.dens[l.ID]
+		if !ok {
+			return fmt.Errorf("the profile is not removed: Knoll cannot count the dens of %s again. Run the command again", profileLinkName(l))
 		}
-		for _, id := range now.dens[l.ID] {
-			if !slices.Contains(s.dens[l.ID], id) {
-				return fmt.Errorf("nothing is removed: %s has a new den, and the question did not count it. Run the command again", profileLinkName(l))
-			}
+		if slices.ContainsFunc(dens, func(id string) bool { return !slices.Contains(counted, id) }) {
+			return fmt.Errorf("the profile is not removed: %s has a new den, and the command did not ask about it. Run the command again", profileLinkName(l))
 		}
 	}
 	return nil
@@ -416,7 +423,11 @@ func printKeptLinks(cmd *cobra.Command, names []string) error {
 
 // signOut ends a profile's session and removes the profile. A running local hub (else nil)
 // does it, so it also deletes the node links that the profile created, with their dens.
-func signOut(ctx context.Context, hub *apiclient.Client, store *profiles.Store, p profiles.Entry) error {
+// counted is the result of confirmSignOut. Each profile needs a new check, because the profile before it can take long.
+func signOut(ctx context.Context, hub *apiclient.Client, store *profiles.Store, p profiles.Entry, counted *signOutLinks) error {
+	if err := counted.check(ctx, hub, p.Name); err != nil {
+		return err
+	}
 	if hub != nil {
 		err := hub.DeleteProfile(ctx, p.Name)
 		if err == nil {
@@ -473,13 +484,14 @@ An API token profile is only removed: revoke the token with "knoll token rm".`,
 				targets = []profiles.Entry{p}
 			}
 			hub := localHub(ctx)
-			if err := confirmSignOut(ctx, cmd, hub, yes, targets); err != nil {
+			counted, err := confirmSignOut(ctx, cmd, hub, yes, targets)
+			if err != nil {
 				return err
 			}
 			var errs []error
 			var done []string
 			for _, p := range targets {
-				if err := signOut(ctx, hub, store, p); err != nil {
+				if err := signOut(ctx, hub, store, p, counted); err != nil {
 					errs = append(errs, signOutError(p.Name, err))
 					// The profile can be gone after an error: the relay did not end the session.
 					if _, err := store.Get(p.Name); !errors.Is(err, profiles.ErrNotFound) {
@@ -726,11 +738,12 @@ func profileCommand() *cobra.Command {
 				}
 			}
 			hub := localHub(ctx)
-			if err := confirmSignOut(ctx, cmd, hub, yes, targets); err != nil {
+			counted, err := confirmSignOut(ctx, cmd, hub, yes, targets)
+			if err != nil {
 				return errors.Join(append(errs, err)...)
 			}
 			for _, p := range targets {
-				if err := signOut(ctx, hub, store, p); err != nil {
+				if err := signOut(ctx, hub, store, p, counted); err != nil {
 					errs = append(errs, signOutError(p.Name, err))
 					continue
 				}
