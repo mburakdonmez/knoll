@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from './App'
 import { LOCAL_TOKEN_KEY, SESSION_TOKEN_KEY } from './api/token'
 import type { NodeSummary, Profile, RelayInfo, Team } from './api/types'
@@ -100,6 +100,17 @@ const path = () => window.location.pathname
 const selected = () => screen.getByRole('tab', { selected: true })
 /** False: the page called preventDefault. */
 const press = (key: string, modifier?: string) => fireEvent.keyDown(selected(), modifier ? { key, [modifier]: true } : { key })
+/** Tab i is the only selected tab, and the only one that the Tab key can reach. */
+const expectSelected = (i: number) => {
+  const all = screen.getAllByRole('tab')
+  expect(all.map((t) => [t.getAttribute('aria-selected'), t.tabIndex])).toEqual(all.map((_, k) => (k === i ? ['true', 0] : ['false', -1])))
+}
+/** Back (-1) or Forward (1) to the address of a tab. */
+const travel = async (by: 1 | -1, to: string) => {
+  act(() => window.history.go(by))
+  await waitFor(() => expect(selected().getAttribute('href')).toBe(to))
+  expect(path()).toBe(to)
+}
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -152,4 +163,111 @@ describe.each(PAGES)('the tab keys of the %s page', (_, page) => {
     expect(path()).toBe(base + segment)
     expect(selected().getAttribute('href')).toBe(`${base}/${tabs[i]}`)
   })
+
+  it('move the focus to the selected tab, and Back and Forward too', async () => {
+    await open(page, `${base}/${tabs[0]}`)
+    selected().focus()
+    for (const [key, i] of [
+      ['ArrowRight', 1],
+      ['ArrowLeft', 0],
+      ['End', last],
+      ['Home', 0],
+    ] as const) {
+      fireEvent.keyDown(document.activeElement!, { key })
+      expectSelected(i)
+      expect(document.activeElement).toBe(selected())
+    }
+    await travel(-1, `${base}/${tabs[last]}`)
+    expect(document.activeElement).toBe(selected())
+    await travel(1, `${base}/${tabs[0]}`)
+    expect(document.activeElement).toBe(selected())
+  })
+})
+
+describe.each(PAGES)('the tabs of the %s page', (_, page) => {
+  const { base, tabs } = page
+  const last = tabs.length - 1
+
+  it.each([
+    ['no tab', ''],
+    ['an unknown tab', '/nope'],
+    ['the tab', `/${tabs[0]}`],
+  ])('add no history entry for a click on the selected tab, with %s in the address', async (_, segment) => {
+    await open(page, base + segment)
+    const push = vi.spyOn(window.history, 'pushState')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    // False: the browser does not load the address of the link.
+    expect(fireEvent.click(selected())).toBe(false)
+    expect(push).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+    expect(path()).toBe(base + segment)
+    expectSelected(0)
+    fireEvent.click(screen.getAllByRole('tab')[1])
+    fireEvent.click(selected())
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(path()).toBe(`${base}/${tabs[1]}`)
+    expectSelected(1)
+  })
+
+  it.each([{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { button: 1 }])('leave a %o click on the selected tab to the browser', async (how) => {
+    await open(page, base)
+    // jsdom does not open tabs: it only matters that the page did not take the click.
+    let taken: boolean | undefined
+    const after = (e: MouseEvent) => {
+      taken = e.defaultPrevented
+      e.preventDefault()
+    }
+    window.addEventListener('click', after, { once: true })
+    fireEvent.click(selected(), how)
+    expect(taken).toBe(false)
+  })
+
+  it.each([
+    ['the first load', ''],
+    ['a reload', `/${tabs[last]}`],
+  ])('do not take the focus on %s', async (_, segment) => {
+    await open(page, base + segment)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('do not take the focus from another place on Back', async () => {
+    await open(page, `${base}/${tabs[0]}`)
+    fireEvent.click(screen.getAllByRole('tab')[1])
+    const outside = within(screen.getByRole('navigation', { name: 'Main' })).getAllByRole('link')[0]
+    outside.focus()
+    await travel(-1, `${base}/${tabs[0]}`)
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('scroll the strip to the selected tab, on load and after a key', async () => {
+    // jsdom has no layout: a strip of 200 px, and tabs of 90 px that move with its scroll position.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const strip = this.closest('[role=tablist]')
+      if (!strip) return new DOMRect()
+      if (this === strip) return new DOMRect(15, 0, 200, 40)
+      return new DOMRect(15 + 90 * [...strip.children].indexOf(this) - strip.scrollLeft, 0, 90, 40)
+    })
+    await open(page, `${base}/${tabs[last]}`)
+    const strip = screen.getByRole('tablist')
+    expect(strip.scrollLeft).toBe(90 * tabs.length - 200)
+    press('Home')
+    expect(strip.scrollLeft).toBe(0)
+    press('End')
+    expect(strip.scrollLeft).toBe(90 * tabs.length - 200)
+  })
+})
+
+it('a click on the Plan tab keeps the billing address of the team page', async () => {
+  const [, team] = PAGES[2]
+  const withPlan: Team = { ...TEAM, plan: { ...TEAM.plan, name: 'free' } }
+  await open(
+    { ...team, tabs: [...team.tabs, 'plan'], routes: { ...team.routes, 'GET /api/v1/teams/t1': () => json(200, withPlan) } },
+    '/teams/t1/billing',
+  )
+  const push = vi.spyOn(window.history, 'pushState')
+  expect(selected().textContent).toBe('Plan')
+  expect(fireEvent.click(selected())).toBe(false)
+  expect(push).not.toHaveBeenCalled()
+  expect(path()).toBe('/teams/t1/billing')
+  expectSelected(5)
 })
