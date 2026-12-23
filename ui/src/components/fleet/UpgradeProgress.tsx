@@ -135,11 +135,16 @@ function LocalProgress({ to }: { to?: string }) {
   const updates = useUpdates()
   const st = updates?.status
   const setFast = updates?.setFast
+  // The first end state stays: the status goes on, for example to ready when the job that stopped the install ended.
+  const [end, setEnd] = useState<UpgradePhase | null>(null)
+  const ended = end !== null
   useEffect(() => {
+    if (ended) return
     setFast?.(true)
     return () => setFast?.(false)
-  }, [setFast])
-  const phase = localPhase(st, !!updates?.error, to)
+  }, [setFast, ended])
+  const phase = end ?? localPhase(st, !!updates?.error, to)
+  if (!ended && ENDED.includes(phase.kind)) setEnd(phase)
   return <UpgradeProgressBody name="Knoll" to={to ?? st?.latest} phase={phase} />
 }
 

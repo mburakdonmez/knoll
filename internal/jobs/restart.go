@@ -90,8 +90,9 @@ func hoursMinutes(d time.Duration) string {
 	return unit(m/60, "hour") + " " + unit(m%60, "minute")
 }
 
-// waitMemory is how long an UpdateWait lasts after its last refusal: an old one must not cancel new jobs without a word.
-const waitMemory = 24 * time.Hour
+// waitMemory is how long an UpdateWait lasts after its last refusal: a user who quits the desktop app only some times a
+// week still gets the update. An older refusal must not cancel new jobs without a word.
+const waitMemory = 7 * 24 * time.Hour
 
 // UpdateWait is the wait of one update for jobs. Its first refusal starts the time, and the update waits RestartLimit
 // from there, whatever jobs come: neither a new job nor a gap between two jobs starts the time again. So nobody who can

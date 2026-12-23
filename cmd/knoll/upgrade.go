@@ -64,7 +64,8 @@ of a den image. Wait until the job ends, or cancel it with
 ` + "`knoll job cancel`" + `. The upgrade waits at most 6 hours, from the first refusal.
 After that, it runs and the restart cancels the job. A node with
 Knoll 0.3.1 or older refuses only for a runtime job. The Knoll of this machine
-(knoll serve or the app) looks at all jobs of such a node first.`,
+(knoll serve or the app) looks at the other jobs of such a node first. It cannot see
+a clone of a den that your team may not see: the restart cancels that clone.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
@@ -96,7 +97,7 @@ Knoll 0.3.1 or older refuses only for a runtime job. The Knoll of this machine
 			if target != "" {
 				question = fmt.Sprintf("Upgrade node %s from %s to v%s?", n.Name, vVersion(n.Version), target)
 			}
-			noteWaitOver(cmd.ErrOrStderr(), n.Update)
+			noteWaitOver(cmd.ErrOrStderr(), nodeUpdate(ctx, c, n))
 			if err := confirm(cmd, yes, question); err != nil {
 				return err
 			}
@@ -368,9 +369,19 @@ func runRelayUpgrade(cmd *cobra.Command, yes bool, node string) error {
 	return nil
 }
 
+// nodeUpdate is the update status that the node itself gives: an older relay drops the new fields from its node list. The
+// list still has the wait that the local hub keeps for an older node.
+func nodeUpdate(ctx context.Context, c *apiclient.Client, n *model.NodeSummary) *model.UpdateStatus {
+	info, err := c.NodeInfo(ctx, apiclient.NodeRef(n))
+	if err != nil || info.Update == nil || info.Update.WaitsUntil == nil && !info.Update.NoRestart {
+		return n.Update
+	}
+	return info.Update
+}
+
 // noteWaitOver tells the user before the question that the upgrade does not wait for jobs any more.
 func noteWaitOver(w io.Writer, st *model.UpdateStatus) {
-	if st != nil && st.WaitsUntil != nil && !time.Now().Before(*st.WaitsUntil) {
+	if st != nil && !st.NoRestart && st.WaitsUntil != nil && !time.Now().Before(*st.WaitsUntil) {
 		fmt.Fprintln(w, jobs.WaitOver+".")
 	}
 }

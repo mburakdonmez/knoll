@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { upgradeRefusal, type UpgradeRefusal } from '../../api/client'
 import type { Job } from '../../api/types'
+import { useApp } from '../../app-context'
+import { usePoll } from '../../hooks/usePoll'
 import { openJobsPanel, restartJobs, useJobs, waitLeft } from '../../lib/jobs'
 import { onUpgradeOpen, type UpgradeOpen, type UpgradeTarget, type UpgradeView } from '../../lib/upgrade'
 import { versionLabel } from '../../lib/updates'
@@ -100,17 +102,24 @@ function Confirm({ target, onShowJobs }: { target: UpgradeTarget; onShowJobs: ()
       {target.notes.map((n) => (
         <p key={n}>{n}</p>
       ))}
-      {target.jobsRef && <RestartJobs nodeRef={target.jobsRef} waitsUntil={target.waitsUntil} onShowJobs={onShowJobs} />}
+      {target.jobsRef && <RestartJobs nodeRef={target.jobsRef} remote={target.kind === 'node'} waitsUntil={target.waitsUntil} onShowJobs={onShowJobs} />}
     </div>
   )
 }
 
-/** The jobs of the target that its restart cancels, what to do, and the limit of the wait. Nothing without such a job. */
-function RestartJobs({ nodeRef, waitsUntil, onShowJobs }: { nodeRef: string; waitsUntil?: string; onShowJobs: () => void }) {
+/**
+ * The jobs of the target that its restart cancels, what to do, and the limit of the wait. Nothing without such a job.
+ * remote: the status comes from the node list. An older relay drops waits_until and no_restart from it, so the dialog
+ * asks the node itself, one time.
+ */
+function RestartJobs({ nodeRef, remote, waitsUntil, onShowJobs }: { nodeRef: string; remote: boolean; waitsUntil?: string; onShowJobs: () => void }) {
+  const { client } = useApp()
   const jobs = useJobs()
   const { waits, stuck } = restartJobs(jobs?.forNode(nodeRef) ?? [])
-  if (waits.length + stuck.length === 0) return null
-  const left = waitLeft(waitsUntil)
+  const ask = remote && waits.length + stuck.length > 0
+  const node = usePoll(async (signal) => (ask ? (await client.node(nodeRef, signal)).update : undefined), 0, `restart-jobs:${nodeRef}:${ask}`)
+  if (waits.length + stuck.length === 0 || node.data?.no_restart) return null
+  const left = waitLeft(node.data?.waits_until ?? waitsUntil)
   const one = waits.length === 1
   return (
     <div className="callout warn small" role="status" data-testid="upgrade-jobs">

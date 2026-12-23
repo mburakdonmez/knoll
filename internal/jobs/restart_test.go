@@ -73,7 +73,7 @@ func TestWaitReason(t *testing.T) {
 }
 
 // The first refusal starts the wait of an update. More refusals and gaps between them do not start it again. The wait ends
-// with the version, and 24 hours after the last refusal.
+// with the version, and 7 days after the last refusal.
 func TestUpdateWait(t *testing.T) {
 	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	at := func(h float64) time.Time { return start.Add(time.Duration(h * float64(time.Hour))) }
@@ -94,8 +94,8 @@ func TestUpdateWait(t *testing.T) {
 	}{
 		{"below the limit", "0.3.1", 5.99, false},
 		{"at the limit", "0.3.1", 6, true},
-		{"24 hours after the last refusal", "0.3.1", 29.9, true},
-		{"later", "0.3.1", 30, false},
+		{"7 days after the last refusal", "0.3.1", 173.9, true},
+		{"later", "0.3.1", 174, false},
 		{"after the update", "0.3.2", 7, false},
 		{"a clock that went back", "0.3.1", -1, false},
 	} {
@@ -103,10 +103,10 @@ func TestUpdateWait(t *testing.T) {
 			t.Errorf("%s: over %v", tt.name, got)
 		}
 	}
-	if end := w.Refuse("0.3.1", at(31)); !end.Equal(at(37)) {
-		t.Errorf("a refusal after a day starts the wait again: %v", end)
+	if end := w.Refuse("0.3.1", at(175)); !end.Equal(at(181)) {
+		t.Errorf("a refusal after 7 days starts the wait again: %v", end)
 	}
-	if end := w.Refuse("0.3.2", at(32)); !end.Equal(at(38)) {
+	if end := w.Refuse("0.3.2", at(176)); !end.Equal(at(182)) {
 		t.Errorf("a refusal of another version starts the wait again: %v", end)
 	}
 }

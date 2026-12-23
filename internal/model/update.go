@@ -56,7 +56,7 @@ type UpdateStatus struct {
 	LastCheckAt *time.Time `json:"last_check_at,omitempty"`
 	Error       string     `json:"error,omitempty"`
 	// WaitsUntil: a job made the update wait, and the update waits until this time at most. From then on, the next
-	// try runs it, and the restart cancels the jobs that still run. Absent: no update waited in the last 24 hours.
+	// try runs it, and the restart cancels the jobs that still run. Absent: no update waited in the last 7 days.
 	WaitsUntil *time.Time `json:"waits_until,omitempty"`
 	// NoRestart: an update of this installation restarts no Knoll, so it cancels no job and does not wait for one. The
 	// method does not tell it: Knoll restarts some services by itself. Absent from Knoll 0.3.1 and older.

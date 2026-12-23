@@ -147,6 +147,28 @@ describe('version skew', () => {
     expect(jobs.textContent).toContain('The restart cancels “Build Desktop image” (waiting).')
   })
 
+  // A v0.3.1 relay drops waits_until and no_restart from its node list: the confirm reads them from the node.
+  it.each([
+    { name: 'a wait that is over', own: { waits_until: '2026-01-01T10:00:00Z' }, text: 'waited 6 hours for jobs and does not wait longer' },
+    { name: 'no restart', own: { no_restart: true }, text: null },
+  ])('the confirm reads from the node: $name', async ({ own, text }) => {
+    const node = summary({ version: '0.3.2', api_features: ['jobs', 'upgrade'], update: { latest: '0.3.3' } as never })
+    const now = new Date().toISOString()
+    const calls = app('/nodes/' + encodeURIComponent(REF) + '/runtimes', node, {
+      [`GET ${API}/jobs`]: () => json(200, [job({ started_at: now, created_at: now })]),
+      [`GET ${API}/node`]: () => json(200, info({ ...node, update: { latest: '0.3.3', ...own } as never })),
+    })
+    const section = await screen.findByRole('region', { name: 'Preparation' })
+    await screen.findByLabelText(/^Jobs.*1/)
+    const reads = () => calls.filter((c) => c.path === `${API}/node`).length
+    const before = reads()
+    fireEvent.click(within(section).getByRole('button', { name: /Upgrade/ }))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    if (text) await waitFor(() => expect(within(dialog).getByTestId('upgrade-jobs').textContent).toContain(text))
+    else await waitFor(() => expect(within(dialog).queryByTestId('upgrade-jobs')).toBeNull())
+  })
+
   it('a refusal shows its reason in the dialog, never a command, and nothing in the row', async () => {
     const node = summary({ version: '0.2.3', update: { latest: '0.2.4' } as never, ready: true, engines: [nodeEngine()] })
     app('/nodes', node, {

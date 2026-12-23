@@ -7,7 +7,7 @@ import { usePoll } from '../hooks/usePoll'
 import { useSecretsNav } from '../hooks/useSecretSources'
 import { useJobsPanelOpen } from '../lib/jobs'
 import { applyTheme, storedTheme, type ThemeChoice } from '../lib/theme'
-import { showUpdateBadge, UpdatesContext, useUpdates, versionLabel, type UpdatesState } from '../lib/updates'
+import { showUpdateBadge, updateWaits, UpdatesContext, useUpdates, versionLabel, type UpdatesState } from '../lib/updates'
 import { ArrowUpIcon, AutoThemeIcon, MenuIcon, MoonIcon, SunIcon } from './Icons'
 import { JobsButton, JobsPanel } from './jobs/JobsPanel'
 import { UpgradeDialogHost } from './fleet/UpgradeDialog'
@@ -43,22 +43,25 @@ export function Layout({ children }: { children: ReactNode }) {
   return me.context === 'local' ? <UpdatesProvider>{shell}</UpdatesProvider> : shell
 }
 
-/** Polls the self-update status: every 60 s, every second while the settings card asks for it. */
+/** Polls the self-update status: every 60 s, every 5 s while an update waits for a job, every second while a view asks for it. */
 function UpdatesProvider({ children }: { children: ReactNode }) {
   const { client } = useApp()
   const [fast, setFast] = useState(false)
   const [missing, setMissing] = useState(false)
+  const [waits, setWaits] = useState(false)
   const poll = usePoll(
     async (signal) => {
       try {
-        return await client.updates(signal)
+        const s = await client.updates(signal)
+        setWaits(updateWaits(s))
+        return s
       } catch (err) {
         // A server without self-update: stop asking.
         if (isApiError(err, 'not_found')) setMissing(true)
         throw err
       }
     },
-    missing ? 0 : fast ? 1000 : 60_000,
+    missing ? 0 : fast ? 1000 : waits ? 5000 : 60_000,
     'updates',
   )
   const { data, error, reload, mutate } = poll

@@ -121,10 +121,10 @@ func (m *Manager) installWith(mode runMode) installFunc {
 			}
 		}
 		release := func() {}
-		if m.restarts(mode) {
-			var err error
-			if release, err = m.hold(ctx); err != nil {
-				return m.wait(id, err)
+		if m.restarts(ctx, mode) {
+			var w *waiting
+			if release, w = m.hold(ctx); w != nil {
+				return m.wait(w)
 			}
 		}
 		if err := m.startRun(id, mode, root); err != nil {
@@ -147,9 +147,7 @@ func (m *Manager) releaseAfter(id string, release func()) {
 	t := time.NewTicker(followPoll)
 	defer t.Stop()
 	for {
-		f, err := ReadRun(m.cfg.Home, id)
-		if err != nil || f.Run.State != model.UpdateRunRunning || f.UpdaterPID > 0 && !ProcessAlive(f.UpdaterPID) ||
-			f.UpdaterPID == 0 && time.Since(begun) > updaterStartWait {
+		if m.updaterEnded(id, begun) {
 			release()
 			return
 		}
@@ -159,6 +157,13 @@ func (m *Manager) releaseAfter(id string, release func()) {
 		case <-t.C:
 		}
 	}
+}
+
+// updaterEnded reports whether run id has no updater any more, or none that started since begun.
+func (m *Manager) updaterEnded(id string, begun time.Time) bool {
+	f, err := ReadRun(m.cfg.Home, id)
+	return err != nil || f.Run.State != model.UpdateRunRunning || f.UpdaterPID > 0 && !ProcessAlive(f.UpdaterPID) ||
+		f.UpdaterPID == 0 && time.Since(begun) > updaterStartWait
 }
 
 // startRun writes the run file of the prepared update and starts the updater. root is the root step of a system install.

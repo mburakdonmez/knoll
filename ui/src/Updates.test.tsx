@@ -207,6 +207,23 @@ describe('updates card', () => {
     expect(within(dialog).getByTestId('upgrade-progress').textContent).toContain(reason)
     expect(within(c).getByTestId('update-waits').textContent).toContain(reason)
     expect(within(c).getByRole('button', { name: 'Update now' })).toBeTruthy()
+
+    // The job ends: the card loses the reason in a few seconds, and the open view keeps its end.
+    st = status({ state: 'ready' })
+    await waitFor(() => expect(within(c).queryByTestId('update-waits')).toBeNull(), { timeout: 8000 })
+    expect(within(dialog).getByTestId('upgrade-progress').dataset.phase).toBe('failed')
+    expect(within(dialog).getByTestId('upgrade-progress').textContent).toContain(reason)
+  }, 15_000)
+
+  // Knoll restarts this service itself, so its update waits for a job too. Then the card must still offer it.
+  it.each([
+    { name: 'that waits', over: { state: 'error', error: 'The job runs.', waits_until: new Date(Date.now() + 3_600_000).toISOString() }, button: true },
+    { name: 'that is downloaded', over: { state: 'ready' }, button: true },
+    { name: 'that is installed', over: { state: 'ready', installed: true }, button: false },
+  ] as { name: string; over: Partial<UpdateStatus>; button: boolean }[])('offers the update of a service $name: $button', async ({ over, button }) => {
+    localApp('/settings', { 'GET /api/v1/updates': () => json(200, status({ method: 'service', ...over })) })
+    const offer = await within(await card()).findByTestId('update-offer')
+    expect(within(offer).queryByRole('button', { name: 'Install' }) !== null).toBe(button)
   })
 
   it('updates Homebrew with the same button, and shows no command to copy', async () => {
@@ -453,6 +470,8 @@ describe('update badge', () => {
     ['ready in auto mode with method deb', { mode: 'auto', method: 'deb', state: 'ready' }, false],
     ['available in auto mode with method service', { mode: 'auto', method: 'service' }, true],
     ['available in ask mode with method homebrew', { method: 'homebrew' }, true],
+    ['waits for a job', { state: 'error', error: 'The job runs.', waits_until: '2026-10-27T12:00:00Z' }, true],
+    ['failed', { state: 'error', error: 'No space.' }, false],
     ['idle', { state: 'idle', latest: '0.2.0' }, false],
     ['downloading', { state: 'downloading' }, false],
   ]

@@ -565,7 +565,7 @@ function UpdateOffer({ status }: { status: UpdateStatus }) {
 function UpdateAction({ status }: { status: UpdateStatus }) {
   const { client } = useApp()
   const target = useLocalUpgrade()
-  const installs = INSTALLING_METHODS.includes(status.method) || (status.method === 'service' && status.state === 'available')
+  const installs = INSTALLING_METHODS.includes(status.method) || status.method === 'service'
   const waitsForRestart = status.installed && status.method !== 'self'
   if (installs && !waitsForRestart && offersUpdate(status)) {
     return <UpgradeButton target={target} small />

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -204,17 +205,16 @@ func TestInstalledUpdateWaitsForJobs(t *testing.T) {
 
 // A job starts while the update downloads: nothing restarts, and the error names the job. The state is error, so a
 // client that follows the update ends, also an older one. The download stays, also after a check. The reason goes with
-// the job, and the next click installs the update.
+// the job, but not in the first 5 seconds, and the next click installs the update.
 func TestJobStartsDuringTheDownload(t *testing.T) {
 	s := newCLISetup(t)
 	q := newWaitQueue(t)
 	cfg := s.config()
-	cfg.FirstCheck, cfg.Jobs, cfg.Restart = time.Hour, q.Queue, s.restart
+	cfg.FirstCheck, cfg.Jobs, cfg.Restart, cfg.Now = time.Hour, q.Queue, s.restart, q.now
 	hub := &hubFiles{repo: s.repo, rel: s.repo.find("v0.2.91")}
 	s.repo.token = "ghp_private" // the job reads the files of the hub, so the test sees the download
 	m := New(cfg)
 	defer m.Close()
-	m.waitPoll = 5 * time.Millisecond
 	var end func()
 	files := func(ctx context.Context, name string) (io.ReadCloser, int64, error) {
 		if name == s.plan.Asset(v0291) {
@@ -229,7 +229,7 @@ func TestJobStartsDuringTheDownload(t *testing.T) {
 	j := q.end(res.Job.ID)
 	st := m.Status()
 	for what, text := range map[string]string{"job": j.Error, "status": st.Error} {
-		if !strings.Contains(text, `"Build Desktop image"`) || !strings.Contains(text, "ready to install") {
+		if !strings.Contains(text, `"Build Desktop image"`) || !strings.HasSuffix(text, ". The update is downloaded") {
 			t.Errorf("the %s does not name the job: %q", what, text)
 		}
 	}
@@ -241,7 +241,18 @@ func TestJobStartsDuringTheDownload(t *testing.T) {
 		t.Fatalf("after a check: %+v", st)
 	}
 	end()
-	waitFor(t, "the end of the reason", func() bool { st := m.Status(); return st.State == model.UpdateReady && st.Error == "" })
+	if st := m.Status(); st.State != model.UpdateError || !strings.Contains(st.Error, `"Build Desktop image"`) {
+		t.Fatalf("a client that polls does not see the reason: %+v", st)
+	}
+	q.forward(time.Hour)
+	_, end = q.block(model.JobDenClone, "Clone dev to dev-copy")
+	if st := m.Status(); st.State != model.UpdateError || !strings.HasPrefix(st.Error, "A den clone runs") || !strings.Contains(st.Error, "at most 5 hours.") {
+		t.Fatalf("the reason is not the job that blocks now: %+v", st)
+	}
+	end()
+	if st := m.Status(); st.State != model.UpdateReady || st.Error != "" {
+		t.Fatalf("the reason stays after the job: %+v", st)
+	}
 	res, err = m.Upgrade(context.Background(), Request{By: ByNode, Version: v0291, Files: files})
 	if err != nil {
 		t.Fatal(err)
@@ -374,7 +385,7 @@ func TestAdoptedRunDoesNotHoldTheQueue(t *testing.T) {
 }
 
 // Auto mode with the .deb: the root helper restarts knoll.service after the install, so the install waits for an
-// image job, and a later check installs the update.
+// image job, and the first check without a job installs the update.
 func TestAutoDebWaitsForJobs(t *testing.T) {
 	s := newPkgSetup(t, debTestPlan)
 	h := &debHelper{sock: rootSocket(t)}
@@ -403,7 +414,7 @@ func TestAutoDebWaitsForJobs(t *testing.T) {
 	if got := h.installed(); len(got) != 0 || j.State == model.JobDone {
 		t.Fatalf("installed %q under a build: %+v", got, j)
 	}
-	if !strings.Contains(j.Error, `"Build Desktop image"`) || !strings.Contains(j.Error, "A later check installs the update") {
+	if !strings.Contains(j.Error, `"Build Desktop image"`) || !strings.Contains(j.Error, "The update is downloaded") {
 		t.Fatalf("job %+v", j)
 	}
 	end()
@@ -528,7 +539,7 @@ func TestUpgradeWaitsAtMostTheLimit(t *testing.T) {
 }
 
 // The wait is a file: a new process goes on with it (the desktop app quits between two tries). It ends with the version,
-// and 24 hours after the last refusal, so an old refusal does not cancel a new job.
+// and 7 days after the last refusal, so an old refusal does not cancel a new job.
 func TestWaitOutlivesTheProcess(t *testing.T) {
 	s := newCLISetup(t)
 	q := newWaitQueue(t)
@@ -562,9 +573,9 @@ func TestWaitOutlivesTheProcess(t *testing.T) {
 	if err := m.waits(context.Background()); err != nil {
 		t.Fatalf("after the limit: %v", err)
 	}
-	q.forward(2 * time.Hour)
+	q.forward(7 * 24 * time.Hour)
 	q.block(model.JobDenClone, "Clone dev to dev-copy")
-	if got := refused(m); !got.After(first.Add(24 * time.Hour)) {
+	if got := refused(m); !got.After(first.Add(7 * 24 * time.Hour)) {
 		t.Fatalf("an old refusal still counts: %v", got)
 	}
 }
@@ -630,17 +641,269 @@ func startsDuringDownload(t *testing.T, s *cliSetup, q *waitQueue, by Caller, ch
 		t.Fatal(err)
 	}
 	why = q.end(res.Job.ID).Error
+	s.repo.token = ""
 	return m, end, why
 }
 
-// A relay host installs only when its operator asks, so its refusal does not promise a later check.
-func TestRelayHostDoesNotPromiseACheck(t *testing.T) {
+// No later check is sure: a relay host has none, and a check can fail. So the reason does not promise one, also in auto mode.
+func TestWaitDoesNotPromiseACheck(t *testing.T) {
 	for _, relay := range []bool{true, false} {
 		s := newCLISetup(t)
 		by := map[bool]Caller{true: ByRelay, false: ByNode}[relay]
 		_, _, why := startsDuringDownload(t, s, newWaitQueue(t), by, func(c *Config) { c.RelayHost = func() bool { return relay } })
-		if strings.Contains(why, "A later check installs the update") == relay || !strings.Contains(why, `"Build Desktop image"`) {
+		if strings.Contains(why, "check") || !strings.Contains(why, `"Build Desktop image"`) || !strings.Contains(why, "then update again") {
 			t.Errorf("relay host %v: %q", relay, why)
+		}
+	}
+}
+
+// runs is a Config.StartUpdater whose updater runs until the test ends it: it sends the id of each run.
+func (s *cliSetup) runs(started chan<- string) func(string, string) error {
+	return func(_, id string) error {
+		f, err := ReadRun(s.home, id)
+		if err != nil {
+			return err
+		}
+		f.UpdaterPID = os.Getpid()
+		defer func() { started <- id }()
+		return WriteRun(s.home, f)
+	}
+}
+
+func updateJob(t *testing.T, q *waitQueue) string {
+	t.Helper()
+	js := q.List()
+	i := slices.IndexFunc(js, func(j model.Job) bool { return j.Kind == model.JobAppUpdate })
+	if i < 0 {
+		t.Fatalf("no update job: %+v", js)
+	}
+	return js[i].ID
+}
+
+// Retry of the job that waited is an update like each other: it owns the state until its end, so no second one starts.
+func TestRetryOfAWaitingUpdate(t *testing.T) {
+	s := newCLISetup(t)
+	q := newWaitQueue(t)
+	started := make(chan string, 4)
+	m, end, _ := startsDuringDownload(t, s, q, ByNode, func(c *Config) { c.Now, c.StartUpdater = q.now, s.runs(started) })
+	end()
+	id := updateJob(t, q)
+	if _, err := q.Retry(id); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	q.forward(time.Minute)
+	if st := m.Status(); st.State != model.UpdateInstalling {
+		t.Errorf("the updater runs, but the state is %s", st.State)
+	}
+	if _, err := m.Upgrade(context.Background(), Request{By: ByLocal}); err == nil || !strings.Contains(err.Error(), "An update of Knoll runs already") {
+		t.Errorf("a second update during the install: %v", err)
+	}
+	if n := len(ListRuns(s.home)); n != 1 {
+		t.Errorf("%d runs", n)
+	}
+}
+
+// Retry of an old update job while another update installs does not touch that update.
+func TestRetryDuringAnotherUpdate(t *testing.T) {
+	s := newCLISetup(t)
+	q := newWaitQueue(t)
+	started := make(chan string, 4)
+	broken := true // the first updater does not start; no job runs when the test changes it
+	cfg := s.config()
+	cfg.FirstCheck, cfg.Jobs, cfg.Restart = time.Hour, q.Queue, s.restart
+	run := s.runs(started)
+	cfg.StartUpdater = func(exe, id string) error {
+		if broken {
+			return errors.New("no space left on device")
+		}
+		return run(exe, id)
+	}
+	m := New(cfg)
+	defer m.Close()
+	update := func() string {
+		t.Helper()
+		res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Job.ID
+	}
+	refused := func(id, why string) {
+		t.Helper()
+		if _, err := q.Retry(id); err != nil {
+			t.Fatal(err)
+		}
+		if j := q.end(id); j.State != model.JobFailed || !strings.Contains(j.Error, why) {
+			t.Fatalf("retry: %+v", j)
+		}
+	}
+	old := update()
+	q.end(old)
+	broken = false
+	second := update()
+	<-started
+	staged := filepath.Join(filepath.Dir(s.target), ".knoll.new")
+	before, err := os.Stat(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(old, "An update of Knoll runs already")
+	if err := (&Manager{owner: old, state: model.UpdateChecking}).claim(old, model.UpdateDownloading); err == nil {
+		t.Fatal("a retry takes the state from a check that runs")
+	}
+	if after, err := os.Stat(staged); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("the retry changed the file that the updater installs: %v", err)
+	}
+	if st := m.Status(); st.State != model.UpdateInstalling || st.Error != "" {
+		t.Fatalf("the retry changed the state: %+v", st)
+	}
+
+	// A cancel does not stop the updater: a retry of the job must wait for the end of its own run too.
+	if _, err := q.Cancel(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+	refused(second, "An update of Knoll runs already")
+	f, err := ReadRun(s.home, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Run.State = model.UpdateRunFailed
+	if err := WriteRun(s.home, f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Retry(second); err != nil {
+		t.Fatal(err)
+	}
+	if id := <-started; id != second {
+		t.Fatalf("run %s", id)
+	}
+}
+
+// Retry does not install a version that is not the newest one any more.
+func TestRetryOfAnOldVersion(t *testing.T) {
+	s := newCLISetup(t)
+	q := newWaitQueue(t)
+	cfg := s.config()
+	starts := 0
+	cfg.FirstCheck, cfg.Jobs, cfg.Restart = time.Hour, q.Queue, s.restart
+	cfg.StartUpdater = func(string, string) error { starts++; return errors.New("no space left on device") }
+	m := New(cfg)
+	defer m.Close()
+	res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.end(res.Job.ID)
+	before := starts
+	s.repo.add(&fakeRelease{tag: "v0.2.92", files: map[string][]byte{s.plan.Asset(Version{Minor: 2, Patch: 92}): cliArchive(t, "0.2.92")}})
+	if st, _ := m.Check(context.Background()); st.Latest != "0.2.92" {
+		t.Fatalf("check: %+v", st)
+	}
+	if _, err := q.Retry(res.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if j := q.end(res.Job.ID); !strings.Contains(j.Error, "v0.2.91 is not the current one") || starts != before {
+		t.Fatalf("retry: %+v, %d starts", j, starts-before)
+	}
+	if st := m.Status(); st.State != model.UpdateAvailable || st.Error != "" {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// A runtime that starts without a job has no cheap look: its reason stays until the next check.
+func TestRuntimeReasonStaysUntilTheCheck(t *testing.T) {
+	s := newCLISetup(t)
+	q := newWaitQueue(t)
+	cfg := s.config()
+	cfg.FirstCheck, cfg.Jobs, cfg.Restart, cfg.Now = time.Hour, q.Queue, s.restart, q.now
+	var looks atomic.Int32
+	cfg.Busy = func(context.Context) string {
+		if looks.Add(1) == 2 { // it starts during the download
+			return "The runtime Docker is being set up"
+		}
+		return ""
+	}
+	m := New(cfg)
+	defer m.Close()
+	res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.end(res.Job.ID)
+	q.forward(time.Hour)
+	if st := m.Status(); st.State != model.UpdateError || !strings.HasPrefix(st.Error, "The runtime Docker is being set up") || !strings.Contains(st.Error, "at most 5 hours.") {
+		t.Fatalf("status %+v", st)
+	}
+	if st, _ := m.Check(context.Background()); st.State != model.UpdateReady || st.Error != "" || looks.Load() != 2 {
+		t.Fatalf("after a check: %+v, %d looks", st, looks.Load())
+	}
+}
+
+// exitStatus is the end of a program with this exit code.
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e exitStatus) ExitCode() int { return int(e) }
+
+// Only an install that restarts this process waits for its jobs. Auto mode restarts no `knoll serve`: a system install
+// restarts the other services, and the .deb restarts knoll.service when it runs, or when systemd does not tell it.
+func TestInstallWaitsForItsOwnRestart(t *testing.T) {
+	for _, tt := range []struct {
+		name, method string
+		auto         bool
+		active       error // systemctl is-active
+		want         bool
+	}{
+		{"system, Update now", model.UpdateMethodSystem, false, nil, true},
+		{"system with another service, auto", model.UpdateMethodSystem, true, nil, false},
+		{"deb, Update now, no service", model.UpdateMethodDeb, false, exitStatus(3), true},
+		{"deb, auto, the service runs", model.UpdateMethodDeb, true, nil, true},
+		{"deb, auto, the service does not run", model.UpdateMethodDeb, true, exitStatus(3), false},
+		{"deb, auto, no service", model.UpdateMethodDeb, true, exitStatus(4), false},
+		{"deb, auto, no systemd", model.UpdateMethodDeb, true, os.ErrNotExist, false},
+		{"deb, auto, systemd does not answer", model.UpdateMethodDeb, true, exitStatus(1), true},
+	} {
+		s := newCLISetup(t)
+		cfg := s.config()
+		cfg.Plan.Method, cfg.Restart = tt.method, s.restart
+		cfg.Run = func(context.Context, Command, func(string)) error { return tt.active }
+		cfg.Units = func(context.Context, string, int) ([]SystemUnit, error) {
+			return []SystemUnit{{Name: "knoll-relay.service"}}, nil
+		}
+		cfg.RootSystem = func() RootSystem { return RootSystem{RootHelper: true} }
+		m := New(cfg)
+		if tt.method == model.UpdateMethodSystem {
+			m.systemRoot(context.Background(), true)
+		}
+		if got := m.restarts(context.Background(), m.mode(!tt.auto, false)); got != tt.want {
+			t.Errorf("%s: waits %v", tt.name, got)
+		}
+		m.Close()
+	}
+}
+
+// A user who quits the app one time a day, each day a little later, gets the update although a clone runs at each quit.
+func TestAtQuitOnceADay(t *testing.T) {
+	s := newCLISetup(t)
+	q := newWaitQueue(t)
+	started := make(chan string, 4)
+	m, end, _ := startsDuringDownload(t, s, q, ByNode, func(c *Config) {
+		c.Desktop, c.Quit, c.Now, c.StartUpdater = true, func() {}, q.now, s.runs(started)
+	})
+	end()
+	for day := range 2 {
+		q.forward(24*time.Hour + 10*time.Minute)
+		if day == 0 {
+			q.forward(7 * 24 * time.Hour) // the refusal of the download is forgotten: the first quit starts a new wait
+		}
+		id, _ := q.block(model.JobDenClone, fmt.Sprintf("Clone dev to copy-%d", day))
+		m.AtQuit()()
+		if len(started) != day {
+			t.Fatalf("day %d: %d installs", day, len(started))
+		}
+		if _, err := q.Cancel(context.Background(), id); err != nil { // the quit
+			t.Fatal(err)
 		}
 	}
 }
@@ -683,14 +946,22 @@ func TestStatusTellsIfAnUpdateRestarts(t *testing.T) {
 		{"service that the user restarts", model.UpdateMethodService, false, true},
 		{"knoll serve in a terminal", model.UpdateMethodSelf, true, false},
 		{"package", model.UpdateMethodDeb, false, false},
+		{"system install that the user restarts, with another service", model.UpdateMethodSystem, false, true},
 	} {
 		s := newCLISetup(t)
 		cfg := s.config()
 		cfg.Plan.Method = tt.method
+		cfg.Units = func(context.Context, string, int) ([]SystemUnit, error) {
+			return []SystemUnit{{Name: "knoll-relay.service"}}, nil
+		}
+		cfg.RootSystem = func() RootSystem { return RootSystem{RootHelper: true} }
 		if tt.restart {
 			cfg.Restart = s.restart
 		}
 		m := New(cfg)
+		if tt.method == model.UpdateMethodSystem {
+			m.systemRoot(context.Background(), true)
+		}
 		if got := m.Status().NoRestart; got != tt.want {
 			t.Errorf("%s: no restart %v", tt.name, got)
 		}

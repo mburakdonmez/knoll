@@ -9,7 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -100,12 +100,18 @@ func newUpdateHost(t *testing.T, plan update.Plan, service bool) *updateHost {
 			t.Errorf("ran %s", c)
 		}
 		if !service {
-			return errors.New("inactive")
+			return exitStatus(3)
 		}
 		return nil
 	}
 	return h
 }
+
+// exitStatus is the end of a program with this exit code: systemctl is-active ends with 3 for a service that does not run.
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e exitStatus) ExitCode() int { return int(e) }
 
 func (h *updateHost) update(t *testing.T) (stderr string, err error) {
 	t.Helper()
@@ -327,7 +333,7 @@ func TestNoteWaitOver(t *testing.T) {
 	for _, tt := range []struct {
 		st   *model.UpdateStatus
 		note bool
-	}{{nil, false}, {&model.UpdateStatus{}, false}, {&model.UpdateStatus{WaitsUntil: &future}, false}, {&model.UpdateStatus{WaitsUntil: &past}, true}} {
+	}{{nil, false}, {&model.UpdateStatus{}, false}, {&model.UpdateStatus{WaitsUntil: &future}, false}, {&model.UpdateStatus{WaitsUntil: &past}, true}, {&model.UpdateStatus{WaitsUntil: &past, NoRestart: true}, false}} {
 		var b bytes.Buffer
 		noteWaitOver(&b, tt.st)
 		if (b.String() == jobs.WaitOver+".\n") != tt.note || !tt.note && b.Len() != 0 {

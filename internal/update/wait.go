@@ -13,9 +13,16 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// waitPoll is how often a waiting install looks if the reason is still true. A client that follows the update reads the
-// status every second or two, so it sees the reason before it goes.
-const waitPoll = 5 * time.Second
+// reasonTime is how long the status shows why an install waits, also when the job ends at once: a client that follows the
+// update reads the status every second or two.
+const reasonTime = 5 * time.Second
+
+// waiting is an install that waits after its download.
+type waiting struct {
+	what string    // jobs.Waiting, or the runtime that starts
+	job  bool      // a job blocks the install, else a runtime
+	at   time.Time // the refusal
+}
 
 func waitPath(home string) string { return filepath.Join(home, "updates", "wait.json") }
 
@@ -47,64 +54,49 @@ func Refuse(home, from, what string, now time.Time) error {
 	return conflict("%s", why)
 }
 
-// restarts reports whether an install with mode restarts a Knoll. Only then do jobs make it wait: the package of the .deb
-// restarts knoll.service, and a system install restarts its services.
-func (m *Manager) restarts(mode runMode) bool {
-	switch m.cfg.Plan.Method {
-	case model.UpdateMethodDeb:
-		return true
-	case model.UpdateMethodSystem:
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.root == nil || len(m.root.Units) > 0 {
-			return true
-		}
-	}
-	return mode.start != StartNone
+// restarts reports whether an install with mode restarts this process. Only then do its jobs make the install wait: a
+// system install in auto mode restarts only the other services, and the package of the .deb restarts knoll.service.
+func (m *Manager) restarts(ctx context.Context, mode runMode) bool {
+	return mode.start != StartNone || m.cfg.Plan.Method == model.UpdateMethodDeb && UserServiceActive(ctx, m.runner())
 }
 
 func (m *Manager) waitOver() bool {
 	return ReadWait(m.cfg.Home).Over(m.current.String(), m.cfg.Now())
 }
 
-// blocked is what a restart must wait for now, or "": a job that the restart loses, or a runtime that starts without one.
-func (m *Manager) blocked(ctx context.Context) string {
-	if m.cfg.Jobs != nil {
-		if j, ok := m.cfg.Jobs.RestartBlocker(); ok {
-			return jobs.Waiting(j)
-		}
-	}
-	if m.cfg.Busy != nil {
-		return m.cfg.Busy(ctx)
-	}
-	return ""
-}
-
 func (m *Manager) refuse(what string) error {
 	return Refuse(m.cfg.Home, m.current.String(), what, m.cfg.Now())
 }
 
-// waits is why no update may start now, or nil: the check at the click. The install checks again (hold).
+// waits is why no update may start now, or nil: the check at the click. A restart must not lose a job, and must not stop
+// a runtime that starts without one. The install checks again (hold).
 func (m *Manager) waits(ctx context.Context) error {
 	if m.waitOver() {
 		return nil
 	}
-	if what := m.blocked(ctx); what != "" {
-		return m.refuse(what)
+	if m.cfg.Jobs != nil {
+		if j, ok := m.cfg.Jobs.RestartBlocker(); ok {
+			return m.refuse(jobs.Waiting(j))
+		}
+	}
+	if m.cfg.Busy != nil {
+		if what := m.cfg.Busy(ctx); what != "" {
+			return m.refuse(what)
+		}
 	}
 	return nil
 }
 
-// hold is the last check before every install that restarts Knoll and every restart: the same rule as waits. From this
-// check on, the job queue refuses the jobs that the restart would lose, until release. A process that ends does not need
-// release.
-func (m *Manager) hold(ctx context.Context) (release func(), err error) {
+// hold is the last check before every install that restarts Knoll and every restart: the same rule as waits. w is what
+// blocks, or nil. From this check on, the job queue refuses the jobs that the restart would lose, until release. A
+// process that ends does not need release.
+func (m *Manager) hold(ctx context.Context) (release func(), w *waiting) {
 	over := m.waitOver()
 	release = func() {}
 	if m.cfg.Jobs != nil {
 		r, j, ok := m.cfg.Jobs.Hold(over)
 		if !ok {
-			return nil, m.refuse(jobs.Waiting(j))
+			return nil, &waiting{what: jobs.Waiting(j), job: true}
 		}
 		release = r
 	}
@@ -115,59 +107,42 @@ func (m *Manager) hold(ctx context.Context) (release func(), err error) {
 	if m.cfg.Busy != nil {
 		if what := m.cfg.Busy(ctx); what != "" {
 			release()
-			return nil, m.refuse(what)
+			return nil, &waiting{what: what}
 		}
 	}
 	return release, nil
 }
 
-// wait ends the update job id whose install must wait: why (hold). The state is error, so that every client that follows
-// the update ends, also an older one. The download stays: the next try installs it, and so do auto mode and the quit of
-// the desktop app.
-func (m *Manager) wait(id string, why error) error {
-	next := "The update is downloaded and ready to install"
-	if m.settings().Mode == model.UpdateModeAuto && !m.cfg.Desktop && !m.relayHost() {
-		next = "A later check installs the update"
-	}
-	err := fmt.Errorf("%w. %s", why, next)
+const downloadedText = ". The update is downloaded"
+
+// wait ends an update job whose install must wait for w. The state is error, so that every client that follows the
+// update ends, also an older one. The download stays for the next try. Status shows the reason as long as it is true.
+func (m *Manager) wait(w *waiting) error {
+	why := m.refuse(w.what)
+	w.at = m.cfg.Now()
 	m.mu.Lock()
-	m.state, m.err, m.progress, m.planned, m.waiting = model.UpdateError, err.Error(), nil, nil, id
+	m.state, m.err, m.progress, m.planned, m.waiting = model.UpdateError, why.Error()+downloadedText, nil, nil, w
 	m.mu.Unlock()
 	m.log.Info("the update waits", "reason", why)
-	go m.watchWait(id, next)
-	return err
+	return fmt.Errorf("%w%s", why, downloadedText)
 }
 
-// watchWait keeps the reason of the waiting update id true. When nothing blocks the install any more, the reason goes and
-// the update is ready.
-func (m *Manager) watchWait(id, next string) {
-	t := time.NewTicker(m.waitPoll)
-	defer t.Stop()
-	for {
-		select {
-		case <-m.ctx.Done():
-			return
-		case <-t.C:
-		}
-		why := ""
-		if end, ok := ReadWait(m.cfg.Home).End(m.current.String(), m.cfg.Now()); ok && !m.waitOver() {
-			ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
-			if what := m.blocked(ctx); what != "" {
-				why = jobs.WaitReason(what, end.Sub(m.cfg.Now())) + ". " + next
-			}
-			cancel()
-		}
-		m.mu.Lock()
-		if m.waiting != id {
-			m.mu.Unlock()
-			return // another try or a newer version took over
-		}
-		m.err = why
-		if why == "" {
-			m.state, m.waiting = model.UpdateReady, ""
-			m.mu.Unlock()
-			return
-		}
-		m.mu.Unlock()
+// waitStatus is the state and the error of an install that waits, now: ready when nothing blocks it any more. A runtime
+// has no cheap look, so its reason stays until the next check or try. end is the end of the wait. Caller holds m.mu.
+func (m *Manager) waitStatus(end time.Time) (state, errText string) {
+	now, what := m.cfg.Now(), m.waiting.what
+	if now.Sub(m.waiting.at) < reasonTime {
+		return m.state, m.err
 	}
+	if m.waiting.job {
+		j, ok := m.cfg.Jobs.RestartBlocker()
+		if !ok {
+			return model.UpdateReady, ""
+		}
+		what = jobs.Waiting(j)
+	}
+	if !now.Before(end) {
+		return model.UpdateReady, ""
+	}
+	return m.state, jobs.WaitReason(what, end.Sub(now)) + downloadedText
 }
