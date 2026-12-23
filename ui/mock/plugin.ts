@@ -304,7 +304,8 @@ export function knollMock(): Plugin {
     } catch {
       throw new HttpError(400, 'bad_request', 'relay_url must be an http(s) URL')
     }
-    const r = relays.find((x) => x.host === host)
+    // Each mock relay also answers at https://new-<host>, to try "Change URL".
+    const r = relays.find((x) => x.host === host.replace(/^new-/, ''))
     if (!r) throw new HttpError(503, 'unavailable', `cannot reach the relay at ${url} (mock relays: https://relay.example.org, https://home.example.org)`)
     return r
   }
@@ -342,7 +343,7 @@ export function knollMock(): Plugin {
     ? []
     : [
         {
-          id: 'l-acme',
+          id: 'l-t-acme',
           relay_url: 'https://relay.example.org',
           team_id: 't-acme',
           team_name: 'Acme',
@@ -352,7 +353,7 @@ export function knollMock(): Plugin {
           created_at: iso(60 * 24 * 6),
         },
         {
-          id: 'l-home',
+          id: 'l-t-home',
           relay_url: 'https://home.example.org',
           team_id: 't-home',
           team_name: 'Home lab',
@@ -406,11 +407,9 @@ export function knollMock(): Plugin {
     return profileView(row)
   }
   const dropLink = (l: NodeLink) => {
-    const relay = relays.find((r) => r.host === new URL(l.relay_url).host)
-    const t = relay?.teams.get(l.team_id)
-    t?.nodes.delete(LOCAL_NODE)
+    relayByUrl(l.relay_url).teams.get(l.team_id)?.nodes.delete(LOCAL_NODE)
     const studio = nodes.get(LOCAL_NODE)!
-    for (const [id, b] of studio.dens) if (relay && b.labels?.[LINK_LABEL] === relay.linkId(l.team_id)) studio.dens.delete(id)
+    for (const [id, b] of studio.dens) if (b.labels?.[LINK_LABEL] === l.id) studio.dens.delete(id)
     links.splice(links.indexOf(l), 1)
   }
 
@@ -596,7 +595,7 @@ export function knollMock(): Plugin {
     if (bearer(req, url) !== LOCAL_TOKEN) throw new HttpError(401, 'unauthorized', 'missing or invalid token')
     if (!updates.healthy()) throw new HttpError(503, 'unavailable', 'Knoll restarts to update')
     if (p === '/api/v1/me' && method === 'GET')
-      return send(200, { context: 'local', version: MOCK_VERSION, api_features: ['entrances', 'forwards', 'metrics', 'udp', 'upgrade_all'] } satisfies Me)
+      return send(200, { context: 'local', version: MOCK_VERSION, api_features: ['entrances', 'forwards', 'link_url', 'metrics', 'udp', 'upgrade_all'] } satisfies Me)
     const er = await entrances.handle(method, p, url, req)
     if (er) return send(er.status, er.body)
     if (p === '/api/v1/metrics/current' && method === 'GET') return send(200, hubMetrics())
@@ -745,7 +744,10 @@ export function knollMock(): Plugin {
       }
       if (!team) throw new HttpError(404, 'not_found', 'team not found')
       // Linking the same team again renews the link and keeps its id and dens.
-      const again = links.find((l) => l.team_id === team.id && new URL(l.relay_url).host === relay.host)
+      const again = links.find((l) => l.team_id === team.id && relayByUrl(l.relay_url) === relay)
+      const profileUrl = profiles.find((x) => x.name === profile)?.relayUrl
+      if (again && profileUrl && new URL(profileUrl).host !== new URL(again.relay_url).host)
+        throw new HttpError(409, 'conflict', `link ${again.id} already links this node to this team at ${again.relay_url}, but profile ${profile} uses ${profileUrl}`)
       if (again) {
         Object.assign(again, { connected: true, error: undefined, profile: profile ?? again.profile })
         return send(200, again)
@@ -767,6 +769,17 @@ export function knollMock(): Plugin {
       return send(201, link)
     }
     const ld = p.match(/^\/api\/v1\/links\/([^/]+)$/)
+    if (ld && method === 'PATCH') {
+      const l = links.find((x) => x.id === decodeURIComponent(ld[1]))
+      if (!l) throw new HttpError(404, 'not_found', 'link not found')
+      const to = ((await json<{ relay_url: string }>(req)).relay_url ?? '').replace(/\/+$/, '')
+      const relay = relayByUrl(to)
+      if (new URL(to).protocol !== 'https:') throw new HttpError(400, 'bad_request', `relay URL "${to}": use https`)
+      if (relay !== relayByUrl(l.relay_url)) throw new HttpError(409, 'conflict', `the relay at ${to} does not know this link: it is another relay`)
+      const keeps = profiles.some((x) => x.name === l.profile && new URL(x.relayUrl).host === new URL(to).host)
+      Object.assign(l, { relay_url: to, connected: true, error: undefined, profile: keeps ? l.profile : undefined })
+      return send(200, l)
+    }
     if (ld && method === 'DELETE') {
       const l = links.find((x) => x.id === decodeURIComponent(ld[1]))
       if (!l) throw new HttpError(404, 'not_found', 'link not found')

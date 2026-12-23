@@ -49,7 +49,7 @@ func (s *Server) linkCaller(r *http.Request) linkCaller {
 	if o := r.Header.Get("X-Knoll-Link-Owner"); o != "" && o == c.user {
 		c.owner = true
 	} else if c.cur != nil {
-		own := s.linkOwner(*c.cur)
+		own := linkOwner(s.home, *c.cur)
 		c.owner, c.noOwner = own == c.user, o == "" && own == ""
 	}
 	return c
@@ -67,16 +67,16 @@ func (c linkCaller) notOwner(msg string) *nodeErr {
 
 // linkOwner is the relay user who owns l: from the registration, else (a
 // link made before owners were recorded) the user of the profile that made it.
-func (s *Server) linkOwner(l StoredLink) string {
+func linkOwner(home string, l StoredLink) string {
 	if l.OwnerID != "" || l.Profile == "" {
 		return l.OwnerID
 	}
-	ps, err := profiles.Open(s.home)
+	ps, err := profiles.Open(home)
 	if err != nil {
 		return ""
 	}
 	e, err := ps.Get(l.Profile)
-	if err != nil || strings.TrimRight(e.RelayURL, "/") != strings.TrimRight(l.RelayURL, "/") {
+	if err != nil || !sameRelayURL(e.RelayURL, l.RelayURL) {
 		return ""
 	}
 	return e.User.ID
@@ -96,7 +96,7 @@ func (s *Server) canRemove(c linkCaller, l StoredLink) bool {
 	case c.cur == nil:
 		return false
 	}
-	return l.RelayURL == c.cur.RelayURL && s.linkOwner(l) == c.user
+	return sameRelayURL(l.RelayURL, c.cur.RelayURL) && linkOwner(s.home, l) == c.user
 }
 
 // serveLinks is GET/POST/DELETE /api/v1/links of the Node API

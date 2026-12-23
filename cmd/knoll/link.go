@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/profiles"
 	"github.com/mburakdonmez/knoll/internal/server"
@@ -80,6 +84,7 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 
 	var relay, code string
 	var insecure bool
+	const insecureHelp = "allow an http:// relay URL that is not loopback (env KNOLL_INSECURE_RELAY); when \"knoll serve\" runs, its own setting decides"
 	add := &cobra.Command{
 		Use:   "add",
 		Short: "Link this node to a team: with a profile (--profile/--team) or a pairing code (--relay --code)",
@@ -125,7 +130,7 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 			if hub := localHub(ctx); hub != nil {
 				nl, err := hub.CreateLink(ctx, req)
 				if err != nil {
-					return err
+					return serverDecidesHTTP(err, insecure)
 				}
 				l = *nl
 			} else {
@@ -147,21 +152,90 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 	}
 	add.Flags().StringVar(&relay, "relay", "", "relay base URL (with --code)")
 	add.Flags().StringVar(&code, "code", "", "pairing code from `knoll pair` or the web UI")
-	add.Flags().BoolVar(&insecure, "insecure-relay", false, "allow an http:// relay URL that is not loopback")
+	add.Flags().BoolVar(&insecure, "insecure-relay", false, insecureHelp)
+
+	setURL := &cobra.Command{
+		Use:   "set-url <link id> <url>",
+		Short: "Change the relay URL of a link and keep its dens",
+		Long: `Use this when the relay of a link moves to a new URL. The link keeps its id,
+its node token and its dens.
+
+Knoll first makes sure that the new URL is the same relay and team. It does not
+send the node token before that. If the check fails, nothing changes. The new
+URL must be the public URL of the relay (--public-url of the relay), or a
+loopback URL. The relay needs Knoll v` + model.RelayFeatureSince[model.RelayFeatureIdentity] + ` or newer.
+
+This changes one link. Each link of the relay needs its own set-url.
+
+This does not change the relay URL of a profile. For that, sign in again with
+the same name: knoll login --relay <url> --name <profile>. A moved link does not
+belong to a profile with another URL any more. Do not remove the old profile
+before you moved all its links: that removes the links that still belong to it,
+and deletes their dens.`,
+		Example: `  knoll link ls
+  knoll link set-url 3f9c2a1b7d4e https://relay.example.com`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			u, err := apiclient.NormalizeRelayURL(args[1], insecure || insecureEnv())
+			if err != nil {
+				return err
+			}
+			var l model.NodeLink
+			if hub := localHub(ctx); hub != nil {
+				nl, err := hub.SetLinkURL(ctx, args[0], u)
+				if err != nil {
+					return serverDecidesHTTP(err, insecure)
+				}
+				l = *nl
+				if !l.Connected {
+					defer fmt.Fprintln(cmd.ErrOrStderr(), "The link is not connected yet. Run `knoll link ls` to see its status.")
+				}
+			} else {
+				home, err := homePath()
+				if err != nil {
+					return err
+				}
+				if l, err = server.SetLinkURL(ctx, home, insecure || insecureEnv(), args[0], u); err != nil {
+					return err
+				}
+				defer fmt.Fprintln(cmd.ErrOrStderr(), "Start `knoll serve` to connect this link.")
+			}
+			if cli.json {
+				return printJSON(cmd.OutOrStdout(), l)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Link %s uses %s now. It keeps its dens.\n", l.ID, l.RelayURL)
+			return nil
+		},
+	}
+	setURL.Flags().BoolVar(&insecure, "insecure-relay", false, insecureHelp)
 
 	var yes bool
 	rm := &cobra.Command{
 		Use:     "rm <link id>",
 		Aliases: []string{"remove"},
-		Short:   "Remove a link: the node leaves that team and the dens of the link are deleted",
-		Args:    cobra.ExactArgs(1),
+		Short:   "Remove a link and DELETE its dens: the node leaves that team",
+		Long: `The node leaves the team of the link, and Knoll deletes all dens of the link,
+with all files in them. You cannot undo this. The command shows the number of
+dens and asks first.
+
+To change only the URL of the relay, use "knoll link set-url". It keeps the dens.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			if err := confirm(cmd, yes, "Remove link "+args[0]+" and delete the dens created through it?"); err != nil {
-				return err
+			hub := localHub(ctx)
+			if !yes {
+				question, err := removeLinkQuestion(ctx, hub, args[0])
+				if err != nil {
+					return err
+				}
+				if err := confirm(cmd, false, question); err != nil {
+					return err
+				}
 			}
-			if hub := localHub(ctx); hub != nil {
+			if hub != nil {
 				if err := hub.DeleteLink(ctx, args[0]); err != nil {
 					return err
 				}
@@ -173,6 +247,7 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 				if err := server.RemoveLink(ctx, home, insecure || insecureEnv(), args[0]); err != nil {
 					return err
 				}
+				defer fmt.Fprintln(cmd.ErrOrStderr(), "The next `knoll serve` deletes the dens of this link.")
 			}
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"removed": args[0]})
@@ -182,7 +257,65 @@ $KNOLL_HOME/config.json, and the next "knoll serve" connects the links.`,
 		},
 	}
 	rm.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
-	rm.Flags().BoolVar(&insecure, "insecure-relay", false, "allow an http:// relay URL that is not loopback")
-	cmd.AddCommand(ls, add, rm)
+	rm.Flags().BoolVar(&insecure, "insecure-relay", false, insecureHelp)
+	cmd.AddCommand(ls, add, setURL, rm)
 	return cmd
+}
+
+// serverDecidesHTTP explains a refusal of http by the running server to a user who allowed it for this command.
+// Only that refusal names the flag.
+func serverDecidesHTTP(err error, insecure bool) error {
+	if !(insecure || insecureEnv()) || !strings.Contains(err.Error(), "--insecure-relay") {
+		return err
+	}
+	return fmt.Errorf("%w. The running `knoll serve` uses its own setting, not the flag of this command. Start it with --insecure-relay or KNOLL_INSECURE_RELAY=1", err)
+}
+
+// removeLinkQuestion warns about the dens that a remove of link id deletes. hub is nil when no server runs.
+func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (string, error) {
+	var links []model.NodeLink
+	home, err := homePath()
+	if err != nil {
+		return "", err
+	}
+	if hub != nil {
+		links, err = hub.Links(ctx)
+	} else {
+		links, err = server.ReadLinks(home)
+	}
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(links, func(l model.NodeLink) bool { return l.ID == id })
+	if i < 0 {
+		return "", fmt.Errorf("no link %q. Run `knoll link ls` to see the links", id)
+	}
+	l := links[i]
+	dens := -1 // not known
+	if hub != nil {
+		if list, err := hub.Dens(ctx, l.NodeID); err == nil {
+			dens = 0
+			for _, d := range list {
+				if d.Labels[backend.LabelLink] == id {
+					dens++
+				}
+			}
+		}
+	} else if n, err := server.LinkDens(ctx, home, id); err == nil {
+		dens = n
+	}
+	name := fmt.Sprintf("link %s (team %s on %s)", id, dash(l.TeamName), l.RelayURL)
+	const deletes = "This command DELETES %s, with all files in %s. You cannot undo this. "
+	var warning string
+	switch dens {
+	case -1:
+		warning = "The number of dens of " + name + " is not known. " + fmt.Sprintf(deletes, "all dens of the link", "them")
+	case 0:
+		warning = "There are no dens of " + name + " on this machine. "
+	case 1:
+		warning = "There is 1 den of " + name + " on this machine. " + fmt.Sprintf(deletes, "it", "it")
+	default:
+		warning = fmt.Sprintf("There are %d dens of %s on this machine. ", dens, name) + fmt.Sprintf(deletes, "them", "them")
+	}
+	return warning + "To change only the relay URL, use `knoll link set-url`. Remove the link?", nil
 }

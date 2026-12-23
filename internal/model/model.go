@@ -915,6 +915,9 @@ const (
 	DetailOtherTeam = "other_team"
 	// DetailChecksum (409 conflict): a clone section differs from what the sender counted.
 	DetailChecksum = "checksum"
+	// DetailURLNotVouched (409 conflict): the relay does not vouch for the URL that the
+	// node dials. It is not the public URL of the relay and not a loopback URL.
+	DetailURLNotVouched = "url_not_vouched"
 )
 
 // ErrorBody is the JSON error envelope of every API.

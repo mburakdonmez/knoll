@@ -498,6 +498,10 @@ describe('node page tabs', () => {
     expect(within(rows[0]).getByText('This team')).toBeTruthy()
     expect(within(section).getByRole('button', { name: 'Stop sharing with Acme' })).toBeTruthy()
     expect(within(section).queryByRole('button', { name: 'Stop sharing with Other' })).toBeNull()
+    fireEvent.click(within(section).getByRole('button', { name: 'Stop sharing with Acme' }))
+    const stop = screen.getByRole('dialog', { name: 'Stop sharing' })
+    expect(within(stop).getByText('This deletes 1 den that this team created on gpu-box')).toBeTruthy()
+    fireEvent.click(within(stop).getByRole('button', { name: 'Cancel' }))
 
     fireEvent.click(within(section).getByRole('button', { name: 'Share with another team' }))
     const dialog = screen.getByRole('dialog', { name: 'Share gpu-box' })
@@ -507,6 +511,21 @@ describe('node page tabs', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Share' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.path === '/api/v1/nodes/n1/api/v1/links')?.body).toEqual({ code: 'ABCD-EFGH' }))
     expect(calls.findIndex((c) => c.path === '/api/v1/teams/t2/pairings')).toBeLessThan(calls.findIndex((c) => c.path === '/api/v1/nodes/n1/api/v1/links' && c.method === 'POST'))
+  })
+
+  it('Shared with, owner of the link: no dens at the last check still warns, because the count can be old', async () => {
+    relayApp('/nodes/n1/settings', {
+      'GET /api/v1/nodes': () => json(200, [node({ dens: { running: 0, total: 0 } })]),
+      'GET /api/v1/nodes/n1/api/v1/node': () => json(200, info()),
+      'GET /api/v1/teams/t1/rules': () => json(200, []),
+      'GET /api/v1/teams/t1/members': () => json(200, []),
+      'GET /api/v1/nodes/n1/api/v1/links': () => json(200, { scope: 'full', current: 'l1', links: [link('l1', 't1', 'Acme', true)], other_teams: 0 }),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing with Acme' }))
+    const stop = screen.getByRole('dialog', { name: 'Stop sharing' })
+    expect(within(stop).getByText('Knoll deletes each den that this team has on gpu-box')).toBeTruthy()
+    expect(within(stop).getByText(/No dens at the last check/)).toBeTruthy()
+    expect(within(stop).queryByText(/deletes no den/)).toBeNull()
   })
 
   it('Shared with, team manager: this team and a count, no names, no actions', async () => {

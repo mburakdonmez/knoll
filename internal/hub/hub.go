@@ -35,6 +35,8 @@ type Backend interface {
 	LocalNode() (id string, h http.Handler)
 	Links() []model.NodeLink
 	CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error)
+	// SetLinkURL moves a link to a new URL of its relay and keeps its dens.
+	SetLinkURL(ctx context.Context, id, relayURL string) (model.NodeLink, error)
 	DeleteLink(ctx context.Context, id string) error
 	// DeleteProfileLinks deletes the links that the profile created.
 	DeleteProfileLinks(ctx context.Context, profile string) error
@@ -162,6 +164,13 @@ func New(cfg Config) (*Hub, error) {
 			return
 		}
 		h.respond(w, func() (any, error) { return h.b.CreateLink(r.Context(), req) })
+	})
+	h.mux.HandleFunc("PATCH /api/v1/links/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var p model.LinkPatch
+		if !decodeJSON(w, r, &p) {
+			return
+		}
+		h.respond(w, func() (any, error) { return h.b.SetLinkURL(r.Context(), r.PathValue("id"), p.RelayURL) })
 	})
 	h.mux.HandleFunc("DELETE /api/v1/links/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if err := h.b.DeleteLink(r.Context(), r.PathValue("id")); err != nil {

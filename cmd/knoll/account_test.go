@@ -20,7 +20,13 @@ import (
 // runCLI executes a fresh knoll command tree with home as KNOLL_HOME and no local hub.
 func runCLI(t *testing.T, home, stdin string, args ...string) result {
 	t.Helper()
-	for k, v := range map[string]string{"KNOLL_HOME": home, "KNOLL_TOKEN": "", "KNOLL_PROFILE": "", "KNOLL_PASSWORD": "", "KNOLL_LISTEN": "127.0.0.1:1"} {
+	return runCLIAt(t, home, "127.0.0.1:1", stdin, args...)
+}
+
+// runCLIAt is runCLI with a local hub at listen.
+func runCLIAt(t *testing.T, home, listen, stdin string, args ...string) result {
+	t.Helper()
+	for k, v := range map[string]string{"KNOLL_HOME": home, "KNOLL_TOKEN": "", "KNOLL_PROFILE": "", "KNOLL_PASSWORD": "", "KNOLL_LISTEN": listen} {
 		t.Setenv(k, v)
 	}
 	cli = clientFlags{}

@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/mburakdonmez/knoll/internal/hub"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/profiles"
+	"github.com/mburakdonmez/knoll/internal/store"
 	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
@@ -96,6 +98,152 @@ func RemoveLink(ctx context.Context, home string, insecure bool, id string) erro
 	return hub.NotFound("no link %q", id)
 }
 
+// SetLinkURL moves a link to a new URL of its relay while no server runs;
+// the next `knoll serve` connects there.
+func SetLinkURL(ctx context.Context, home string, insecure bool, id, relayURL string) (model.NodeLink, error) {
+	l, _, err := moveLink(ctx, home, insecure, id, relayURL)
+	return l.public(), err
+}
+
+// LinkDens counts the dens of a link while no server runs.
+func LinkDens(ctx context.Context, home, id string) (int, error) {
+	return store.CountLink(ctx, filepath.Join(home, "knoll.db"), id)
+}
+
+// moveLink changes only the relay URL of a link, after the new URL proves
+// that it is the same relay and team. An error changes nothing.
+func moveLink(ctx context.Context, home string, insecure bool, id, relayURL string) (l StoredLink, moved bool, err error) {
+	fc, err := ReadFileConfig(home)
+	if err != nil {
+		return StoredLink{}, false, err
+	}
+	i := slices.IndexFunc(fc.Links, func(l StoredLink) bool { return l.ID == id })
+	if i < 0 {
+		return StoredLink{}, false, hub.NotFound("no link %q", id)
+	}
+	l = fc.Links[i]
+	to, err := tunnel.NormalizeRelayURL(relayURL, insecure)
+	if err != nil {
+		return StoredLink{}, false, hub.BadRequest("%v", err)
+	}
+	if sameRelayURL(l.RelayURL, to) {
+		return l, false, nil
+	}
+	if l.TeamID == "" {
+		return StoredLink{}, false, noTeamError(home, l)
+	}
+	if err := checkURLFree(fc.Links, l, to); err != nil {
+		return StoredLink{}, false, err
+	}
+	if err := tunnel.CheckRelayIdentity(ctx, to, l.TeamID, l.NodeID, l.NodeToken); err != nil {
+		return StoredLink{}, false, err
+	}
+	// Read the profile before the update: configfile has one lock for all files. A profile of
+	// another URL does not own the moved link, so its removal must not delete the dens.
+	owner, keepProfile := linkOwner(home, l), sameRelayURL(profileURL(home, l.Profile), to)
+	err = UpdateFileConfig(home, func(fc *FileConfig) error {
+		i := slices.IndexFunc(fc.Links, func(l StoredLink) bool { return l.ID == id })
+		if i < 0 {
+			return hub.NotFound("no link %q: it was removed during the check", id)
+		}
+		cur := &fc.Links[i]
+		if cur.RelayURL != l.RelayURL || cur.TeamID != l.TeamID || cur.NodeID != l.NodeID || cur.NodeToken != l.NodeToken {
+			return hub.Conflict("link %s changed during the check. Try again", id)
+		}
+		if err := checkURLFree(fc.Links, *cur, to); err != nil {
+			return err
+		}
+		cur.RelayURL = to
+		if cur.OwnerID == "" {
+			cur.OwnerID = owner
+		}
+		if !keepProfile {
+			cur.Profile = ""
+		}
+		l = *cur
+		return nil
+	})
+	if err != nil {
+		return StoredLink{}, false, err
+	}
+	return l, true, nil
+}
+
+// noTeamError refuses to move a link without a team. Only fillTeams can find the team, with the profile of the link.
+func noTeamError(home string, l StoredLink) error {
+	if profileURL(home, l.Profile) == "" {
+		return hub.Conflict("the team of link %s is not known, and the link has no profile that can give it. So Knoll cannot make sure that a new URL is the same relay. The link keeps its URL %s and its dens", l.ID, l.RelayURL)
+	}
+	return hub.Conflict("the team of link %s is not known yet, so Knoll cannot make sure that the new URL is the same relay. `knoll serve` gets the team with profile %s when the relay of that profile answers. Keep it running until `knoll link ls` shows the team, then try again", l.ID, l.Profile)
+}
+
+// profileURL is the relay URL of a profile, "" when there is no such profile.
+func profileURL(home, name string) string {
+	if name == "" {
+		return ""
+	}
+	ps, err := profiles.Open(home)
+	if err != nil {
+		return ""
+	}
+	e, err := ps.Get(name)
+	if err != nil {
+		return ""
+	}
+	return e.RelayURL
+}
+
+// checkURLFree refuses a second link to the team of l at relayURL.
+func checkURLFree(links []StoredLink, l StoredLink, relayURL string) error {
+	for _, o := range links {
+		if o.ID != l.ID && o.TeamID == l.TeamID && sameRelayURL(o.RelayURL, relayURL) {
+			return hub.Conflict("link %s already links this node to the same team at %s", o.ID, relayURL)
+		}
+	}
+	return nil
+}
+
+// sameRelayURL compares two relay URLs in their normalized form.
+func sameRelayURL(a, b string) bool {
+	if a == b {
+		return true
+	}
+	na, err := tunnel.NormalizeRelayURL(a, true)
+	if err != nil {
+		return false
+	}
+	nb, err := tunnel.NormalizeRelayURL(b, true)
+	return err == nil && na == nb
+}
+
+// checkAddURL refuses to register this node in a team again at another URL: the relay
+// then renews the node token, and the link that the node has now loses its access.
+func checkAddURL(home string, p profiles.Entry, relayURL, teamID string) error {
+	fc, err := ReadFileConfig(home)
+	if err != nil {
+		return err
+	}
+	var other *StoredLink
+	for i, l := range fc.Links {
+		if l.TeamID != teamID {
+			continue
+		}
+		if sameRelayURL(l.RelayURL, relayURL) {
+			return nil // renews this link
+		}
+		other = &fc.Links[i]
+	}
+	if other == nil {
+		return nil
+	}
+	return hub.Conflict("link %s already links this node to this team at %s, but profile %s uses %s. A second link would stop the first one. "+
+		"If %s is the URL of the relay now, sign in there: `knoll login --relay %s --name %s`. "+
+		"If %s is the new URL, move the link: `knoll link set-url %s %s`",
+		other.ID, other.RelayURL, p.Name, relayURL,
+		other.RelayURL, other.RelayURL, p.Name,
+		relayURL, other.ID, relayURL)
+}
+
 // offlineNode describes this node for a registration without a server.
 func offlineNode(home string) (model.RegisterNodeRequest, error) {
 	id, err := ensureSecretFile(filepath.Join(home, "node-id"), 8)
@@ -163,6 +311,9 @@ func registerLink(ctx context.Context, home string, insecure bool, reg model.Reg
 		if reg.TeamID, err = resolveTeam(ctx, api, team); err != nil {
 			return StoredLink{}, err
 		}
+		if err := checkAddURL(home, e, api.BaseURL, reg.TeamID); err != nil {
+			return StoredLink{}, err
+		}
 		api = api.WithTeam(reg.TeamID)
 		profile, owner = e.Name, e.User.ID
 	}
@@ -193,7 +344,7 @@ func heldTokens(home, relayURL, nodeID string) []string {
 	}
 	var out []string
 	for _, l := range fc.Links {
-		if l.RelayURL == relayURL && l.NodeID == nodeID && l.NodeToken != "" && len(out) < 32 {
+		if sameRelayURL(l.RelayURL, relayURL) && l.NodeID == nodeID && l.NodeToken != "" && len(out) < 32 {
 			out = append(out, l.NodeToken)
 		}
 	}
@@ -265,7 +416,7 @@ func unregisterLink(ctx context.Context, home string, insecure bool, l StoredLin
 func saveLink(home string, l StoredLink) (StoredLink, error) {
 	err := UpdateFileConfig(home, func(fc *FileConfig) error {
 		for i, old := range fc.Links {
-			if old.RelayURL == l.RelayURL && old.TeamID == l.TeamID {
+			if old.TeamID == l.TeamID && sameRelayURL(old.RelayURL, l.RelayURL) {
 				l.ID, l.CreatedAt = old.ID, old.CreatedAt
 				if l.Profile == "" {
 					l.Profile = old.Profile

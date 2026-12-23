@@ -34,6 +34,9 @@ func (b hubBackend) Links() []model.NodeLink           { return nil }
 func (b hubBackend) CreateLink(context.Context, model.LinkRequest) (model.NodeLink, error) {
 	return model.NodeLink{}, nil
 }
+func (b hubBackend) SetLinkURL(context.Context, string, string) (model.NodeLink, error) {
+	return model.NodeLink{}, nil
+}
 func (b hubBackend) DeleteLink(context.Context, string) error         { return nil }
 func (b hubBackend) DeleteProfileLinks(context.Context, string) error { return nil }
 func (b hubBackend) Updater() hub.Updater                             { return nil }

@@ -4,7 +4,9 @@ import { useApp } from '../app-context'
 import { usePoll } from '../hooks/usePoll'
 import { relayHost } from '../lib/format'
 import { AddLinkDialog } from './AddLinkDialog'
+import { ChangeLinkUrlDialog } from './ChangeLinkUrlDialog'
 import { ConfirmDialog } from './ConfirmDialog'
+import { DeletedDens } from './DeletedDens'
 import { ErrorNote } from './ErrorNote'
 
 /** Settings → This machine: the teams this machine is shared with (node links). */
@@ -14,6 +16,9 @@ export function SharedWith() {
   const links = usePoll((signal) => client.links(signal), 5000, 'links')
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<NodeLink | null>(null)
+  const [moving, setMoving] = useState<NodeLink | null>(null)
+  const dens = usePoll((signal) => (removing ? client.nodeDens(removing.node_id, signal) : Promise.resolve([])), 0, `link-dens:${removing?.id ?? ''}`)
+  const denCount = dens.error ? null : dens.data?.filter((d) => d.labels?.['knoll.link'] === removing?.id).length
   const list = links.data ?? []
 
   // /links redirects to #shared-with: bring the section into view once it renders.
@@ -51,6 +56,14 @@ export function SharedWith() {
               <span className="spacer" />
               <button
                 type="button"
+                className="btn small ghost"
+                aria-label={`Change the relay URL of ${l.team_name || l.team_id}`}
+                onClick={() => setMoving(l)}
+              >
+                Change URL
+              </button>
+              <button
+                type="button"
                 className="btn small ghost danger-text"
                 aria-label={`Stop sharing with ${l.team_name || l.team_id}`}
                 onClick={() => setRemoving(l)}
@@ -63,6 +76,7 @@ export function SharedWith() {
       )}
 
       <AddLinkDialog open={adding} onClose={() => setAdding(false)} onAdded={() => links.reload()} />
+      {moving && <ChangeLinkUrlDialog link={moving} onClose={() => setMoving(null)} onChanged={() => links.reload()} />}
       <ConfirmDialog
         open={removing !== null}
         title="Stop sharing"
@@ -78,9 +92,10 @@ export function SharedWith() {
         <p>
           Stop sharing this machine with <strong>{removing?.team_name}</strong> on {removing && relayHost(removing.relay_url)}?
         </p>
-        <p className="danger-text">
-          <strong>The dens that this team created here are deleted</strong>, with all files in them. Dens of other teams
-          and your own dens stay. You cannot undo this.
+        <DeletedDens count={denCount} where="here" />
+        <p>
+          Dens of other teams and your own dens stay. If only the URL of the relay changed, use <strong>Change URL</strong> instead: it keeps the
+          dens.
         </p>
       </ConfirmDialog>
     </section>

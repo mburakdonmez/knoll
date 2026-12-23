@@ -259,6 +259,21 @@ func (s *Store) Get(ctx context.Context, id string) (Record, error) {
 	return recs[0], nil
 }
 
+// CountLink counts the dens of a link in the database at path. It opens the
+// file read-only, so it works without a runner and creates nothing.
+func CountLink(ctx context.Context, path, linkID string) (int, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(2000)")
+	if err != nil {
+		return 0, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM dens WHERE link_id=?`, linkID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count the dens in %s: %w", path, err)
+	}
+	return n, nil
+}
+
 // NameExists reports whether a den uses name.
 func (s *Store) NameExists(ctx context.Context, name string) (bool, error) {
 	var n int

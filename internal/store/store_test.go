@@ -90,6 +90,37 @@ func TestNamesAreUnique(t *testing.T) {
 	}
 }
 
+func TestCountLink(t *testing.T) {
+	s, path := openTemp(t)
+	ctx := context.Background()
+	for id, link := range map[string]string{"aaaaaaaaaaaa": "l1", "bbbbbbbbbbbb": "l1", "cccccccccccc": "l2", "dddddddddddd": ""} {
+		r := sample(id, id)
+		r.LinkID = link
+		if err := s.Insert(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(link string, want int) {
+		t.Helper()
+		if n, err := CountLink(ctx, path, link); err != nil || n != want {
+			t.Fatalf("dens of %s = %d, %v; want %d", link, n, err, want)
+		}
+	}
+	count("l1", 2) // while a runner has the database open
+	s.Close()
+	count("l1", 2)
+	count("l2", 1)
+	count("l3", 0)
+
+	missing := filepath.Join(filepath.Dir(path), "missing.db")
+	if _, err := CountLink(ctx, missing, "l1"); err == nil {
+		t.Fatal("a missing database gives a count")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("the count created the database: %v", err)
+	}
+}
+
 func TestStateUpdateListDelete(t *testing.T) {
 	s, _ := openTemp(t)
 	defer s.Close()

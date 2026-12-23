@@ -27,7 +27,12 @@ import (
 func TestMain(m *testing.M) {
 	os.Setenv("KNOLL_SUDO", "/nonexistent/knoll-test-sudo") // no test may run the real sudo
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	os.Exit(m.Run())
+	code := m.Run()
+	if shared.rl != nil {
+		shared.rl.Close()
+		os.RemoveAll(shared.home)
+	}
+	os.Exit(code)
 }
 
 func tempHome(t *testing.T) string {

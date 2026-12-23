@@ -576,10 +576,18 @@ knoll link add --profile work --team build
 knoll pair                                       # on a signed-in machine: print a pairing code
 knoll link add --relay https://relay.example.com --code ABCD-EFGH   # on a node without an account
 knoll link ls
-knoll link rm 3f9c2a1b7d4e
+knoll link set-url 3f9c2a1b7d4e https://relay.example.com   # the relay has a new URL: keep the link and its dens
+knoll link rm 3f9c2a1b7d4e                                  # leave the team and DELETE the dens of the link
 ```
 
 When `knoll serve` runs, link changes apply at once. Else the next `knoll serve` connects the links.
+
+- `set-url` changes only the relay URL of a link. The link keeps its id, node token and dens. Knoll first makes sure that the new URL is the same relay and team. If the check fails, nothing changes. See [Move a relay to a new URL](relay.md#move-a-relay-to-a-new-url).
+- `set-url` changes one link. Each link of the relay needs its own `set-url`.
+- `add` with a profile renews the link of the same team at the same URL, and keeps its id and dens. If the node has a link to that team at another URL, `add` stops before it changes anything. The error gives the commands for the two solutions.
+- `add` with a pairing code cannot stop there, because the code names its team only after the registration. It makes a second link, and the first link cannot connect any more. To repair the first link, sign in at its URL and run `knoll link add` with that profile.
+- `set-url` and `add` refuse an `http://` URL that is not loopback, unless you set `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`. When `knoll serve` runs, its own setting decides, and the flag of the command is not sufficient. Start `knoll serve` with `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`.
+- `rm` deletes all dens of the link, with all files in them. It shows the number of dens and asks first. `--yes` skips the question. When no `knoll serve` runs, the next start deletes the dens.
 
 Tags and names of nodes and dens are kept on the relay, per team:
 

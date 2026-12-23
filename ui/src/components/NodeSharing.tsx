@@ -6,6 +6,7 @@ import { usePoll } from '../hooks/usePoll'
 import { isManager } from '../lib/allowed'
 import { relayHost } from '../lib/format'
 import { ConfirmDialog } from './ConfirmDialog'
+import { DeletedDens } from './DeletedDens'
 import { Dialog } from './Dialog'
 import { ErrorNote } from './ErrorNote'
 import { SharedWith } from './SharedWith'
@@ -90,10 +91,9 @@ function RemoteSharing({ node }: { node: NodeSummary }) {
         <p>
           Stop sharing {node.name} with <strong>{removing?.team_name}</strong>?
         </p>
-        <p className="danger-text">
-          <strong>The dens that this team created on {node.name} are deleted.</strong> You cannot undo this.
-          {removing?.id === nl.current && ' You lose access to the node through this team.'}
-        </p>
+        {/* The node counts only the dens of the link that the request comes through. */}
+        <DeletedDens count={removing?.id === nl.current ? node.dens.total : null} where={`on ${node.name}`} polled />
+        {removing?.id === nl.current && <p>You lose access to the node through this team.</p>}
       </ConfirmDialog>
     </section>
   )

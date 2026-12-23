@@ -2,8 +2,10 @@ package apiclient
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -42,6 +44,22 @@ func (c *Client) Links(ctx context.Context) ([]model.NodeLink, error) {
 // CreateLink registers this node in a team and connects its tunnel (local hub only).
 func (c *Client) CreateLink(ctx context.Context, req model.LinkRequest) (*model.NodeLink, error) {
 	return one[model.NodeLink](ctx, c, http.MethodPost, "/api/v1/links", req)
+}
+
+// SetLinkURL moves a link to a new URL of its relay and keeps its dens (local hub only).
+func (c *Client) SetLinkURL(ctx context.Context, id, relayURL string) (*model.NodeLink, error) {
+	l, err := one[model.NodeLink](ctx, c, http.MethodPatch, "/api/v1/links/"+url.PathEscape(id), model.LinkPatch{RelayURL: relayURL})
+	if !IsNotFound(err) {
+		return l, err
+	}
+	// An older hub also answers 404: it has no such endpoint.
+	me, merr := c.Me(ctx)
+	if merr != nil || slices.Contains(me.APIFeatures, model.HubFeatureLinkURL) {
+		return nil, err
+	}
+	return nil, &Error{Status: http.StatusConflict, Code: model.ErrConflict, Detail: model.DetailNeedsUpgrade,
+		Message: fmt.Sprintf("the Knoll of this machine runs %s; a change of the relay URL needs Knoll v%s or newer. Run: knoll update",
+			displayVersion(me.Version), model.HubFeatureSince[model.HubFeatureLinkURL])}
 }
 
 // DeleteLink unregisters this node from the team of a link (local hub only).

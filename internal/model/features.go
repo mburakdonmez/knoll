@@ -99,6 +99,8 @@ const (
 	// UpgradeRequest.from_hub on POST /api/v1/admin/upgrade. The name is older than this meaning:
 	// relays 0.2.25 to 0.2.27 report it, and they also took a GitHub token from the operator.
 	RelayFeatureUpgradeFiles = "update_token"
+	// RelayFeatureIdentity: POST /api/v1/relay/identity (a node moves a link to a new URL of the relay).
+	RelayFeatureIdentity = "relay_identity"
 )
 
 // NodeFeatureSince is the first Knoll version that has each node feature.
@@ -147,6 +149,7 @@ var RelayFeatureSince = map[string]string{
 	RelayFeatureEntranceDial:   "0.2.21",
 	RelayFeatureUpgradeFiles:   "0.2.25",
 	RelayFeatureClone:          "0.2.29",
+	RelayFeatureIdentity:       "0.3.2",
 }
 
 // lastUnreported is the newest version that did not report api_features.
@@ -168,6 +171,7 @@ const (
 	HubFeatureUDP       = "udp"       // ForwardRequest.protocol and EntranceRequest.protocol udp
 	// HubFeatureUpgradeAll: /api/v1/updates/all... (upgrade every node, relay host and this machine).
 	HubFeatureUpgradeAll = "upgrade_all"
+	HubFeatureLinkURL    = "link_url" // PATCH /api/v1/links/{id}
 )
 
 // HubFeatureSince is NodeFeatureSince for local hubs.
@@ -177,6 +181,7 @@ var HubFeatureSince = map[string]string{
 	HubFeatureMetrics:    "0.2.15",
 	HubFeatureUDP:        "0.2.21",
 	HubFeatureUpgradeAll: "0.2.31",
+	HubFeatureLinkURL:    "0.3.2",
 }
 
 // HubFeatures are the local hub features of this build, sorted.
