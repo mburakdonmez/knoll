@@ -21,6 +21,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Fixed
 
+- The tunnel of a node uses the same path as its other requests to the relay when the path of the relay URL has an escaped slash (`%2F`) (#2).
 - Releases: **Re-run failed jobs** after the publish (for example when GHCR failed) finishes GHCR and the Homebrew tap. The job takes `SHA256SUMS` and `SHA256SUMS.sig` from the published release and checks each file against them, instead of stopping because they were missing (#8).
 - UI: the page of another den starts new. Dialogs, opened tabs and terminals of the den before do not stay.
 - UI: on the den page, an arrow key that selects the **Terminal** tab keeps the focus on the tab. A click on the tab puts the focus in the terminal, as before.

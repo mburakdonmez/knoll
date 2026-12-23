@@ -569,7 +569,7 @@ Absolute paths (`routes_fallback.go`): the catch-all of `RoutesHandler` takes a 
 
 `PATCH /api/v1/links/{id}` (`knoll link set-url`) changes the relay URL of a link. The node token is a credential, so the node sends it to the new URL only after that URL proves that it is the same relay. Code: `internal/tunnel/identity.go` (both sides of the protocol), `internal/relay/identity.go`, `moveLink` in `internal/server/links.go`.
 
-1. The node normalizes the URL (`tunnel.NormalizeRelayURL`: lowercase scheme and host, no default port, no trailing slash, no query, no user name). It dials exactly this URL and saves it.
+1. The node normalizes the URL (`tunnel.NormalizeRelayURL`: lowercase scheme and host, no default port, no trailing slash, no query, no user name). Only the letters A to Z change to lowercase, so a host with other letters stays another host. Two URLs with the same normalized form dial the same host, port and path. The node dials exactly this URL and saves it.
 2. The node reads `GET /api/v1/relay/info` of the new URL without a credential. A relay without the feature `relay_identity` is refused.
 3. The node sends `{team_id, node_id, nonce, url, mac}` to `POST /api/v1/relay/identity`. `nonce` is 32 random bytes. `mac` is an HMAC-SHA256 with the key SHA-256(node token), which the relay stores as `nodes.token_hash`. The relay and the node never send the token or this key.
 4. The relay finds the registration by team and node, and compares `mac` in constant time. An unknown team, an unknown node and a wrong `mac` give the same 401.

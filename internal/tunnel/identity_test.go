@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,16 @@ func TestNormalizeRelayURL(t *testing.T) {
 		"https://relay.example.com:/":          "https://relay.example.com",
 		"https://relay.example.com/p//":        "https://relay.example.com/p",
 		"https://relay.example.com:0443/admin": "https://relay.example.com:0443/admin",
+		// Only A to Z change, and the text after a % in a host stays.
+		"https://Relay.mysİte.example":       "https://relay.mys%C4%B0te.example",
+		"https://relay.mys%C4%B0te.example/": "https://relay.mys%C4%B0te.example",
+		"https://\u212Anoll.example":         "https://%E2%84%AAnoll.example",
+		"https://relay%FF.example":           "https://relay%FF.example",
+		"https://relay%25A.example":          "https://relay%25A.example",
+		"https://[FE80::1%25EN0]:443/":       "https://[fe80::1%25EN0]",
+		// An escaped slash is part of the path.
+		"https://relay.example.com/a%2F":  "https://relay.example.com/a%2F",
+		"https://relay.example.com/a%2F/": "https://relay.example.com/a%2F",
 	} {
 		got, err := NormalizeRelayURL(in, false)
 		if err != nil || got != want {
@@ -41,6 +52,11 @@ func TestNormalizeRelayURL(t *testing.T) {
 		}
 		if again, err := NormalizeRelayURL(got, false); err != nil || again != got {
 			t.Errorf("NormalizeRelayURL(%q) is not stable: %q, %v", got, again, err)
+		}
+		// The node dials the result of CheckRelayURL, so both forms must have the same path.
+		u, err := CheckRelayURL(in, false)
+		if n, nerr := url.Parse(got); err != nil || nerr != nil || u.EscapedPath() != n.EscapedPath() || u.ForceQuery {
+			t.Errorf("CheckRelayURL(%q) = %v, %v; want the path of %q", in, u, err, got)
 		}
 	}
 	for _, in := range []string{"", "relay.example.com", "http://relay.example.com", "ftp://relay.example.com", "https://"} {
@@ -70,6 +86,8 @@ func TestVouchesFor(t *testing.T) {
 		{local, local + "/", true}, // the public URL of this relay
 		{local, local + "/f/ops/app", false},
 		{"", "http://localhost:7777/p/x", false},
+		{"https://relay.mysite.example", "https://relay.mysİte.example", false},
+		{public, public + "%2F", false},
 	} {
 		if got := VouchesFor(c.public, c.url); got != c.want {
 			t.Errorf("VouchesFor(%q, %q) = %v", c.public, c.url, got)

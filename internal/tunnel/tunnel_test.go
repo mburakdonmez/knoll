@@ -99,8 +99,14 @@ func TestNewValidates(t *testing.T) {
 	if _, err := New(Config{RelayURL: "https://r.example", NodeToken: "t"}); err == nil {
 		t.Fatal("nil handler accepted")
 	}
-	c, err := New(Config{RelayURL: "https://r.example/base", NodeToken: "t", Handler: http.NotFoundHandler()})
-	if err != nil || c.wsURL != "wss://r.example/base/api/v1/tunnel" {
-		t.Fatalf("wsURL = %v %v", c, err)
+	for relayURL, want := range map[string]string{
+		"https://r.example/base":     "wss://r.example/base/api/v1/tunnel",
+		"https://r.example/a%2Fb/":   "wss://r.example/a%2Fb/api/v1/tunnel",
+		"http://127.0.0.1:7780/?x=1": "ws://127.0.0.1:7780/api/v1/tunnel",
+	} {
+		c, err := New(Config{RelayURL: relayURL, NodeToken: "t", Handler: http.NotFoundHandler()})
+		if err != nil || c.wsURL != want {
+			t.Fatalf("wsURL of %s = %v %v", relayURL, c, err)
+		}
 	}
 }

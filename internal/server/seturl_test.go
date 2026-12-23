@@ -517,6 +517,40 @@ func TestLinkOwnerOtherSpelling(t *testing.T) {
 	}
 }
 
+// A host with other letters than A to Z is another host, so a relay there gets no
+// token and does not replace, renew or remove a link of the first relay.
+func TestLinkOtherLettersOtherRelay(t *testing.T) {
+	const relayURL = "https://relay.mysite.example"
+	for _, other := range []string{"https://relay.mysİte.example", "https://relay.mys%C4%B0te.example"} {
+		home := tempHome(t)
+		first, err := saveLink(home, StoredLink{ID: "a", RelayURL: relayURL, TeamID: "t1", NodeID: "n1", NodeToken: "wn_a", OwnerID: "u1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := heldTokens(home, "https://Relay.mysite.example:443/", "n1"); len(got) != 1 {
+			t.Fatalf("held tokens for the same relay = %d", len(got))
+		}
+		if got := heldTokens(home, other, "n1"); len(got) != 0 {
+			t.Errorf("held tokens for %s = %d", other, len(got))
+		}
+		p := profiles.Entry{Profile: model.Profile{Name: "p1", RelayURL: other}}
+		if err := checkAddURL(home, p, other, "t1"); err == nil {
+			t.Errorf("a profile at %s renews the link", other)
+		}
+		c := linkCaller{link: "b", cur: &StoredLink{ID: "b", RelayURL: other}, user: "u1", owner: true}
+		if (&Server{home: home}).canRemove(c, first) {
+			t.Errorf("a caller through %s can remove the link", other)
+		}
+		second, err := saveLink(home, StoredLink{ID: "b", RelayURL: other, TeamID: "t1", NodeID: "n1", NodeToken: "wn_b", OwnerID: "u2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ls := storedLinks(t, home); second.ID != "b" || len(ls) != 2 || ls[0].ID != "a" || ls[0].RelayURL != relayURL || ls[0].NodeToken != "wn_a" || ls[0].OwnerID != "u1" {
+			t.Errorf("links after a link at %s = %+v", other, ls)
+		}
+	}
+}
+
 // A relay user cannot move a link: the Node API has no such endpoint.
 func TestSetLinkURLNotInNodeAPI(t *testing.T) {
 	fakeNodes(t)

@@ -33,8 +33,9 @@ const (
 )
 
 // NormalizeRelayURL checks a relay base URL as CheckRelayURL does and gives
-// its one spelling: lowercase scheme and host, no default port, no trailing
-// slash, no query. Two URLs of one relay address then compare as strings.
+// its one spelling: lowercase scheme and host (only A to Z), no default port,
+// no trailing slash, no query. Two URLs with the same result dial the same
+// host, port and path.
 func NormalizeRelayURL(raw string, insecure bool) (string, error) {
 	u, err := CheckRelayURL(raw, insecure)
 	if err != nil {
@@ -43,7 +44,7 @@ func NormalizeRelayURL(raw string, insecure bool) (string, error) {
 	if u.User != nil {
 		return "", errors.New("relay URL: remove the user name and password")
 	}
-	host, port := strings.ToLower(u.Hostname()), u.Port()
+	host, port := lowerHost(u.Hostname()), u.Port()
 	if host == "" {
 		return "", errors.New("relay URL has no host")
 	}
@@ -58,9 +59,23 @@ func NormalizeRelayURL(raw string, insecure bool) (string, error) {
 	default:
 		u.Host = host
 	}
-	u.Path, u.RawPath = strings.TrimRight(u.Path, "/"), strings.TrimRight(u.RawPath, "/")
-	u.ForceQuery = false
 	return u.String(), nil
+}
+
+// lowerHost changes only A to Z: strings.ToLower gives some other letters an
+// ASCII form, and that is another host. It stops at "%", because the name of an
+// IPv6 zone is case-sensitive.
+func lowerHost(host string) string {
+	b := []byte(host)
+	for i, c := range b {
+		if c == '%' {
+			break
+		}
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // VouchesFor reports whether a relay with publicURL may prove its identity to

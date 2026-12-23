@@ -51,8 +51,8 @@ func (l slogYamux) Println(v ...any) {
 // re-registered elsewhere). The client stops; the node must register again.
 var ErrTokenRejected = errors.New("relay rejected the node token")
 
-// CheckRelayURL parses a relay base URL. http:// is allowed only for
-// loopback hosts or with insecure set.
+// CheckRelayURL parses a relay base URL and drops its query and trailing
+// slashes. http:// is allowed only for loopback hosts or with insecure set.
 func CheckRelayURL(raw string, insecure bool) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -74,8 +74,14 @@ func CheckRelayURL(raw string, insecure bool) (*url.URL, error) {
 	default:
 		return nil, fmt.Errorf("relay URL %q: scheme must be https or http", raw)
 	}
-	u.Path = strings.TrimSuffix(u.Path, "/")
-	u.RawQuery, u.Fragment = "", ""
+	// Trim the escaped path: "%2F" at its end is not a trailing slash.
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if u.Path, err = url.PathUnescape(path); err != nil {
+		return nil, fmt.Errorf("relay URL: %w", err)
+	}
+	u.RawPath = path
+	u.RawQuery, u.ForceQuery = "", false
+	u.Fragment, u.RawFragment = "", ""
 	return u, nil
 }
 
@@ -140,14 +146,9 @@ func New(cfg Config) (*Client, error) {
 	if cfg.MaxBackoff <= 0 {
 		cfg.MaxBackoff = 30 * time.Second
 	}
-	ws := *u
-	if ws.Scheme == "https" {
-		ws.Scheme = "wss"
-	} else {
-		ws.Scheme = "ws"
-	}
-	ws.Path += "/api/v1/tunnel"
-	return &Client{cfg: cfg, wsURL: ws.String(), log: cfg.Logger.With("component", "tunnel")}, nil
+	// http becomes ws, and https becomes wss.
+	wsURL := "ws" + strings.TrimPrefix(u.String(), "http") + "/api/v1/tunnel"
+	return &Client{cfg: cfg, wsURL: wsURL, log: cfg.Logger.With("component", "tunnel")}, nil
 }
 
 // Status reports whether the tunnel is up.
