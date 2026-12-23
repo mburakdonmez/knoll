@@ -149,7 +149,7 @@ describe('version skew', () => {
 
   // A v0.3.1 relay drops waits_until and no_restart from its node list: the confirm reads them from the node.
   it.each([
-    { name: 'a wait that is over', own: { waits_until: '2026-01-01T10:00:00Z' }, text: 'waited 6 hours for jobs and does not wait longer' },
+    { name: 'a wait that is over', own: { waits_until: '2026-01-01T10:00:00Z' }, text: 'The first refusal was more than 6 hours ago, so Knoll does not wait.' },
     { name: 'no restart', own: { no_restart: true }, text: null },
   ])('the confirm reads from the node: $name', async ({ own, text }) => {
     const node = summary({ version: '0.3.2', api_features: ['jobs', 'upgrade'], update: { latest: '0.3.3' } as never })

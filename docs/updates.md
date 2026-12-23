@@ -20,8 +20,8 @@ A restart of Knoll cancels the jobs of the node, and they do not come back. So a
 
 | Update | What happens while such a job runs or waits |
 |---|---|
-| **Update now**, **Upgrade** and `knoll node upgrade` | The update does not start, and the error tells which job. The dialog names the jobs before you select the button. A service that Knoll does not restart (see [How each installation updates](#how-each-installation-updates)) does not wait, and the dialog has no warning. |
-| A job starts while the update downloads | Nothing restarts, and the update ends with the reason. The update stays downloaded. Start it again after the job. The reason goes away when the job ends. |
+| **Update now**, **Upgrade** and `knoll node upgrade` | The update does not start, and the error tells which job. Start it again after the job. The dialog names the jobs before you select the button. A service that Knoll does not restart (see [How each installation updates](#how-each-installation-updates)) does not wait, and the dialog has no warning. |
+| A job starts while the update downloads | Nothing restarts, and the update ends with the reason. The update stays downloaded. Start it again after the job, with **Update now** or **Upgrade**. The reason goes away when the job ends. |
 | Mode **Auto** with a `.deb`, while `knoll.service` runs | The install restarts the service. The first check without such a job installs the update. Knoll checks every 6 hours. When systemd does not tell if the service runs, the update waits too. |
 | Mode **Auto** with another `knoll serve` | The update does not wait. It only replaces the files, and the new version runs from the next start. A system install restarts the other services, but not the Knoll that updates. |
 | Mode **Auto** with the desktop app | The app installs at the next quit without such a job. The quit itself cancels the job, as every quit does. |
@@ -29,18 +29,20 @@ A restart of Knoll cancels the jobs of the node, and they do not come back. So a
 
 To update at once, cancel the job in the **Jobs** panel or with `knoll job cancel`.
 
-**The limit.** An update waits at most 6 hours. The time starts at the first refusal, and new jobs do not start it again. After this time, the next try updates, and the restart cancels each job that still runs. In the mode **Auto**, the next try is the next check, so it can take about 12 hours. The desktop app tries at the next quit. The refusal and the dialog tell how long the update still waits, or that the restart now cancels the jobs. Knoll forgets the wait after the update, and 7 days after the last refusal. A single job also has a limit: when it runs, or waits in the queue, for more than 6 hours, no update waits for it. A retry of the job starts its time again.
+**The limit.** An update waits at most 6 hours. The time starts at the first refusal, and new jobs do not start it again. After this time, the next try runs, and the restart cancels each job that still runs. Knoll does not start a refused **Update now** or **Upgrade** again by itself: you start it again. In the mode **Auto**, the next try is the next check, so it can take about 12 hours. The desktop app tries at the next quit. The refusal and the dialog tell how long Knoll still waits, or that the restart now cancels the jobs. Knoll forgets the wait after the update, and 7 days after the last refusal. A single job also has a limit: when it runs, or waits in the queue, for more than 6 hours, no update waits for it. The dialog, `knoll update` and `knoll node upgrade` name such a job before the update. A retry of the job starts its time again.
 
 Every team that shares the node can read the reason. So it says only "A den clone runs", without the names of the dens. The **Jobs** panel shows the names to the users who may see the den.
 
 From its last check until the restart, Knoll refuses new jobs of these kinds: "Knoll installs an update and restarts, so the job … cannot start now. Try again after the update." When the update fails, Knoll takes new jobs again. `knoll update` cannot do this: the restart cancels a job that starts after its last check.
+
+A runtime that starts together with Knoll has no job, but an update waits for it too, with the same limit. Knoll waits at most 5 seconds for the answer of the runtimes. When they do not answer, the update goes on.
 
 Knoll does not see these jobs:
 
 - **A den clone from another node.** Only the node of the source den has the job. An update of the target node does not wait, and the clone fails. Start the clone again.
 - **The jobs of other Knoll services on the machine.** A system install restarts each service that runs its binary. The update looks only at the jobs of the Knoll that runs it.
 
-The download of an update is a node job (`Download Knoll 0.3.0`). It shows in the **Jobs** panel and in `knoll job ls`. A cancel of the job stops the download, and the update shows as available again.
+The download of an update is a node job (`Download Knoll 0.3.0`). It shows in the **Jobs** panel and in `knoll job ls`. A cancel of the job stops the download, and the update shows as available again. The job has no **Retry**: select **Update now** or **Upgrade** to start the update again.
 
 **Den images.** A new version can need new den images. The images of the older version show as **Outdated** and stay usable. The setting **Image updates** (`image_update_mode`: `auto`, `ask` default, `off`) decides if Knoll queues the new images after the update. See [Runtimes](runtimes.md#image-updates).
 
@@ -263,7 +265,7 @@ knoll update --channel beta     # use the beta channel once
 knoll update --version 0.3.1    # install this version, also an older one
 ```
 
-An update of the `.deb` restarts `knoll.service`, and an update of a system install restarts its services. Then `knoll update` asks the running Knoll for its jobs: before the question, and again after the download. It refuses while a job runs or waits that the restart cancels, also with `--yes`. It waits at most 6 hours from the first refusal. After that, it tells you that the restart cancels the jobs, and it updates. When Knoll does not answer within 5 seconds, or has no job list, the update goes on.
+An update of the `.deb` restarts `knoll.service`, and an update of a system install restarts its services. Then `knoll update` asks the running Knoll for its jobs: before the question, and again after the download. It refuses while a job runs or waits that the restart cancels, also with `--yes`. It waits at most 6 hours from the first refusal. After that, the next try runs, and the restart cancels the jobs: the command names them before the question. It also names a job that runs, or waits in the queue, for more than 6 hours, because no update waits for such a job. When Knoll does not answer within 5 seconds, or has no job list, the command tells you, and the update goes on. It asks only the Knoll of this machine, so a relay that does not answer changes nothing.
 
 `knoll update` cannot stop new jobs: the restart cancels a job that starts after the second look. It also cannot see the jobs of a service that has another home folder. The other installs do not restart Knoll, so they do not wait.
 

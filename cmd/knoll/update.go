@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -45,9 +43,10 @@ until you restart it (or its service). A .deb install restarts knoll.service, an
 system install restarts its services. Such an update does not start while the running
 Knoll has a job that the restart cancels, for example a build of a den image, also with
 --yes. Wait until the job ends, or cancel it (knoll job cancel). An update waits at
-most 6 hours, from the first refusal. After that, it runs and the restart cancels the
-job. knoll update looks for jobs before the question and again before the install. A
-job that starts after that is lost.`,
+most 6 hours, from the first refusal. After that, the next try runs, and the restart
+cancels the job. No update waits for a job that runs, or waits in the queue, for more
+than 6 hours: knoll update names it before the question. knoll update looks for jobs
+before the question and again before the install. A job that starts after that is lost.`,
 		Args: cobra.NoArgs,
 		RunE: runUpdate,
 	}
@@ -311,32 +310,37 @@ func waitsForJob(cmd *cobra.Command, home, from string, plan update.Plan, root *
 		fmt.Fprintln(cmd.ErrOrStderr(), "knoll: cannot read the jobs of the running Knoll:", err)
 		return nil
 	}
-	api, err := runningServer(ctx, home)
+	api, err := localServer(home)
 	if api == nil || err != nil {
 		return nil
 	}
-	var nodes []model.NodeSummary
-	if err := api.do(ctx, http.MethodGet, "/api/v1/nodes", nil, &nodes); err != nil {
+	id, err := os.ReadFile(filepath.Join(home, "node-id"))
+	if err != nil {
 		return unknown(err)
 	}
-	i := slices.IndexFunc(nodes, func(n model.NodeSummary) bool { return n.Via == apiclient.ViaLocal })
-	if i < 0 {
-		return nil // no runner: no jobs
+	node, c := strings.TrimSpace(string(id)), apiclient.New(api.url, api.token)
+	js, err := c.Jobs(ctx, node) // not through the node list: the hub asks every relay for it
+	if e, ok := errors.AsType[*net.OpError](err); ok && e.Op == "dial" {
+		return nil // no Knoll runs
 	}
-	var js []model.Job
-	if err := api.do(ctx, http.MethodGet, "/api/v1/nodes/"+url.PathEscape(nodes[i].ID)+"/api/v1/jobs", nil, &js); err != nil {
+	if apiclient.IsNotFound(err) {
+		if _, nodeErr := c.NodeInfo(ctx, node); apiclient.IsNotFound(nodeErr) {
+			return nil // no runner: no jobs
+		}
+	}
+	if err != nil {
 		return unknown(err)
 	}
 	now := time.Now()
-	j, ok := jobs.RestartBlocker(js, now)
-	switch {
-	case !ok:
-		return nil
-	case update.ReadWait(home).Over(from, now):
-		fmt.Fprintln(cmd.ErrOrStderr(), jobs.WaitOver+".")
-		return nil
+	over := update.ReadWait(home).Over(from, now)
+	if j, ok := jobs.RestartBlocker(js, now); ok && !over {
+		return update.Refuse(home, from, jobs.Waiting(j), now)
 	}
-	return update.Refuse(home, from, jobs.Waiting(j), now)
+	if over && len(jobs.Lost(js)) > 0 {
+		fmt.Fprintln(cmd.ErrOrStderr(), jobs.WaitOver+".")
+	}
+	noteLostJobs(cmd.ErrOrStderr(), js, over)
+	return nil
 }
 
 // updated ends a successful `knoll update`.

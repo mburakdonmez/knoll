@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -229,7 +228,7 @@ func TestJobStartsDuringTheDownload(t *testing.T) {
 	j := q.end(res.Job.ID)
 	st := m.Status()
 	for what, text := range map[string]string{"job": j.Error, "status": st.Error} {
-		if !strings.Contains(text, `"Build Desktop image"`) || !strings.HasSuffix(text, ". The update is downloaded") {
+		if !strings.Contains(text, `"Build Desktop image"`) || !strings.HasSuffix(text, ". The update is downloaded.") {
 			t.Errorf("the %s does not name the job: %q", what, text)
 		}
 	}
@@ -603,11 +602,16 @@ func TestSecondClickBeforeTheInstall(t *testing.T) {
 	}
 	m := New(cfg)
 	defer m.Close()
+	m.busyTime = time.Minute // the test ends the look
 	res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the update did not look at the runtimes before the install")
+	}
 	_, err = m.Upgrade(context.Background(), Request{By: ByNode})
 	close(goOn)
 	if err == nil || !strings.Contains(err.Error(), "An update of Knoll runs already") {
@@ -651,7 +655,7 @@ func TestWaitDoesNotPromiseACheck(t *testing.T) {
 		s := newCLISetup(t)
 		by := map[bool]Caller{true: ByRelay, false: ByNode}[relay]
 		_, _, why := startsDuringDownload(t, s, newWaitQueue(t), by, func(c *Config) { c.RelayHost = func() bool { return relay } })
-		if strings.Contains(why, "check") || !strings.Contains(why, `"Build Desktop image"`) || !strings.Contains(why, "then update again") {
+		if strings.Contains(why, "check") || !strings.Contains(why, `"Build Desktop image"`) || !strings.Contains(why, "then try again") {
 			t.Errorf("relay host %v: %q", relay, why)
 		}
 	}
@@ -670,118 +674,8 @@ func (s *cliSetup) runs(started chan<- string) func(string, string) error {
 	}
 }
 
-func updateJob(t *testing.T, q *waitQueue) string {
-	t.Helper()
-	js := q.List()
-	i := slices.IndexFunc(js, func(j model.Job) bool { return j.Kind == model.JobAppUpdate })
-	if i < 0 {
-		t.Fatalf("no update job: %+v", js)
-	}
-	return js[i].ID
-}
-
-// Retry of the job that waited is an update like each other: it owns the state until its end, so no second one starts.
-func TestRetryOfAWaitingUpdate(t *testing.T) {
-	s := newCLISetup(t)
-	q := newWaitQueue(t)
-	started := make(chan string, 4)
-	m, end, _ := startsDuringDownload(t, s, q, ByNode, func(c *Config) { c.Now, c.StartUpdater = q.now, s.runs(started) })
-	end()
-	id := updateJob(t, q)
-	if _, err := q.Retry(id); err != nil {
-		t.Fatal(err)
-	}
-	<-started
-	q.forward(time.Minute)
-	if st := m.Status(); st.State != model.UpdateInstalling {
-		t.Errorf("the updater runs, but the state is %s", st.State)
-	}
-	if _, err := m.Upgrade(context.Background(), Request{By: ByLocal}); err == nil || !strings.Contains(err.Error(), "An update of Knoll runs already") {
-		t.Errorf("a second update during the install: %v", err)
-	}
-	if n := len(ListRuns(s.home)); n != 1 {
-		t.Errorf("%d runs", n)
-	}
-}
-
-// Retry of an old update job while another update installs does not touch that update.
-func TestRetryDuringAnotherUpdate(t *testing.T) {
-	s := newCLISetup(t)
-	q := newWaitQueue(t)
-	started := make(chan string, 4)
-	broken := true // the first updater does not start; no job runs when the test changes it
-	cfg := s.config()
-	cfg.FirstCheck, cfg.Jobs, cfg.Restart = time.Hour, q.Queue, s.restart
-	run := s.runs(started)
-	cfg.StartUpdater = func(exe, id string) error {
-		if broken {
-			return errors.New("no space left on device")
-		}
-		return run(exe, id)
-	}
-	m := New(cfg)
-	defer m.Close()
-	update := func() string {
-		t.Helper()
-		res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res.Job.ID
-	}
-	refused := func(id, why string) {
-		t.Helper()
-		if _, err := q.Retry(id); err != nil {
-			t.Fatal(err)
-		}
-		if j := q.end(id); j.State != model.JobFailed || !strings.Contains(j.Error, why) {
-			t.Fatalf("retry: %+v", j)
-		}
-	}
-	old := update()
-	q.end(old)
-	broken = false
-	second := update()
-	<-started
-	staged := filepath.Join(filepath.Dir(s.target), ".knoll.new")
-	before, err := os.Stat(staged)
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused(old, "An update of Knoll runs already")
-	if err := (&Manager{owner: old, state: model.UpdateChecking}).claim(old, model.UpdateDownloading); err == nil {
-		t.Fatal("a retry takes the state from a check that runs")
-	}
-	if after, err := os.Stat(staged); err != nil || !os.SameFile(before, after) {
-		t.Fatalf("the retry changed the file that the updater installs: %v", err)
-	}
-	if st := m.Status(); st.State != model.UpdateInstalling || st.Error != "" {
-		t.Fatalf("the retry changed the state: %+v", st)
-	}
-
-	// A cancel does not stop the updater: a retry of the job must wait for the end of its own run too.
-	if _, err := q.Cancel(context.Background(), second); err != nil {
-		t.Fatal(err)
-	}
-	refused(second, "An update of Knoll runs already")
-	f, err := ReadRun(s.home, second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Run.State = model.UpdateRunFailed
-	if err := WriteRun(s.home, f); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.Retry(second); err != nil {
-		t.Fatal(err)
-	}
-	if id := <-started; id != second {
-		t.Fatalf("run %s", id)
-	}
-}
-
-// Retry does not install a version that is not the newest one any more.
-func TestRetryOfAnOldVersion(t *testing.T) {
+// The update job has no retry: a new request starts the update again, with every check. A failed job does not stop it.
+func TestUpdateJobHasNoRetry(t *testing.T) {
 	s := newCLISetup(t)
 	q := newWaitQueue(t)
 	cfg := s.config()
@@ -790,24 +684,115 @@ func TestRetryOfAnOldVersion(t *testing.T) {
 	cfg.StartUpdater = func(string, string) error { starts++; return errors.New("no space left on device") }
 	m := New(cfg)
 	defer m.Close()
+	before := 0
+	for range 2 {
+		res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := q.end(res.Job.ID)
+		if j.State != model.JobFailed || len(j.Actions) != 0 || starts == before {
+			t.Fatalf("job %+v, %d starts", j, starts)
+		}
+		before = starts
+		if _, err := q.Retry(j.ID); err == nil || starts != before {
+			t.Fatalf("the update job started again: %v", err)
+		}
+	}
+}
+
+// A runtime that hangs waits for a lock that does not look at the context: the quit of the app goes on after the limit.
+func TestQuitWithARuntimeThatHangs(t *testing.T) {
+	s := newCLISetup(t)
+	started := make(chan string, 1)
+	var hangs atomic.Bool
+	free := make(chan struct{})
+	defer close(free)
+	m, end, _ := startsDuringDownload(t, s, newWaitQueue(t), ByNode, func(c *Config) {
+		c.Desktop, c.Quit, c.StartUpdater = true, func() {}, s.runs(started)
+		c.Busy = func(context.Context) string {
+			if hangs.Load() {
+				<-free
+			}
+			return ""
+		}
+	})
+	end()
+	hangs.Store(true)
+	m.busyTime = 20 * time.Millisecond
+	quit := make(chan func(), 1)
+	go func() { quit <- m.AtQuit() }()
+	select {
+	case install := <-quit:
+		install()
+	case <-time.After(10 * time.Second):
+		t.Fatal("the quit waits for a runtime that hangs")
+	}
+	if len(started) != 1 {
+		t.Fatal("no install at the quit")
+	}
+}
+
+// The look at the runtimes before the install can take some seconds: the queue takes jobs during it.
+func TestQueueIsOpenDuringTheLookAtTheRuntimes(t *testing.T) {
+	s := newCLISetup(t)
+	q := newWaitQueue(t)
+	cfg := s.config()
+	cfg.FirstCheck, cfg.Jobs, cfg.Restart = time.Hour, q.Queue, s.restart
+	var looks atomic.Int32
+	var open atomic.Bool
+	cfg.Busy = func(context.Context) string {
+		if looks.Add(1) == 2 {
+			open.Store(q.enqueues())
+			return "The runtime Docker is being set up"
+		}
+		return ""
+	}
+	m := New(cfg)
+	defer m.Close()
 	res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	q.end(res.Job.ID)
-	before := starts
-	s.repo.add(&fakeRelease{tag: "v0.2.92", files: map[string][]byte{s.plan.Asset(Version{Minor: 2, Patch: 92}): cliArchive(t, "0.2.92")}})
-	if st, _ := m.Check(context.Background()); st.Latest != "0.2.92" {
-		t.Fatalf("check: %+v", st)
+	if j := q.end(res.Job.ID); j.State != model.JobFailed || !open.Load() {
+		t.Fatalf("the queue took a build during the look: %v, job %+v", open.Load(), j)
 	}
-	if _, err := q.Retry(res.Job.ID); err != nil {
+}
+
+// A cancel of the update job during the last look at the runtimes: no updater starts, and the queue stays open.
+func TestCancelDuringTheLastLook(t *testing.T) {
+	s := newCLISetup(t)
+	q := newWaitQueue(t)
+	cfg := s.config()
+	cfg.FirstCheck, cfg.Jobs, cfg.Restart = time.Hour, q.Queue, s.restart
+	looking := make(chan struct{})
+	var looks atomic.Int32
+	cfg.Busy = func(ctx context.Context) string {
+		if looks.Add(1) == 2 {
+			close(looking)
+			<-ctx.Done()
+		}
+		return ""
+	}
+	started := make(chan string, 1)
+	cfg.StartUpdater = s.runs(started)
+	m := New(cfg)
+	defer m.Close()
+	res, err := m.Upgrade(context.Background(), Request{By: ByLocal})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if j := q.end(res.Job.ID); !strings.Contains(j.Error, "v0.2.91 is not the current one") || starts != before {
-		t.Fatalf("retry: %+v, %d starts", j, starts-before)
+	select {
+	case <-looking:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no look at the runtimes before the install")
 	}
-	if st := m.Status(); st.State != model.UpdateAvailable || st.Error != "" {
-		t.Fatalf("status %+v", st)
+	j, err := q.Cancel(context.Background(), res.Job.ID)
+	if err != nil || j.State != model.JobCanceled {
+		t.Fatalf("cancel: %+v %v", j, err)
+	}
+	if st := m.Status(); len(started) != 0 || st.State != model.UpdateReady || st.Error != "" || !q.enqueues() {
+		t.Fatalf("%d updaters started, status %+v", len(started), st)
 	}
 }
 

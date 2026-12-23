@@ -126,19 +126,19 @@ function RestartJobs({ nodeRef, remote, waitsUntil, onShowJobs }: { nodeRef: str
       <div className="stack tight">
         {left === null ? (
           <span>
-            <strong>The restart cancels {jobNames([...waits, ...stuck])}.</strong> The upgrade waited 6 hours for jobs and does not wait longer.
+            <strong>The restart cancels {jobNames([...waits, ...stuck])}.</strong> The first refusal was more than 6 hours ago, so Knoll does not wait.
           </span>
         ) : (
           <>
             {waits.length > 0 && (
               <span>
                 <strong>The restart cancels {jobNames(waits)}.</strong> Wait until {one ? 'the job ends' : 'the jobs end'}, or cancel {one ? 'it' : 'them'} in
-                the Jobs panel, then upgrade. The upgrade waits at most {left}. After that, it runs and the restart cancels {one ? 'the job' : 'the jobs'}.
+                the Jobs panel. Knoll waits at most {left}. After that, the next try runs, and the restart cancels {one ? 'the job' : 'the jobs'}.
               </span>
             )}
             {stuck.length > 0 && (
               <span>
-                The upgrade does not wait for {jobNames(stuck)}: more than 6 hours passed. The restart cancels {stuck.length === 1 ? 'this job' : 'these jobs'}.
+                Knoll does not wait for {jobNames(stuck)}: more than 6 hours passed. The restart cancels {stuck.length === 1 ? 'this job' : 'these jobs'}.
               </span>
             )}
           </>

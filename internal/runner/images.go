@@ -424,7 +424,10 @@ func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel
 	r := m.r
 	key := "image/" + id + "/" + string(kind)
 	label := imageLabel(kind)
-	m.r.log.Info("image prepare queued", "engine", id, "kind", kind, "source", source)
+	queued := func(js ...model.Job) ([]model.Job, error) {
+		r.log.Info("image prepare queued", "engine", id, "kind", kind, "source", source)
+		return js, nil
+	}
 	if source == model.ImageSourceBuild {
 		j, err := r.enqueue(jobs.Spec{
 			Kind: model.JobImageBuild, Title: "Build " + label, Engine: id, Target: string(kind), Heavy: true,
@@ -436,7 +439,7 @@ func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel
 		if err != nil {
 			return nil, err
 		}
-		return []model.Job{j}, nil
+		return queued(j)
 	}
 	dst := m.tarballPath(im)
 	dl, err := r.enqueue(jobs.Spec{
@@ -462,7 +465,7 @@ func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel
 	if err != nil {
 		return nil, err
 	}
-	return []model.Job{dl, ld}, nil
+	return queued(dl, ld)
 }
 
 // track records the end of an image job for the image row: a failure shows

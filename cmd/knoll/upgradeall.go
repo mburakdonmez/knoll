@@ -33,7 +33,8 @@ offline, already on the newest version, or that you may not upgrade is skipped
 with the reason. Each relay restart drops its nodes and users for a few seconds.
 A target fails while it has a job that the restart cancels, for example a build of a
 den image. It waits at most 6 hours, from the first refusal. After that, the next
-upgrade runs and the restart cancels the job.
+try runs, and the restart cancels the job. No target waits for a job that runs, or
+waits in the queue, for more than 6 hours.
 Ctrl-C stops the targets that did not start yet.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

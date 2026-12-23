@@ -120,9 +120,9 @@ describe('updates card', () => {
     fireEvent.click(within(c).getByRole('button', { name: 'Update now' }))
     const dialog = await screen.findByRole('dialog', { name: 'Upgrade Knoll' })
     const jobs = await within(dialog).findByTestId('upgrade-jobs')
-    expect(jobs.textContent).toContain('The restart cancels “Build Desktop image”. Wait until the job ends, or cancel it in the Jobs panel, then upgrade.')
-    expect(jobs.textContent).toContain('The upgrade waits at most 6 hours. After that, it runs and the restart cancels the job.')
-    expect(jobs.textContent).toContain('does not wait for “Clone dev to dev-copy”: more than 6 hours passed')
+    expect(jobs.textContent).toContain('The restart cancels “Build Desktop image”. Wait until the job ends, or cancel it in the Jobs panel. Knoll waits at most 6 hours.')
+    expect(jobs.textContent).toContain('After that, the next try runs, and the restart cancels the job.')
+    expect(jobs.textContent).toContain('Knoll does not wait for “Clone dev to dev-copy”: more than 6 hours passed')
     expect(jobs.textContent).not.toContain('Record dev')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Update now' }))
     expect(await within(dialog).findByText(reason)).toBeTruthy()
@@ -135,8 +135,8 @@ describe('updates card', () => {
 
   // The update waited already: the dialog tells the rest of the wait, or that the restart now cancels the jobs.
   it.each([
-    { left: 90, jobs: 2, text: 'The restart cancels “Build A” and “Build B”. Wait until the jobs end, or cancel them in the Jobs panel, then upgrade. The upgrade waits at most 1 hour 30 minutes.' },
-    { left: -1, jobs: 3, text: 'The restart cancels “Build A”, “Build B” and “Build C”. The upgrade waited 6 hours for jobs and does not wait longer.' },
+    { left: 90, jobs: 2, text: 'The restart cancels “Build A” and “Build B”. Wait until the jobs end, or cancel them in the Jobs panel. Knoll waits at most 1 hour 30 minutes.' },
+    { left: -1, jobs: 3, text: 'The restart cancels “Build A”, “Build B” and “Build C”. The first refusal was more than 6 hours ago, so Knoll does not wait.' },
   ])('tells how long the update still waits: $left minutes', async ({ left, jobs: n, text }) => {
     const now = new Date().toISOString()
     const builds = ['A', 'B', 'C'].slice(0, n).map((x) => job({ id: x, title: `Build ${x}`, started_at: now, created_at: now }))

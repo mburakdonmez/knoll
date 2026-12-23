@@ -92,7 +92,6 @@ type Manager struct {
 	sums      map[string]string
 	file      string // the verified download of rel
 	staged    *Staged
-	owner     string   // the update job that owns the state (claim)
 	waiting   *waiting // the install waits for a job or a runtime: the state is error with the reason, and the download is ready
 	installed bool     // the new version is in place; a restart runs it
 	verified  bool     // homebrew: the signed SHA256SUMS of rel lists the formula or cask file
@@ -107,6 +106,7 @@ type Manager struct {
 	updater   updaterFile // the CLI archive of rel with its updater (prepare)
 	machine   string      // the machine id in Status
 	unit      string      // the system service of this process, in the Status of a relay host
+	busyTime  time.Duration
 }
 
 // ConflictError is an update request that cannot run now (HTTP 409).
@@ -189,7 +189,7 @@ func New(cfg Config) *Manager {
 	if cfg.Unit == nil {
 		cfg.Unit = HostUnit
 	}
-	m := &Manager{cfg: cfg, log: cfg.Logger.With("component", "update"), state: model.UpdateIdle, wake: make(chan struct{}, 1)}
+	m := &Manager{cfg: cfg, log: cfg.Logger.With("component", "update"), state: model.UpdateIdle, wake: make(chan struct{}, 1), busyTime: busyTime}
 	m.machine, m.unit = cfg.Machine(), cfg.Unit()
 	m.current, m.release = CurrentVersion(cfg.Version)
 	m.ctx, m.cancel = context.WithCancel(context.Background())
@@ -516,32 +516,19 @@ func (m *Manager) updating() bool {
 	return m.state == model.UpdateDownloading || m.state == model.UpdateInstalling || m.state == model.UpdateChecking
 }
 
-// claim makes the update job id the owner of the state, or returns errUpdating when another update or a check owns it.
-func (m *Manager) claim(id, state string) error {
+// claim takes the state for a new update, or returns errUpdating when another update or a check has it.
+func (m *Manager) claim(state string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.claimLocked(id, state)
+	return m.claimLocked(state)
 }
 
-func (m *Manager) claimLocked(id, state string) error {
-	// The owner itself claims again: its first run, and a retry after a cancel, when its updater ended.
-	again := m.owner == id && (m.state == model.UpdateDownloading || m.state == model.UpdateInstalling && m.updaterEnded(id, time.Now()))
-	if m.updating() && !again {
+func (m *Manager) claimLocked(state string) error {
+	if m.updating() {
 		return errUpdating
 	}
-	m.owner, m.state, m.err, m.waiting = id, state, "", nil
+	m.state, m.err, m.waiting = state, "", nil
 	return nil
-}
-
-// claimRun is the claim of each run of the job id, which installs version v. The request claimed the first run. A retry
-// must not touch an update that runs, and must not install another version than the job says.
-func (m *Manager) claimRun(id, v string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.installed || m.rel == nil || m.rel.Version.String() != v {
-		return conflict("The update to v%s is not the current one: check for updates, then update again", v)
-	}
-	return m.claimLocked(id, model.UpdateDownloading)
 }
 
 // downloaded reports whether the update is downloaded and only waits for its install. Caller holds m.mu.
@@ -584,7 +571,7 @@ func (m *Manager) upgrade(ctx context.Context, by Caller) (model.UpgradeResponse
 		}
 	}
 	id := NewRunID()
-	if err := m.claim(id, model.UpdateDownloading); err != nil {
+	if err := m.claim(model.UpdateDownloading); err != nil {
 		return fail(err)
 	}
 	m.setPlanned(mode)
@@ -679,7 +666,7 @@ func isPackage(p Plan) bool {
 type installFunc func(ctx context.Context, id string, report func(*model.Progress)) error
 
 // download runs prepare, then install when not nil, as the app_update job id when Config.Jobs is set. The caller
-// claimed the state for id.
+// claimed the state.
 func (m *Manager) download(ctx context.Context, id, title string, install installFunc) model.Job {
 	m.mu.Lock()
 	v := ""
@@ -688,15 +675,12 @@ func (m *Manager) download(ctx context.Context, id, title string, install instal
 	}
 	m.mu.Unlock()
 	run := func(jctx context.Context, report func(*model.Progress)) error {
-		if err := m.claimRun(id, v); err != nil {
-			return err
-		}
 		err := m.prepare(jctx, report, install != nil)
 		if err == nil && install != nil {
 			err = install(jctx, id, report)
 		}
-		if jctx.Err() != nil {
-			m.stopped(id)
+		if jctx.Err() != nil && errors.Is(err, jctx.Err()) {
+			m.stopped()
 		}
 		return err
 	}
@@ -705,7 +689,8 @@ func (m *Manager) download(ctx context.Context, id, title string, install instal
 		return model.Job{}
 	}
 	j, _ := m.cfg.Jobs.Enqueue(jobs.Spec{ // a hold of the queue does not refuse an app_update job
-		ID: id, Kind: model.JobAppUpdate, Title: title + v, Target: v,
+		// No retry: Update now and Upgrade start an update again, with every check of a new request.
+		ID: id, Kind: model.JobAppUpdate, Title: title + v, Target: v, NoRetry: true,
 		Run: func(jctx context.Context, report func(*model.Progress)) error {
 			jctx, stop := context.WithCancel(jctx)
 			defer stop()
@@ -716,11 +701,11 @@ func (m *Manager) download(ctx context.Context, id, title string, install instal
 	return j
 }
 
-// stopped puts the update of job id that was stopped before its install back to available, or to ready after its download.
-func (m *Manager) stopped(id string) {
+// stopped puts an update that was stopped before its install back to available, or to ready after its download.
+func (m *Manager) stopped() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.owner == id && m.state == model.UpdateDownloading {
+	if m.state == model.UpdateDownloading {
 		m.state, m.err, m.progress = model.UpdateAvailable, "", nil
 		if m.prepared() {
 			m.state = model.UpdateReady
@@ -953,7 +938,7 @@ func (m *Manager) restart(ctx context.Context) error {
 	if w != nil {
 		return m.refuse(w.what)
 	}
-	if err := m.claim(NewRunID(), model.UpdateInstalling); err != nil {
+	if err := m.claim(model.UpdateInstalling); err != nil {
 		release()
 		return err
 	}
@@ -969,9 +954,7 @@ func (m *Manager) AtQuit() (install func()) {
 	if m.settings().Mode != model.UpdateModeAuto || m.unsupported() != "" || !m.readyAtQuit() {
 		return none
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // a runtime that does not answer must not delay the quit
-	defer cancel()
-	if _, w := m.hold(ctx); w != nil { // the app quits: no release
+	if _, w := m.hold(context.Background()); w != nil { // the app quits: no release
 		m.log.Info("update waits for the next quit", "reason", m.refuse(w.what))
 		return none
 	}
@@ -1043,7 +1026,7 @@ func (m *Manager) auto(ctx context.Context) {
 		return
 	}
 	id := NewRunID()
-	err := m.claimLocked(id, model.UpdateDownloading)
+	err := m.claimLocked(model.UpdateDownloading)
 	m.mu.Unlock()
 	if err != nil {
 		return

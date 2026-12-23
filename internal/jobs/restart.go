@@ -11,14 +11,25 @@ import (
 
 // RestartLimit is how long an update waits for one job, from the start of the job, or from the time it was queued
 // while it waits. The largest image file (276 MB) needs 6 hours only below 100 kbit/s, and a slow build takes about an
-// hour. After the limit the job counts as stuck: the update runs, and the restart cancels the job. A retry starts the
-// time again.
+// hour. After the limit the job counts as stuck: the next try updates, and the restart cancels the job. A retry of the
+// job starts the time again.
 const RestartLimit = 6 * time.Hour
 
 // LostAtRestart reports whether a restart of Knoll loses a job of kind: the queue is in memory. The update itself
 // does not count, and a recording continues in a new part. Every other kind counts, a new one too.
 func LostAtRestart(kind string) bool {
 	return kind != model.JobAppUpdate && kind != model.JobRecording
+}
+
+// Lost are the jobs of js that a restart cancels now.
+func Lost(js []model.Job) []model.Job {
+	var lost []model.Job
+	for _, j := range js {
+		if active(j.State) && LostAtRestart(j.Kind) {
+			lost = append(lost, j)
+		}
+	}
+	return lost
 }
 
 // BlocksRestart reports whether an update must wait for j at the time now.
@@ -65,12 +76,12 @@ func Waiting(j model.Job) string {
 // WaitReason is the refusal of an update: what it waits for (Waiting), what the user can do, and what happens after left,
 // the rest of the wait.
 func WaitReason(what string, left time.Duration) string {
-	return fmt.Sprintf("%s, and a restart of Knoll cancels it. Wait until it ends, or cancel it, then update again. "+
-		"The update waits at most %s. After that, it runs at the next try, and the restart cancels each job that still runs", what, hoursMinutes(left))
+	return fmt.Sprintf("%s, and a restart of Knoll cancels it. Wait until it ends, or cancel it, then try again. "+
+		"Knoll waits at most %s. After that, the next try runs, and the restart cancels each job that still runs", what, hoursMinutes(left))
 }
 
 // WaitOver is what a user must know before an update whose wait is over.
-const WaitOver = "The update waited 6 hours for jobs and does not wait longer: the restart cancels each job that still runs"
+const WaitOver = "The first refusal was more than 6 hours ago, so Knoll does not wait: the restart cancels each job that still runs"
 
 // hoursMinutes is d as "5 hours 1 minute", rounded up.
 func hoursMinutes(d time.Duration) string {

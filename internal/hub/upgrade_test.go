@@ -54,20 +54,23 @@ func TestHubRefusesUpgradeOfOldNodeWithJob(t *testing.T) {
 	waits := jobs.UpdateWait{From: "0.3.1", First: ago(4*time.Hour + 30*time.Minute), Last: ago(time.Hour)}
 	for _, tt := range []struct {
 		name        string
+		method      string
 		features    []string
 		jobs        []model.Job // nil: the node does not answer
 		wait        jobs.UpdateWait
 		code, reads int
 		text        string
 	}{
-		{"old node with a build", older, []model.Job{record, build}, jobs.UpdateWait{}, 409, 1, `The job "Build Desktop image" runs`},
-		{"old node with a clone", older, []model.Job{clone}, jobs.UpdateWait{}, 409, 1, "A den clone runs"},
-		{"old node with a new job during the wait", older, []model.Job{build}, waits, 409, 1, "at most 1 hour 30 minutes"},
-		{"old node with a new job after the wait", older, []model.Job{build}, waited, 202, 1, ""},
-		{"old node with a stuck build", older, []model.Job{stuck}, jobs.UpdateWait{}, 202, 1, ""},
-		{"old node without a job", older, []model.Job{}, jobs.UpdateWait{}, 202, 1, ""},
-		{"old node that does not list its jobs", older, nil, jobs.UpdateWait{}, 202, 1, ""},
-		{"new node", model.NodeFeatures(), []model.Job{build}, jobs.UpdateWait{}, 202, 0, ""},
+		{"old node with a build", "", older, []model.Job{record, build}, jobs.UpdateWait{}, 409, 1, `The job "Build Desktop image" runs`},
+		{"old node with a clone", "", older, []model.Job{clone}, jobs.UpdateWait{}, 409, 1, "A den clone runs"},
+		{"old node with a new job during the wait", "", older, []model.Job{build}, waits, 409, 1, "at most 1 hour 30 minutes"},
+		{"old node with a new job after the wait", "", older, []model.Job{build}, waited, 202, 1, ""},
+		{"old node with a stuck build", "", older, []model.Job{stuck}, jobs.UpdateWait{}, 202, 1, ""},
+		{"old node without a job", "", older, []model.Job{}, jobs.UpdateWait{}, 202, 1, ""},
+		{"old node that does not list its jobs", "", older, nil, jobs.UpdateWait{}, 202, 1, ""},
+		{"new node", "", model.NodeFeatures(), []model.Job{build}, jobs.UpdateWait{}, 202, 0, ""},
+		{"old node in a container with a build", model.UpdateMethodImage, older, []model.Job{build}, jobs.UpdateWait{}, 202, 0, ""},
+		{"old node without an update method with a build", model.UpdateMethodNone, older, []model.Job{build}, jobs.UpdateWait{}, 202, 0, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -82,7 +85,7 @@ func TestHubRefusesUpgradeOfOldNodeWithJob(t *testing.T) {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.Method + " " + r.URL.Path {
 					case "GET /api/v1/node":
-						writeJSON(w, 200, model.NodeInfo{ID: "n1", Version: "0.3.1", APIFeatures: tt.features, Update: &model.UpdateStatus{Current: "0.3.1", Latest: "0.3.2"}})
+						writeJSON(w, 200, model.NodeInfo{ID: "n1", Version: "0.3.1", APIFeatures: tt.features, Update: &model.UpdateStatus{Current: "0.3.1", Latest: "0.3.2", Method: tt.method}})
 					case "GET /api/v1/jobs":
 						reads++
 						if tt.jobs == nil {

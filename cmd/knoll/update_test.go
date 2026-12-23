@@ -38,7 +38,8 @@ type updateHost struct {
 	// download of its package.
 	files      map[string][]byte
 	onDownload func()
-	hang       chan struct{} // the running Knoll does not answer its nodes until it is closed
+	hangs      func(path string) bool // the running Knoll does not answer these requests
+	noRunner   bool                   // the running Knoll has no node
 
 	mu    sync.Mutex
 	calls []string // the requests to the running Knoll
@@ -47,6 +48,7 @@ type updateHost struct {
 func newUpdateHost(t *testing.T, plan update.Plan, service bool) *updateHost {
 	t.Helper()
 	h := &updateHost{home: tempDir(t), files: map[string][]byte{"SHA256SUMS": []byte(strings.Repeat("0", 64) + "  knoll_9.9.9_amd64.deb\n")}}
+	done := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/mirror/") {
 			name := path.Base(r.URL.Path)
@@ -63,15 +65,22 @@ func newUpdateHost(t *testing.T, plan update.Plan, service bool) *updateHost {
 		h.mu.Lock()
 		h.calls = append(h.calls, r.URL.Path)
 		h.mu.Unlock()
+		if h.hangs != nil && h.hangs(r.URL.Path) {
+			<-done
+			return
+		}
+		if h.noRunner && strings.HasPrefix(r.URL.Path, "/api/v1/nodes/") {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrNotFound, Message: "no such node"}})
+			return
+		}
 		switch r.URL.Path {
 		case "/api/v1/settings":
 			json.NewEncoder(w).Encode(model.Settings{})
 		case "/api/v1/nodes":
-			if h.hang != nil {
-				<-h.hang
-				return
-			}
 			json.NewEncoder(w).Encode([]model.NodeSummary{{ID: "far", Ref: "me:t1:far", Via: "relay"}, {ID: "n1", Ref: "n1", Via: "local", Local: true}})
+		case "/api/v1/nodes/n1/api/v1/node":
+			json.NewEncoder(w).Encode(model.NodeInfo{ID: "n1"})
 		case "/api/v1/nodes/n1/api/v1/jobs":
 			h.mu.Lock()
 			js := h.jobs
@@ -86,11 +95,14 @@ func newUpdateHost(t *testing.T, plan update.Plan, service bool) *updateHost {
 		}
 	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(done) })
 	for k, v := range map[string]string{"KNOLL_HOME": h.home, "KNOLL_LISTEN": strings.TrimPrefix(srv.URL, "http://"), "KNOLL_UPDATE_BASE": srv.URL + "/mirror", "KNOLL_RELEASE_TOKEN": ""} {
 		t.Setenv(k, v)
 	}
-	if err := os.WriteFile(filepath.Join(h.home, "local-token"), []byte("tok\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for name, text := range map[string]string{"local-token": "tok\n", "node-id": "n1\n"} {
+		if err := os.WriteFile(filepath.Join(h.home, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	prevPlan, prevRun := cliPlan, cliRun
 	t.Cleanup(func() { cliPlan, cliRun = prevPlan, prevRun })
@@ -174,6 +186,9 @@ func TestUpdateWaitsForTheJobsOfTheRunningKnoll(t *testing.T) {
 			if !tt.refuses && !strings.Contains(err.Error(), "SHA256SUMS.sig") {
 				t.Fatalf("it stopped before the release files: %v", err)
 			}
+			if got := strings.Contains(stderr, `The restart cancels "Build Desktop image".`); got != (tt.name == "build past the limit") {
+				t.Fatalf("the note about the job that the restart cancels: %q", stderr)
+			}
 			if tt.jobs == nil && !strings.Contains(stderr, "cannot read the jobs") {
 				t.Fatalf("no note about the jobs: %q", stderr)
 			}
@@ -188,8 +203,17 @@ func TestUpdateWaitsForTheJobsOfTheRunningKnoll(t *testing.T) {
 func TestUpdateWithoutARunningKnoll(t *testing.T) {
 	h := newUpdateHost(t, debPlan, true)
 	t.Setenv("KNOLL_LISTEN", "127.0.0.1:1")
-	if _, err := h.update(t); err == nil || !strings.Contains(err.Error(), "SHA256SUMS.sig") {
-		t.Fatalf("update: %v", err)
+	if stderr, err := h.update(t); err == nil || !strings.Contains(err.Error(), "SHA256SUMS.sig") || strings.Contains(stderr, "jobs") {
+		t.Fatalf("update: %v, %q", err, stderr)
+	}
+}
+
+// A running Knoll without a node, for example only a relay, has no jobs, and nothing to tell.
+func TestUpdateOfAKnollWithoutANode(t *testing.T) {
+	h := newUpdateHost(t, debPlan, true)
+	h.noRunner = true
+	if stderr, err := h.update(t); err == nil || !strings.Contains(err.Error(), "SHA256SUMS.sig") || strings.Contains(stderr, "jobs") {
+		t.Fatalf("update: %v, %q", err, stderr)
 	}
 }
 
@@ -231,7 +255,7 @@ func TestUpdateWaitsAtMostTheLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr, err := h.update(t)
-	if err == nil || !strings.Contains(err.Error(), "SHA256SUMS.sig") || !strings.Contains(stderr, jobs.WaitOver) {
+	if err == nil || !strings.Contains(err.Error(), "SHA256SUMS.sig") || !strings.Contains(stderr, jobs.WaitOver+".\nThe restart cancels \"Build Desktop image\".\n") {
 		t.Fatalf("after the limit: %v, %q", err, stderr)
 	}
 }
@@ -273,14 +297,17 @@ func TestUpdateLooksForJobsAfterTheDownload(t *testing.T) {
 	}
 }
 
-// A running Knoll that hangs does not stop its update.
-func TestUpdateDoesNotWaitForAKnollThatHangs(t *testing.T) {
+func shortJobCheck(t *testing.T) {
 	prev := jobCheckTimeout
 	jobCheckTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { jobCheckTimeout = prev })
+}
+
+// A running Knoll that takes the connection and does not answer does not stop its update, and the user learns it.
+func TestUpdateDoesNotWaitForAKnollThatHangs(t *testing.T) {
+	shortJobCheck(t)
 	h := newUpdateHost(t, debPlan, true)
-	h.hang = make(chan struct{})
-	defer close(h.hang)
+	h.hangs = func(string) bool { return true }
 	begun := time.Now()
 	stderr, err := h.update(t)
 	if err == nil || !strings.Contains(err.Error(), "SHA256SUMS.sig") || !strings.Contains(stderr, "cannot read the jobs") {
@@ -288,6 +315,41 @@ func TestUpdateDoesNotWaitForAKnollThatHangs(t *testing.T) {
 	}
 	if took := time.Since(begun); took > 20*time.Second {
 		t.Fatalf("the check took %s", took)
+	}
+}
+
+// The node list waits for the relay of each profile. A relay that does not answer must not hide the jobs of this machine.
+func TestUpdateFindsTheJobsWithoutTheNodeList(t *testing.T) {
+	h := newUpdateHost(t, debPlan, true)
+	h.jobs = []model.Job{{Kind: model.JobImageBuild, Title: "Build Desktop image", State: model.JobRunning, CreatedAt: time.Now()}}
+	h.hangs = func(path string) bool { return path == "/api/v1/nodes" }
+	if stderr, err := h.update(t); err == nil || !strings.Contains(err.Error(), "Build Desktop image") {
+		t.Fatalf("update: %v, %q", err, stderr)
+	}
+}
+
+// Before the question, the user learns which jobs the restart cancels. A job that blocks gives a refusal, not a note.
+func TestNoteLostJobs(t *testing.T) {
+	old := time.Now().Add(-7 * time.Hour)
+	job := func(title string, created time.Time) model.Job {
+		return model.Job{Kind: model.JobImageBuild, Title: title, State: model.JobRunning, CreatedAt: created}
+	}
+	record := model.Job{Kind: model.JobRecording, Title: "Record dev", State: model.JobRunning, CreatedAt: old}
+	for _, tt := range []struct {
+		jobs []model.Job
+		over bool
+		want string
+	}{
+		{nil, true, ""},
+		{[]model.Job{record}, false, ""},
+		{[]model.Job{job("A", old), job("B", time.Now())}, false, ""},
+		{[]model.Job{job("A", old), record}, false, "Knoll does not wait for a job that runs, or waits in the queue, for more than 6 hours.\nThe restart cancels \"A\".\n"},
+		{[]model.Job{job("A", old), job("B", time.Now()), job("C", old)}, true, "The restart cancels \"A\", \"B\" and \"C\".\n"},
+	} {
+		var b bytes.Buffer
+		if noteLostJobs(&b, tt.jobs, tt.over); b.String() != tt.want {
+			t.Errorf("over %v: %q, want %q", tt.over, b.String(), tt.want)
+		}
 	}
 }
 

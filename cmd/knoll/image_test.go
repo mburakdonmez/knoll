@@ -367,7 +367,10 @@ func TestJobCommands(t *testing.T) {
 	if r = runTree(t, hub, jobCommand, "cancel", "job0002"); r.err == nil || !strings.Contains(r.err.Error(), "canceled") {
 		t.Fatalf("cancel twice: %+v", r)
 	}
-	r = runTree(t, hub, jobCommand, "retry", "job0004", "--json")
+	if r = runTree(t, hub, jobCommand, "retry", "job0004"); r.err == nil || !strings.Contains(r.err.Error(), "failed") {
+		t.Fatalf("retry of an update: %+v", r)
+	}
+	r = runTree(t, hub, jobCommand, "retry", "job0002", "--json")
 	var j model.Job
 	if r.err != nil || json.Unmarshal([]byte(r.stdout), &j) != nil || j.State != model.JobQueued || j.Error != "" {
 		t.Fatalf("retry: %+v", r)

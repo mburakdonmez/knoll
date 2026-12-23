@@ -127,6 +127,10 @@ func (m *Manager) installWith(mode runMode) installFunc {
 				return m.wait(w)
 			}
 		}
+		if err := ctx.Err(); err != nil { // a cancel during the last check
+			release()
+			return err
+		}
 		if err := m.startRun(id, mode, root); err != nil {
 			release()
 			return err

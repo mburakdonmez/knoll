@@ -17,6 +17,9 @@ import (
 // update reads the status every second or two.
 const reasonTime = 5 * time.Second
 
+// busyTime is how long one look at the runtimes takes at most: a runtime that hangs must not stop an update or a quit.
+const busyTime = 5 * time.Second
+
 // waiting is an install that waits after its download.
 type waiting struct {
 	what string    // jobs.Waiting, or the runtime that starts
@@ -79,41 +82,52 @@ func (m *Manager) waits(ctx context.Context) error {
 			return m.refuse(jobs.Waiting(j))
 		}
 	}
-	if m.cfg.Busy != nil {
-		if what := m.cfg.Busy(ctx); what != "" {
-			return m.refuse(what)
-		}
+	if what := m.busy(ctx); what != "" {
+		return m.refuse(what)
 	}
 	return nil
 }
 
+// busy is Config.Busy, or "" when it does not answer within busyTime or before ctx ends. The call itself can wait for a
+// lock that does not look at its context.
+func (m *Manager) busy(ctx context.Context) string {
+	if m.cfg.Busy == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, m.busyTime)
+	defer cancel()
+	what := make(chan string, 1)
+	go func() { what <- m.cfg.Busy(ctx) }()
+	select {
+	case w := <-what:
+		return w
+	case <-ctx.Done():
+		return ""
+	}
+}
+
 // hold is the last check before every install that restarts Knoll and every restart: the same rule as waits. w is what
 // blocks, or nil. From this check on, the job queue refuses the jobs that the restart would lose, until release. A
-// process that ends does not need release.
+// process that ends does not need release. The look at the runtimes comes first, because it can take busyTime, and the
+// queue must stay open for that time.
 func (m *Manager) hold(ctx context.Context) (release func(), w *waiting) {
 	over := m.waitOver()
-	release = func() {}
-	if m.cfg.Jobs != nil {
-		r, j, ok := m.cfg.Jobs.Hold(over)
-		if !ok {
-			return nil, &waiting{what: jobs.Waiting(j), job: true}
-		}
-		release = r
-	}
 	if over {
 		m.log.Info("the update does not wait longer for jobs")
-		return release, nil
+	} else if what := m.busy(ctx); what != "" {
+		return nil, &waiting{what: what}
 	}
-	if m.cfg.Busy != nil {
-		if what := m.cfg.Busy(ctx); what != "" {
-			release()
-			return nil, &waiting{what: what}
-		}
+	if m.cfg.Jobs == nil {
+		return func() {}, nil
+	}
+	release, j, ok := m.cfg.Jobs.Hold(over)
+	if !ok {
+		return nil, &waiting{what: jobs.Waiting(j), job: true}
 	}
 	return release, nil
 }
 
-const downloadedText = ". The update is downloaded"
+const downloadedText = ". The update is downloaded."
 
 // wait ends an update job whose install must wait for w. The state is error, so that every client that follows the
 // update ends, also an older one. The download stays for the next try. Status shows the reason as long as it is true.

@@ -66,6 +66,9 @@ func (h *Hub) nodeRemote(e profiles.Entry, team, node, ref string) remote {
 			if !get("/api/v1/node", &info) {
 				return nil, ""
 			}
+			if u := info.Update; u != nil && (u.Method == model.UpdateMethodImage || u.Method == model.UpdateMethodNone) {
+				return u, "" // the node cannot upgrade from here, and its answer tells why
+			}
 			var js []model.Job
 			if model.HasFeature(info.Version, info.APIFeatures, model.FeatureUpdateWaits) || !get("/api/v1/jobs", &js) {
 				return info.Update, "" // no answer: the upgrade goes on, as before

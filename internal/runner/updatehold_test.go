@@ -3,8 +3,10 @@ package runner
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mburakdonmez/knoll/internal/jobs"
@@ -30,6 +32,14 @@ func refusedByUpdate(t *testing.T, what string, err error) {
 
 // While an update restarts Knoll, a prepare and a clone fail with the reason and leave nothing.
 func TestRequestsDuringAnUpdate(t *testing.T) {
+	var logged atomic.Bool
+	oldLog := slog.Default()
+	slog.SetDefault(slog.New(hookHandler{fn: func(rec slog.Record) {
+		if rec.Message == "image prepare queued" {
+			logged.Store(true)
+		}
+	}}))
+	t.Cleanup(func() { slog.SetDefault(oldLog) })
 	f := cloneFake()
 	r := newTestRunner(t, tempHome(t), f, Config{})
 	ctx := context.Background()
@@ -55,6 +65,9 @@ func TestRequestsDuringAnUpdate(t *testing.T) {
 	}
 	if js := r.Jobs().List(); len(js) != 0 {
 		t.Fatalf("jobs %+v", js)
+	}
+	if logged.Load() {
+		t.Error("the log says that the refused prepare is in the queue")
 	}
 
 	release()
