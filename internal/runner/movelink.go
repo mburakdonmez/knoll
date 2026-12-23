@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/mburakdonmez/knoll/internal/activity"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -35,8 +37,13 @@ func (r *Runner) MoveLinkDens(ctx context.Context, from, to string) (int, error)
 		}
 		defer unlock()
 	}
-	if err := r.checkMove(ctx, from, to, ids); err != nil {
+	if err := r.checkMove(ctx, from, ids); err != nil {
 		return 0, err
+	}
+	if to != "" {
+		if err := r.checkStopped(ctx, ids); err != nil {
+			return 0, err
+		}
 	}
 	if err := r.store.MoveLink(ctx, from, to, ids); err != nil {
 		return 0, err
@@ -60,7 +67,7 @@ func (r *Runner) MoveLinkDens(ctx context.Context, from, to string) (int, error)
 }
 
 // checkMove refuses a move that cannot be complete. Callers hold the locks of the dens.
-func (r *Runner) checkMove(ctx context.Context, from, to string, ids []string) error {
+func (r *Runner) checkMove(ctx context.Context, from string, ids []string) error {
 	clones, err := r.store.Clones(ctx)
 	if err != nil {
 		return err
@@ -80,17 +87,48 @@ func (r *Runner) checkMove(ctx context.Context, from, to string, ids []string) e
 		if err != nil {
 			return err
 		}
-		switch {
-		case rec.State == model.StateCreating:
+		if rec.State == model.StateCreating {
 			return conflict("den %s is still being created. Wait until it runs, then try again", rec.Name)
-		case to == "" || rec.State != model.StateRunning || len(rec.Secrets) == 0:
-		case rec.DeleteOnStop:
-			return conflict("den %s runs with secrets of its old team in memory. Turn off Delete when stopped for this den, stop it, then try again", rec.Name)
-		default:
-			return conflict("den %s runs with secrets of its old team in memory. Stop it, then try again", rec.Name)
 		}
 	}
 	return nil
+}
+
+// checkStopped refuses a move to a team while a den runs: secret values of its old team can be in its memory,
+// also when no secret is attached any more. The engine decides, because a den in error can still run. Callers
+// hold the locks of the dens, so none of them starts before the move.
+func (r *Runner) checkStopped(ctx context.Context, ids []string) error {
+	var run, temporary []string
+	for _, id := range ids {
+		rec, err := r.store.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		be, err := r.denBackend(ctx, rec.Den)
+		if err != nil {
+			return err
+		}
+		runs, err := containerRuns(ctx, be, rec)
+		if err != nil {
+			return err
+		}
+		if !runs {
+			continue
+		}
+		run = append(run, rec.Name)
+		if rec.DeleteOnStop {
+			temporary = append(temporary, rec.Name)
+		}
+	}
+	if len(run) == 0 {
+		return nil
+	}
+	hint := ""
+	if len(temporary) > 0 {
+		hint = fmt.Sprintf("Turn off Delete when stopped for these dens first, because a stop deletes them: %s. ", strings.Join(temporary, ", "))
+	}
+	return conflict("a move to a team needs all dens of the lost link to be stopped, because a den that runs can have secrets of its old team in memory. "+
+		"These dens run: %s. %sStop them, then try again", strings.Join(run, ", "), hint)
 }
 
 // dropLinkEntrances removes the entrances that users made through a link, also the ones that live only in memory.

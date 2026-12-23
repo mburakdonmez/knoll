@@ -215,19 +215,23 @@ func migrateProfile(home string, old phase1Config, me model.Me, meErr error) (st
 	return name, nil
 }
 
+// assignDens gives the dens of a build before node links to linkID, one time for each knoll.db. An old
+// config.json that comes back later moves no den: the dens without a link are local dens then.
 func assignDens(ctx context.Context, home, linkID string) error {
 	path := dbPath(home)
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	st, err := store.Open(path)
+	moved, local, err := store.AssignFirstLink(ctx, path, linkID)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
-	n, err := st.AssignLink(ctx, linkID)
-	if n > 0 {
-		slog.Info("dens moved to the migrated link", "link", linkID, "count", n)
+	if moved > 0 {
+		slog.Info("dens moved to the migrated link", "link", linkID, "count", moved)
 	}
-	return err
+	if local > 0 {
+		slog.Warn("config.json is from before node links, but this machine already uses node links. The dens without a link stay local, "+
+			"and no team gets them. Restore a newer config.json if you have one, and run `knoll link ls` to see the dens of lost links", "dens", local)
+	}
+	return nil
 }

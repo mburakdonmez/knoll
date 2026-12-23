@@ -82,10 +82,14 @@ func AddLink(ctx context.Context, home string, insecure bool, req model.LinkRequ
 // RemoveLink removes a link, or a lost link, while no server runs. Its dens
 // are deleted on the next start of `knoll serve`.
 func RemoveLink(ctx context.Context, home string, insecure bool, id string) error {
+	if err := Migrate(ctx, home); err != nil { // before knoll.db opens, see store.AssignFirstLink
+		return err
+	}
 	if lost, err := findLostLink(ctx, home, id); err == nil && lost != nil && lost.Removed {
 		return hub.Conflict("link %s is already removed. The next start of `knoll serve` deletes its dens", id)
 	}
-	return removeLink(ctx, home, insecure, id)
+	noProof, err := removeLink(ctx, home, insecure, id)
+	return errors.Join(err, noProof)
 }
 
 // SetLinkURL moves a link to a new URL of its relay while no server runs;

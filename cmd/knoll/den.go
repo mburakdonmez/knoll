@@ -22,6 +22,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
@@ -96,6 +97,10 @@ func denLsCmd() *cobra.Command {
 			for _, e := range list.Errors {
 				fmt.Fprintf(cmd.ErrOrStderr(), "node %s (%s): %s\n", e.NodeName, e.NodeRef, e.Error)
 			}
+			lost, err := lostLinksOf(ctx, c, list.Dens)
+			if err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Knoll cannot look for lost links: %v\n", err)
+			}
 			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "ID\tNAME\tNODE\tTEAM\tSTATE\tKIND\tRUNTIME\tAGE")
 			for _, e := range list.Dens {
@@ -104,17 +109,37 @@ func denLsCmd() *cobra.Command {
 				if b.Error != "" {
 					state += ": " + b.Error
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, b.Name, dash(e.NodeName), entryTeam(e), state, b.Kind, dash(b.Engine), age(b.CreatedAt))
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, b.Name, dash(e.NodeName), entryTeam(e, lost), state, b.Kind, dash(b.Engine), age(b.CreatedAt))
 			}
 			return tw.Flush()
 		},
 	}
 }
 
-// entryTeam is the TEAM column: the team, or "local" for a den made on this machine.
-func entryTeam(e model.DenEntry) string {
+// localLink is the node link of a den that the list has only from this machine, "" for a local den.
+func localLink(e model.DenEntry) string {
+	if e.TeamName != "" || e.Via != "local" {
+		return ""
+	}
+	return e.Den.Labels[backend.LabelLink]
+}
+
+// lostLinksOf gets the lost links of this machine, when a den of the list can belong to one.
+func lostLinksOf(ctx context.Context, c *apiclient.Client, dens []model.DenEntry) ([]model.LostLink, error) {
+	if !slices.ContainsFunc(dens, func(e model.DenEntry) bool { return localLink(e) != "" }) {
+		return nil, nil
+	}
+	return lostLinks(ctx, c, "")
+}
+
+// entryTeam is the TEAM column: the team, "lost link" for a den whose link config.json does not have, or
+// "local" for another den that comes only from this machine.
+func entryTeam(e model.DenEntry, lost []model.LostLink) string {
 	if e.TeamName != "" {
 		return e.TeamName
+	}
+	if link := localLink(e); link != "" && slices.ContainsFunc(lost, func(l model.LostLink) bool { return l.ID == link }) {
+		return "lost link"
 	}
 	if e.Via == "local" {
 		return "local"

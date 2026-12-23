@@ -24,6 +24,15 @@ func linkDen(t *testing.T, r *Runner, link string, req model.CreateDenRequest) m
 	return waitState(t, r, b.ID, model.StateRunning)
 }
 
+func stopDens(t *testing.T, r *Runner, dens ...model.Den) {
+	t.Helper()
+	for _, d := range dens {
+		if _, err := r.Stop(context.Background(), d.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func logTexts(t *testing.T, r *Runner, ctx context.Context, id string) []string {
 	t.Helper()
 	if _, err := r.ActivityScope(ctx, id); err != nil {
@@ -68,6 +77,7 @@ func TestMoveLinkDens(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	stopDens(t, r, a, b)
 	n, err := r.MoveLinkDens(ctx, "old", "new")
 	if err != nil || n != 2 {
 		t.Fatalf("move = %d, %v", n, err)
@@ -126,44 +136,76 @@ func TestMoveLinkDensToLocal(t *testing.T) {
 	}
 }
 
-// Secrets of the old team do not go to the new team: a running den has them in memory, so it must stop first.
-func TestMoveLinkDensWithSecrets(t *testing.T) {
+// A running den can have secret values of its old team in memory, also when no secret is attached any more. So a
+// move to a team needs all dens stopped, and the engine decides which den runs. A move to local does not.
+func TestMoveLinkDensNeedsStop(t *testing.T) {
+	ctx := context.Background()
+	fs := newSecretsFS()
+	f := seedImages(newFake())
+	f.execHook = fs.exec
+	r := newTestRunner(t, tempHome(t), f, Config{Secrets: &fakeResolver{}})
+	a := linkDen(t, r, "old", model.CreateDenRequest{Name: "with-secret", Secrets: secretRefs()})
+	b := linkDen(t, r, "old", model.CreateDenRequest{Name: "plain"})
+	refused := func(want ...string) {
+		t.Helper()
+		_, err := r.MoveLinkDens(ctx, "old", "new")
+		for _, w := range want {
+			if Code(err) != model.ErrConflict || !strings.Contains(err.Error(), w) {
+				t.Fatalf("move = %v, want %q", err, w)
+			}
+		}
+		if got := ids(t, r, WithLink(ctx, "old")); len(got) != 2 {
+			t.Fatalf("a refused move took a den: the old link sees %v", got)
+		}
+	}
+	refused("with-secret", "plain")
+	// A detach does not take the values out of the den.
+	if _, err := r.SetSecrets(ctx, a.ID, model.DenSecretsRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	stopDens(t, r, b)
+	refused("with-secret")
+	on := true
+	if _, _, err := r.Update(ctx, a.ID, model.UpdateDenRequest{DeleteOnStop: &on}); err != nil {
+		t.Fatal(err)
+	}
+	refused("Turn off Delete when stopped")
+	on = false
+	if _, _, err := r.Update(ctx, a.ID, model.UpdateDenRequest{DeleteOnStop: &on}); err != nil {
+		t.Fatal(err)
+	}
+	// A den in error can still run.
+	if err := r.store.SetState(ctx, a.ID, model.StateError, "not ready in time"); err != nil {
+		t.Fatal(err)
+	}
+	refused("with-secret")
+	stopDens(t, r, a)
+	if n, err := r.MoveLinkDens(ctx, "old", "new"); err != nil || n != 2 {
+		t.Fatalf("move = %d, %v", n, err)
+	}
+	if b, err := r.Start(ctx, a.ID); err != nil || b.State != model.StateRunning {
+		t.Fatalf("start after the move: %v, %v", b.State, err)
+	}
+	if n, err := r.MoveLinkDens(ctx, "new", ""); err != nil || n != 2 {
+		t.Fatalf("move of a running den to local = %d, %v", n, err)
+	}
+}
+
+// Attached secrets stay with the relay of the old link.
+func TestMoveLinkDensDetachesSecrets(t *testing.T) {
 	ctx := context.Background()
 	fs := newSecretsFS()
 	f := seedImages(newFake())
 	f.execHook = fs.exec
 	r := newTestRunner(t, tempHome(t), f, Config{Secrets: &fakeResolver{}})
 	a := linkDen(t, r, "old", model.CreateDenRequest{Secrets: secretRefs()})
-	linkDen(t, r, "old", model.CreateDenRequest{})
-	if _, err := r.MoveLinkDens(ctx, "old", "new"); Code(err) != model.ErrConflict || !strings.Contains(err.Error(), "Stop it") {
-		t.Fatalf("move of a running den with secrets = %v", err)
-	}
-	if got := ids(t, r, WithLink(ctx, "old")); len(got) != 2 {
-		t.Fatalf("a refused move took a den: the old link sees %v", got)
-	}
-	on := true
-	if _, _, err := r.Update(ctx, a.ID, model.UpdateDenRequest{DeleteOnStop: &on}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.MoveLinkDens(ctx, "old", "new"); err == nil || !strings.Contains(err.Error(), "Turn off Delete when stopped") {
-		t.Fatalf("move of a den that a stop deletes = %v", err)
-	}
-	on = false
-	if _, _, err := r.Update(ctx, a.ID, model.UpdateDenRequest{DeleteOnStop: &on}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Stop(ctx, a.ID); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := r.MoveLinkDens(ctx, "old", "new"); err != nil || n != 2 {
+	stopDens(t, r, a)
+	if n, err := r.MoveLinkDens(ctx, "old", "new"); err != nil || n != 1 {
 		t.Fatalf("move = %d, %v", n, err)
 	}
 	rec, err := r.store.Get(ctx, a.ID)
 	if err != nil || len(rec.Secrets) != 0 || rec.SecretsGrant != "" || rec.SecretsBy != "" {
 		t.Fatalf("secrets %+v grant %q by %q, %v", rec.Secrets, rec.SecretsGrant, rec.SecretsBy, err)
-	}
-	if b, err := r.Start(ctx, a.ID); err != nil || b.State != model.StateRunning {
-		t.Fatalf("start after the move: %v, %v", b.State, err)
 	}
 }
 
@@ -172,7 +214,7 @@ func TestMoveLinkDensBusy(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRunner(t, tempHome(t), seedImages(newFake()), Config{})
 	a := linkDen(t, r, "old", model.CreateDenRequest{})
-	linkDen(t, r, "old", model.CreateDenRequest{})
+	stopDens(t, r, a, linkDen(t, r, "old", model.CreateDenRequest{}))
 	refused := func(want string) {
 		t.Helper()
 		if _, err := r.MoveLinkDens(ctx, "old", "new"); Code(err) != model.ErrConflict || !strings.Contains(err.Error(), want) {

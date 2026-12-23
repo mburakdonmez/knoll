@@ -649,7 +649,7 @@ When `knoll serve` runs, link changes apply at once. Else the next `knoll serve`
 - `add` with a profile renews the link of the same team at the same URL, and keeps its id and dens. If the node has a link to that team at another URL, `add` stops before it changes anything. The error gives the commands for the two solutions.
 - `add` with a pairing code cannot stop there, because the code names its team only after the registration. It makes a second link, and the first link cannot connect any more. To repair the first link, sign in at its URL and run `knoll link add` with that profile.
 - `set-url` and `add` refuse an `http://` URL that is not loopback, unless you set `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`. When `knoll serve` runs, its own setting decides, and the flag of the command is not sufficient. Start `knoll serve` with `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`.
-- `rm` deletes all dens of the link, with all files in them. It shows the number of dens and asks first. `--yes` skips the question. When no `knoll serve` runs, the next start deletes the dens.
+- `rm` deletes all dens of the link, with all files in them. It shows the number of dens and asks first. `--yes` skips the question. When no `knoll serve` runs, the next start deletes the dens. When a runtime or the runner is off, the dens stay until the next start, and the command says so.
 
 Tags and names of nodes and dens are kept on the relay, per team:
 
@@ -689,24 +689,26 @@ When a command needs an endpoint that the node does not have, the CLI names the 
 
 ### Dens without a link
 
-Knoll keeps the links in `config.json`. When this file is gone, empty, old or changed by hand, a link can be missing there while its dens are still on the machine. Such a link is a lost link. Knoll keeps its dens: only `knoll link rm`, a sign-out or **Remove** in the UI deletes the dens of a link. The log of `knoll serve` has a warning for each lost link at each start.
+Knoll keeps the links in `config.json`. When this file is gone, empty, old or changed by hand, a link can be missing there while its dens are still on the machine. Such a link is a lost link. Knoll keeps its dens: only `knoll link rm`, a sign-out or **Remove** in the UI deletes the dens of a link. The log of `knoll serve` has a warning for each lost link at each start, and `knoll den ls` shows `lost link` in the column `TEAM`.
 
 You can use these dens on this machine, but their team cannot. A den with team secrets does not start, because Knoll cannot reach the relay of the link. The ways out are:
 
 | You want to | Do this |
 |---|---|
-| Give the dens back to their team | Stop `knoll serve`, restore the `config.json` that has the link, and start `knoll serve`. |
+| Give the dens back to their team | Stop `knoll serve`, restore the `config.json` that has the link, and start `knoll serve`. If you already linked this machine to the same team again, move the dens to the new link instead. |
 | Give the dens to a team of another link | `knoll link move-dens <lost id> --to <link id>` |
 | Keep the dens for this machine only | `knoll link move-dens <lost id> --local` |
 | Delete the dens | `knoll link rm <lost id>` |
 
 - `move-dens` needs a running `knoll serve`. It moves all dens of the lost link, or none.
 - After a move with `--to`, the members of the new team can use the dens, with all files and recordings in them. The command asks first. `--yes` skips the question.
-- The dens lose their team secrets and the den entrances that team members made. The new team sees only the activity after the move.
-- A den with secrets that runs must stop before a move with `--to`, because the secrets are in its memory.
+- Before a move with `--to`, stop all dens of the lost link. A den that runs can have secrets of its old team in memory. If a den runs, the command moves nothing and names the dens that run. A move with `--local` also moves dens that run.
+- Knoll detaches the team secrets, and removes the den entrances that team members made. Secret values in files stay in the dens. Delete such files before a move with `--to`.
+- The new team sees only the activity after the move, and it cannot delete the activity log. You can delete the log on this machine.
+- A new link to the same team gives this machine a new node token. The relay refuses the token in an older `config.json`, so a restore of that file does not connect the link. Use `move-dens --to` with the new link.
 - A lost link with the status "removed" is a link that you removed, but its runtime or the runner did not run. The next start of `knoll serve` deletes its dens. A move keeps them.
 
-CAUTION: Knoll v0.3.1 and older delete the dens of each lost link at their start. Move or delete these dens before you go back to such a version.
+CAUTION: Knoll v0.3.1 and older delete the dens of each lost link at their start. Before you go back to such a version, move these dens with `--local`, or delete them. If you moved dens with `--to`, delete their activity logs first, because v0.3.1 shows all entries to the new team.
 
 ## Permission rules
 

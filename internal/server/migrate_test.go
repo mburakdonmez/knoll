@@ -1,10 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +25,41 @@ func writePhase1(t *testing.T, home string, cfg map[string]any) {
 	}
 }
 
+// addOldDen adds a local den. A knoll.db that it makes is one of a build before node links: no column link_id.
 func addOldDen(t *testing.T, home, id string) {
+	t.Helper()
+	addLocalDen(t, home, id)
+	execDB(t, home, `ALTER TABLE dens DROP COLUMN link_id`)
+}
+
+func execDB(t *testing.T, home, stmt string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(home, "knoll.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(stmt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// denLink is the link id of a den in knoll.db.
+func denLink(t *testing.T, home, id string) string {
+	t.Helper()
+	st, err := store.Open(filepath.Join(home, "knoll.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rec, err := st.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec.LinkID
+}
+
+func addLocalDen(t *testing.T, home, id string) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(home, "knoll.db"))
 	if err != nil {
@@ -178,5 +216,58 @@ func TestMigratePhase1HostAndOff(t *testing.T) {
 	}
 	if fc, _ := ReadFileConfig(home2); len(fc.Links) != 0 {
 		t.Fatalf("links %+v", fc.Links)
+	}
+}
+
+// Only the first migration of a knoll.db moves dens. An old config.json that comes back later leaves local dens
+// local, and the log says so.
+func TestMigrateMovesDensOnce(t *testing.T) {
+	ctx := context.Background()
+	const team, local = "aaaaaaaaaaaa", "cccccccccccc"
+	connect := map[string]any{"relay_mode": "connect", "relay_url": "http://127.0.0.1:1", "node_token": "old-node-token"}
+	host := map[string]any{"relay_mode": "host"}
+	for _, c := range []struct {
+		name        string
+		first, back map[string]any // no first: a home that a version with node links made
+	}{
+		{"connected node", connect, connect},
+		{"relay host", host, host},
+		{"local node that gets a file of a relay host", connect, host},
+		{"new home, connected", nil, connect},
+		{"new home, relay host", nil, host},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := tempHome(t)
+			before := ""
+			if c.first != nil {
+				writePhase1(t, home, c.first)
+				addOldDen(t, home, team)
+				if err := Migrate(ctx, home); err != nil {
+					t.Fatal(err)
+				}
+				if before = denLink(t, home, team); before == "" {
+					t.Fatal("the first migration moved no den")
+				}
+			}
+			addLocalDen(t, home, local)
+
+			var log bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+			defer slog.SetDefault(prev)
+			writePhase1(t, home, c.back)
+			if err := Migrate(ctx, home); err != nil {
+				t.Fatal(err)
+			}
+			if got := denLink(t, home, local); got != "" {
+				t.Fatalf("the local den has link %q now", got)
+			}
+			if c.first != nil && denLink(t, home, team) != before {
+				t.Fatalf("the den of link %s has link %s now", before, denLink(t, home, team))
+			}
+			if s := log.String(); !strings.Contains(s, "stay local") || !strings.Contains(s, "dens=1") {
+				t.Fatalf("log %q", s)
+			}
+		})
 	}
 }

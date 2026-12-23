@@ -783,6 +783,10 @@ export function knollMock(): Plugin {
       const lost = lostLinks().find((x) => x.id === id)
       if (!lost) throw new HttpError(404, 'not_found', `no lost link "${id}"`)
       if (!b.local && !links.some((l) => l.id === b.to)) throw new HttpError(404, 'not_found', `no link "${b.to}" on this node`)
+      const run = [...nodes.get(LOCAL_NODE)!.dens.values()].filter((d) => d.labels?.[LINK_LABEL] === id && d.state === 'running')
+      if (b.to && run.length > 0) {
+        throw new HttpError(409, 'conflict', `a move to a team needs all dens of the lost link to be stopped, because a den that runs can have secrets of its old team in memory. These dens run: ${run.map((d) => d.name).join(', ')}. Stop them, then try again`)
+      }
       for (const den of nodes.get(LOCAL_NODE)!.dens.values()) {
         if (den.labels?.[LINK_LABEL] !== id) continue
         if (b.to) den.labels[LINK_LABEL] = b.to

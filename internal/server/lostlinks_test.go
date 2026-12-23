@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -200,6 +201,37 @@ func TestDamagedLinkEntriesDeleteNoDen(t *testing.T) {
 	}
 }
 
+// A damaged link entry stops the start with an error that tells the way out. The dens stay.
+func TestStartWithDamagedLinkEntries(t *testing.T) {
+	for name, links := range map[string]string{
+		"null entry":    `[null]`,
+		"host id":       `[{"id":"host","relay_url":"http://127.0.0.1:1"}]`,
+		"duplicate ids": `[{"id":"LINK","relay_url":"http://127.0.0.1:1"},{"id":"LINK","relay_url":"http://127.0.0.1:2"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newLinkedDen(t)
+			if err := configfile.Update(d.home, func(raw map[string]json.RawMessage) error {
+				raw["links"] = json.RawMessage(strings.ReplaceAll(links, "LINK", d.l.ID))
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := Defaults(d.home)
+			cfg.Listen = anyPort
+			s, err := Start(context.Background(), cfg)
+			if err == nil {
+				s.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "Correct the file, or restore a copy of it") {
+				t.Fatalf("start = %v", err)
+			}
+			if !d.has(d.den) {
+				t.Fatal("the den is gone")
+			}
+		})
+	}
+}
+
 // phase1Home is a home of a build before node links, with one den.
 func phase1Home(t *testing.T) (home, den string) {
 	t.Helper()
@@ -273,14 +305,60 @@ func TestMigrateStopsBetweenWrites(t *testing.T) {
 		}
 		checkMigrated(t, home, den)
 	})
-	t.Run("stopped before the last write", func(t *testing.T) {
-		home, den := phase1Home(t)
+	saveFirst := func(t *testing.T, home string) {
+		t.Helper()
 		if err := configfile.Update(home, func(raw map[string]json.RawMessage) error {
 			raw["links"] = json.RawMessage(`[{"id":"first","relay_url":"http://127.0.0.1:1","node_id":"abcdef0123456789","node_token":"old-node-token"}]`)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	t.Run("stopped after the link", func(t *testing.T) {
+		home, den := phase1Home(t)
+		saveFirst(t, home)
+		if err := Migrate(ctx, home); err != nil {
+			t.Fatal(err)
+		}
+		checkMigrated(t, home, den)
+	})
+	// The column link_id is the proof of the first migration: it must not stay when the dens did not change.
+	t.Run("the dens cannot change", func(t *testing.T) {
+		home, den := phase1Home(t)
+		execDB(t, home, `CREATE TRIGGER stop BEFORE UPDATE ON dens BEGIN SELECT RAISE(ABORT, 'stop'); END`)
+		if err := Migrate(ctx, home); err == nil {
+			t.Fatal("the migration changed no den and gave no error")
+		}
+		execDB(t, home, `DROP TRIGGER stop`)
+		if err := Migrate(ctx, home); err != nil {
+			t.Fatal(err)
+		}
+		checkMigrated(t, home, den)
+	})
+	// These commands work on a home that no server migrated. They must not add the column before the migration.
+	t.Run("link ls and link rm before the first start", func(t *testing.T) {
+		home, den := phase1Home(t)
+		saveFirst(t, home)
+		if lost, err := LostLinks(ctx, home); err != nil || len(lost) != 0 {
+			t.Fatalf("lost links %+v, %v", lost, err)
+		}
+		if err := RemoveLink(ctx, home, false, "nope"); err == nil {
+			t.Fatal("removed an unknown link")
+		}
+		checkMigrated(t, home, den)
+
+		home, den = phase1Home(t)
+		saveFirst(t, home)
+		if err := RemoveLink(ctx, home, false, "first"); err != nil {
+			t.Fatal(err)
+		}
+		if got := denLink(t, home, den); got != "first" {
+			t.Fatalf("the den of the removed link has link %q", got)
+		}
+	})
+	t.Run("stopped before the last write", func(t *testing.T) {
+		home, den := phase1Home(t)
+		saveFirst(t, home)
 		if err := assignDens(ctx, home, "first"); err != nil {
 			t.Fatal(err)
 		}
@@ -323,10 +401,96 @@ func (d linkedDen) loseLink(t *testing.T) {
 	}
 }
 
-// Every stop between the writes of a removal keeps the link with its dens, or ends the removal later.
+const (
+	noNewRow = `CREATE TRIGGER stop BEFORE INSERT ON removed_links BEGIN SELECT RAISE(ABORT, 'stop'); END`
+	noRowGo  = `CREATE TRIGGER stop BEFORE DELETE ON removed_links BEGIN SELECT RAISE(ABORT, 'stop'); END`
+)
+
+// config.json comes first, the proof second. A removal that fails or stops leaves no proof for a link that is
+// still in config.json, so a later loss of the file deletes no den.
 func TestRemovalStopsBetweenWrites(t *testing.T) {
 	ctx := context.Background()
-	t.Run("after the proof", func(t *testing.T) {
+	for name, block := range map[string]func(t *testing.T, home string) (undo func()){
+		"config.json cannot be locked": func(t *testing.T, home string) func() {
+			lock := configfile.Path(home) + ".lock"
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(lock, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return func() { os.Remove(lock) }
+		},
+		"config.json cannot be written": func(t *testing.T, home string) func() {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs a folder that this user cannot write to")
+			}
+			if err := os.Chmod(home, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			return func() { os.Chmod(home, 0o700) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newLinkedDen(t)
+			execDB(t, d.home, noRowGo) // knoll.db can fail too, so nothing can take a row back
+			undo := block(t, d.home)
+			err := RemoveLink(ctx, d.home, false, d.l.ID)
+			undo()
+			if err == nil || !d.hasLink(t) || len(d.removals(t)) != 0 {
+				t.Fatalf("remove = %v, link there: %v, rows %v", err, d.hasLink(t), d.removals(t))
+			}
+			d.loseLink(t)
+			startAt(t, d.home)
+			if !d.has(d.den) {
+				t.Fatal("the removal failed, and the loss of the link deleted the den")
+			}
+		})
+	}
+	again := func(id string) string { return "knoll link rm " + id }
+	t.Run("no proof, without a server", func(t *testing.T) {
+		d := newLinkedDen(t)
+		execDB(t, d.home, noNewRow)
+		if err := RemoveLink(ctx, d.home, false, d.l.ID); err == nil || !strings.Contains(err.Error(), again(d.l.ID)) {
+			t.Fatalf("remove = %v", err)
+		}
+		startAt(t, d.home).Close()
+		if d.hasLink(t) || !d.has(d.den) {
+			t.Fatalf("link there: %v, den there: %v", d.hasLink(t), d.has(d.den))
+		}
+		execDB(t, d.home, `DROP TRIGGER stop`)
+		if err := RemoveLink(ctx, d.home, false, d.l.ID); err != nil {
+			t.Fatal(err)
+		}
+		startAt(t, d.home)
+		if d.has(d.den) {
+			t.Fatal("the second removal kept the den")
+		}
+	})
+	t.Run("no proof, with a server", func(t *testing.T) {
+		d := newLinkedDen(t)
+		s := startAt(t, d.home)
+		execDB(t, d.home, noNewRow)
+		if err := s.DeleteLink(ctx, d.l.ID); err != nil {
+			t.Fatalf("all dens are gone, but the removal gave %v", err)
+		}
+		if d.hasLink(t) || d.has(d.den) {
+			t.Fatalf("link there: %v, den there: %v", d.hasLink(t), d.has(d.den))
+		}
+	})
+	t.Run("no proof, with a server, and a den stays", func(t *testing.T) {
+		d := newLinkedDen(t)
+		s := startAt(t, d.home)
+		execDB(t, d.home, noNewRow)
+		d.nodes.last().down = true
+		if err := s.DeleteLink(ctx, d.l.ID); err == nil || !strings.Contains(err.Error(), again(d.l.ID)) {
+			t.Fatalf("remove = %v", err)
+		}
+		if d.hasLink(t) || !d.has(d.den) || len(d.removals(t)) != 0 {
+			t.Fatalf("link there: %v, den there: %v, rows %v", d.hasLink(t), d.has(d.den), d.removals(t))
+		}
+	})
+	t.Run("a restored file has the link of a row", func(t *testing.T) {
 		d := newLinkedDen(t)
 		if err := addRemovedLink(ctx, d.home, d.l.ID); err != nil {
 			t.Fatal(err)
@@ -336,53 +500,41 @@ func TestRemovalStopsBetweenWrites(t *testing.T) {
 			t.Fatalf("den there: %v, link there: %v, rows %v", d.has(d.den), d.hasLink(t), d.removals(t))
 		}
 	})
-	t.Run("knoll.db cannot be written", func(t *testing.T) {
-		d := newLinkedDen(t)
-		db := dbPath(d.home)
-		for _, f := range []string{db, db + "-wal", db + "-shm"} {
-			os.Rename(f, f+".away")
-		}
-		if err := os.Mkdir(db, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := RemoveLink(ctx, d.home, false, d.l.ID); err == nil || !strings.Contains(err.Error(), "the link and its dens stay") {
-			t.Fatalf("remove = %v", err)
-		}
-		if !d.hasLink(t) || len(d.relay.deletedNodes()) != 0 {
-			t.Fatal("the removal without a proof changed the link")
-		}
-	})
-	t.Run("config.json cannot be written", func(t *testing.T) {
-		d := newLinkedDen(t)
-		lock := configfile.Path(d.home) + ".lock"
-		if err := os.Remove(lock); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(lock, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := RemoveLink(ctx, d.home, false, d.l.ID); err == nil {
-			t.Fatal("remove gave no error")
-		}
-		if !d.hasLink(t) || len(d.removals(t)) != 0 {
-			t.Fatalf("link there: %v, rows %v", d.hasLink(t), d.removals(t))
-		}
-	})
-	t.Run("a server starts between the writes", func(t *testing.T) {
-		d := newLinkedDen(t)
-		if err := addRemovedLink(ctx, d.home, d.l.ID); err != nil {
-			t.Fatal(err)
-		}
-		if ids, err := endedRemovals(ctx, d.home); err != nil || len(ids) != 0 {
-			t.Fatalf("removals %v, %v", ids, err)
-		}
-		if err := dropLink(ctx, d.home, d.l.ID); err != nil {
-			t.Fatal(err)
-		}
-		if ids := d.removals(t); !slices.Equal(ids, []string{d.l.ID}) {
-			t.Fatalf("rows %v", ids)
-		}
-	})
+}
+
+// The delete of the dens stops when config.json has the link again, or when nobody can read the file.
+func TestRestoreDuringTheCleanup(t *testing.T) {
+	for name, back := range map[string]func(saved []byte) []byte{
+		"the link is back":    func(saved []byte) []byte { return saved },
+		"a file with no JSON": func([]byte) []byte { return []byte("{") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newLinkedDen(t)
+			saved, err := os.ReadFile(configfile.Path(d.home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := d.nodes.last()
+			const second = "bbbbbbbbbbbb"
+			n.dens[second] = d.l.ID
+			if err := withStore(d.home, func(st *store.Store) error {
+				return st.Insert(context.Background(), store.Record{Den: model.Den{ID: second, Name: second, Kind: model.KindShell}, LinkID: d.l.ID})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := RemoveLink(context.Background(), d.home, false, d.l.ID); err != nil {
+				t.Fatal(err)
+			}
+			n.onDelete = func() { os.WriteFile(configfile.Path(d.home), back(saved), 0o600) }
+			startAt(t, d.home)
+			if d.has(d.den) == d.has(second) {
+				t.Fatalf("dens there: %v %v, want one", d.has(d.den), d.has(second))
+			}
+			if rows := d.removals(t); name == "the link is back" && len(rows) != 0 {
+				t.Fatalf("rows %v", rows)
+			}
+		})
+	}
 }
 
 // A den that cannot be deleted at the removal keeps the proof, and the next start deletes it.
@@ -526,6 +678,13 @@ func TestMoveLostLink(t *testing.T) {
 			t.Errorf("move %s %+v = %d, want %d", c.id, c.req, code, c.want)
 		}
 	}
+	// A move that fails changes nothing: the removal still waits.
+	n := d.nodes.last()
+	n.moveErr = &runner.Error{Code: model.ErrConflict, Message: "a den runs"}
+	if code, _ := move(d.l.ID, model.MoveDensRequest{To: d.other.ID}); code != 409 || !slices.Equal(d.removals(t), []string{d.l.ID}) {
+		t.Fatalf("a refused move = %d, rows %v", code, d.removals(t))
+	}
+	n.moveErr = nil
 	if code, n := move(d.l.ID, model.MoveDensRequest{To: d.other.ID}); code != 200 || n != 1 {
 		t.Fatalf("move = %d, %d dens", code, n)
 	}
@@ -533,5 +692,28 @@ func TestMoveLostLink(t *testing.T) {
 	startAt(t, d.home)
 	if lost, err := LostLinks(context.Background(), d.home); err != nil || len(lost) != 0 || !d.has(d.den) || len(d.removals(t)) != 0 {
 		t.Fatalf("lost links %+v, %v, den there: %v, rows %v", lost, err, d.has(d.den), d.removals(t))
+	}
+}
+
+// config.json lost the link while the server runs: a move first closes the tunnel of the link, with its streams.
+func TestMoveClosesTheTunnel(t *testing.T) {
+	ctx := context.Background()
+	d := newLinkedDen(t)
+	s := startAt(t, d.home)
+	sess := d.relay.next()
+	d.loseLink(t)
+	if n, err := s.MoveLinkDens(ctx, d.l.ID, model.MoveDensRequest{Local: true}); err != nil || n != 1 {
+		t.Fatalf("move = %d, %v", n, err)
+	}
+	if _, ok := s.tunnels.Status(d.l.ID); ok {
+		t.Fatal("the tunnel of the lost link still runs")
+	}
+	waitFor(t, "the end of the tunnel", sess.IsClosed)
+
+	if err := os.WriteFile(configfile.Path(d.home), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MoveLinkDens(ctx, d.other.ID, model.MoveDensRequest{Local: true}); err == nil {
+		t.Fatal("a move with a config.json that nobody can read")
 	}
 }

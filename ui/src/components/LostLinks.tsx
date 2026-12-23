@@ -95,12 +95,17 @@ export function LostLinks({ links }: { links: NodeLink[] }) {
           </select>
         </label>
         {team && (
-          <p className="danger-text">
-            <strong>The members of {team.team_name || team.team_id} can then use these dens</strong>, with all files and recordings in them.
-          </p>
+          <>
+            <p className="danger-text">
+              <strong>The members of {team.team_name || team.team_id} can then use these dens</strong>, with all files and recordings in them.
+            </p>
+            <p>All these dens must be stopped before the move.</p>
+          </>
         )}
         {to === LOCAL && <p>The dens become local dens. No team sees them.</p>}
-        <p>The dens lose their team secrets and the entrances that team members made.</p>
+        <p>
+          Knoll detaches the team secrets and removes the entrances that team members made. Secret values in files stay in the dens.
+        </p>
       </ConfirmDialog>
 
       <ConfirmDialog

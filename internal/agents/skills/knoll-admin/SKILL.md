@@ -82,7 +82,7 @@ knoll link add
 - Move all links before you remove a profile with the old URL. `knoll profile rm` and `knoll logout` delete the links that still belong to the profile, with their dens. A moved link does not belong to it any more.
 - `knoll profile rm` and `knoll logout` need `--yes` without a terminal when they can delete dens. The error names the links and the number of dens. Show it to the user, and add `--yes` only after the user agrees.
 - `knoll link rm LINK` leaves the team and deletes all dens of the link. Ask first.
-- `knoll link ls` (without `--json`) also shows lost links: dens of this machine have them, but `config.json` does not. Knoll keeps these dens. Show the user the ways out: restore the `config.json` that has the link, `knoll link move-dens LOST --to LINK` or `--local`, or `knoll link rm LOST`, which deletes the dens. Never pick one without the user. After `--to`, the members of that team can use the dens with all files in them.
+- `knoll link ls` (without `--json`) also shows lost links: dens of this machine have them, but `config.json` does not. Knoll keeps these dens. Show the user the ways out: restore the `config.json` that has the link, `knoll link move-dens LOST --to LINK` or `--local`, or `knoll link rm LOST`, which deletes the dens. Never pick one without the user. After `--to`, the members of that team can use the dens with all files in them, also files with secret values. `--to` needs all dens of the lost link to be stopped: ask before you stop them. If this machine already has a new link to the same team, use `--to` with that link, not the restore.
 - `knoll node rm` removes a node from the team, and deletes its dens in that team. Ask first.
 
 ## Upgrades

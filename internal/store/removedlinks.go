@@ -81,6 +81,9 @@ func LinkUses(ctx context.Context, path string) ([]LinkUse, error) {
 }
 
 func linkUses(ctx context.Context, db *sql.DB) ([]LinkUse, error) {
+	if _, has, err := linkColumn(ctx, db); err != nil || !has {
+		return nil, err // from before node links: the dens have no link yet
+	}
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='removed_links'`).Scan(&n); err != nil {
 		return nil, err
@@ -106,7 +109,8 @@ func linkUses(ctx context.Context, db *sql.DB) ([]LinkUse, error) {
 }
 
 // MoveLink moves the dens ids from link from to link to ("": local) in one transaction. The dens lose their
-// secrets and the entrances that users made through from: these belong to the relay of that link.
+// attached secrets and the entrances that users made through from: these belong to the relay of that link. A
+// removal of from that waits ends: the user keeps the dens.
 func (s *Store) MoveLink(ctx context.Context, from, to string, ids []string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -126,6 +130,9 @@ func (s *Store) MoveLink(ctx context.Context, from, to string, ids []string) err
 		if _, err := tx.ExecContext(ctx, `DELETE FROM den_entrances WHERE listen_den=? AND link_id=?`, id, from); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM removed_links WHERE link_id=?`, from); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

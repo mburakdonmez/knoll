@@ -254,6 +254,7 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 				if err := hub.DeleteLink(ctx, args[0]); err != nil {
 					return err
 				}
+				defer noteWaitingDens(ctx, cmd, hub, args[0])
 			} else {
 				home, err := homePath()
 				if err != nil {
@@ -290,6 +291,19 @@ func lostLinks(ctx context.Context, hub *apiclient.Client, home string) ([]model
 	return lost, err
 }
 
+// noteWaitingDens says on stderr when dens of the removed link id are still there. The removal is done, so an
+// error of this check is no error of the command.
+func noteWaitingDens(ctx context.Context, cmd *cobra.Command, hub *apiclient.Client, id string) {
+	lost, err := lostLinks(ctx, hub, "")
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Knoll cannot make sure that the dens of the link are gone: %v\nRun `knoll link ls` to see them.\n", err)
+		return
+	}
+	if i := slices.IndexFunc(lost, func(l model.LostLink) bool { return l.ID == id }); i >= 0 {
+		fmt.Fprintf(cmd.ErrOrStderr(), "%sTheir runtime or the runner is off. The next start of `knoll serve` deletes them.\n", densOfLink(lost[i].Dens, "link "+id))
+	}
+}
+
 func printLostLinks(w io.Writer, lost []model.LostLink) {
 	if len(lost) == 0 {
 		return
@@ -324,11 +338,11 @@ not have. "knoll link ls" shows the lost links. This command moves all dens of
 one lost link. It needs a running "knoll serve".
 
 With --to, the members of the team of that link can use the dens, with all files
-and recordings in them. So the command asks first. With --local, only this
-machine sees the dens.
+and recordings in them. So the command asks first, and all dens of the lost link
+must be stopped. With --local, only this machine sees the dens. They can run.
 
-The dens lose their team secrets, and the den entrances that team members made.
-A den with secrets that runs must stop before a move to a team.`,
+Knoll detaches the team secrets, and removes the den entrances that team members
+made. Secret values in files stay in the dens.`,
 		Example: `  knoll link ls
   knoll link move-dens 3f9c2a1b7d4e --to 8a1d5c0e9b27
   knoll link move-dens 3f9c2a1b7d4e --local`,
@@ -394,10 +408,10 @@ func moveDensQuestion(ctx context.Context, hub *apiclient.Client, id, to string)
 		if i < 0 {
 			return "", fmt.Errorf("no link %q. Run `knoll link ls` to see the links", to)
 		}
-		text += fmt.Sprintf("After the move, the members of team %s on %s can use them, with all files and recordings in them. ",
+		text += fmt.Sprintf("After the move, the members of team %s on %s can use them, with all files and recordings in them. All dens must be stopped. ",
 			label(dash(links[i].TeamName)), visible(links[i].RelayURL))
 	}
-	return text + "The dens lose their team secrets and the entrances that team members made. Move the dens?", nil
+	return text + "Knoll detaches the team secrets and removes the entrances that team members made, but secret values in files stay in the dens. Move the dens?", nil
 }
 
 // serverDecidesHTTP explains a refusal of http by the running server to a user who allowed it for this command.

@@ -852,13 +852,21 @@ func (s *Server) deleteLink(ctx context.Context, id string) error {
 	s.mu.Lock()
 	insecure := s.cfg.InsecureRelay
 	s.mu.Unlock()
-	if err := removeLink(ctx, s.home, insecure, id); err != nil {
+	noProof, err := removeLink(ctx, s.home, insecure, id)
+	if err != nil {
 		return err
 	}
 	if err := s.reloadLinks(); err != nil {
-		return err
+		return errors.Join(err, noProof)
 	}
-	return s.deleteLinkDens(ctx, id)
+	err = s.deleteLinkDens(ctx, id)
+	if noProof != nil {
+		if lost, lerr := findLostLink(ctx, s.home, id); lost != nil || lerr != nil {
+			return errors.Join(err, noProof) // no start deletes the dens that stay
+		}
+		s.log.Warn("the removal of a link has no proof in knoll.db, but no den of the link is left", "link", id, "err", noProof)
+	}
+	return err
 }
 
 // DeleteProfileLinks implements hub.Backend.
@@ -914,7 +922,8 @@ func (s *Server) nodeCall(ctx context.Context, method, path string, out any) err
 
 // deleteLinkDens deletes the dens of the removed link id, then its proof
 // when no den is left. What it cannot delete now goes at the next start
-// (deleteOrphans), for example without a runner.
+// (deleteOrphans), for example without a runner. It stops when config.json
+// has the link again, or when it cannot read the file.
 func (s *Server) deleteLinkDens(ctx context.Context, id string) error {
 	if id == "" || id == HostLinkID {
 		return fmt.Errorf("%q is not the id of a node link", id) // the scope "" has every local den
@@ -930,7 +939,15 @@ func (s *Server) deleteLinkDens(ctx context.Context, id string) error {
 	}
 	var errs []error
 	for _, b := range list {
-		err := s.nodeCall(ctx, http.MethodDelete, "/api/v1/dens/"+url.PathEscape(b.ID), nil)
+		fc, err := ReadFileConfig(s.home)
+		if err != nil {
+			return errors.Join(append(errs, fmt.Errorf("the other dens of link %s stay, because Knoll cannot read config.json: %w", id, err))...)
+		}
+		if hasLink(fc.Links, id) {
+			back := hub.Conflict("config.json has link %s again, so the other dens of the link stay", id)
+			return errors.Join(append(errs, back, deleteRemovedLinks(ctx, s.home, id))...)
+		}
+		err = s.nodeCall(ctx, http.MethodDelete, "/api/v1/dens/"+url.PathEscape(b.ID), nil)
 		var ne *nodeCallError
 		if errors.As(err, &ne) && ne.detail == model.DetailEngineNotReady {
 			s.log.Warn("the runtime of a den of a removed link does not run; the next start deletes the den", "link", id, "den", b.ID)

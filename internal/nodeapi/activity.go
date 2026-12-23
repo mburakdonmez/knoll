@@ -276,6 +276,11 @@ func (a *api) activityDelete(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusBadRequest, model.ErrBadRequest, "confirm must be the den name "+name)
 		return
 	}
+	if a.r.ActivityAfter(req.Context(), id) > 0 {
+		writeError(w, http.StatusConflict, model.ErrConflict, "den "+name+" came from another link, and its activity log has entries from before that. "+
+			"Only a user of the machine of the den can delete the log, in the local Knoll there")
+		return
+	}
 	st, err := a.r.Activity().Delete(req.Context(), id, activity.CallerFrom(req.Context()))
 	if err != nil {
 		a.actFail(w, req, err)

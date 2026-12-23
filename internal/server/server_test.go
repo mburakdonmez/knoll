@@ -60,12 +60,18 @@ type fakeNode struct {
 	closed bool
 	home   string // its knoll.db has the dens that the API made
 	down   bool   // the engine does not answer: a delete fails
+	// moveErr fails a move. onDelete runs in each delete of a den, before the den goes.
+	moveErr  error
+	onDelete func()
 }
 
 // MoveLinkDens moves the dens as the runner does, without its checks.
 func (f *fakeNode) MoveLinkDens(ctx context.Context, from, to string) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.moveErr != nil {
+		return 0, f.moveErr
+	}
 	var ids []string
 	for id, l := range f.dens {
 		if l == from {
@@ -132,6 +138,9 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineNotReady}})
 			return
 		}
+		if f.onDelete != nil {
+			f.onDelete()
+		}
 		delete(f.dens, id)
 		_ = withStore(f.home, func(st *store.Store) error { return st.Delete(r.Context(), id) }) // no row: a den of the test
 		w.WriteHeader(204)
@@ -169,7 +178,7 @@ func fakeNodes(t *testing.T) *fakeNodeList {
 			for k, v := range prev.dens {
 				n.dens[k] = v
 			}
-			n.seq = prev.seq
+			n.seq, n.onDelete = prev.seq, prev.onDelete
 			prev.mu.Unlock()
 		}
 		list.nodes = append(list.nodes, n)

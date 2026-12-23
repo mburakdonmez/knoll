@@ -31,10 +31,14 @@ type signOutBackend struct {
 	dens      []model.Den
 	lost      []model.LostLink
 	moves     []string // "<lost id> <to>"
+	lostReads int      // LostLinks calls
 	runnerOff bool
 }
 
-func (b *signOutBackend) LostLinks(context.Context) ([]model.LostLink, error) { return b.lost, nil }
+func (b *signOutBackend) LostLinks(context.Context) ([]model.LostLink, error) {
+	b.lostReads++
+	return b.lost, nil
+}
 
 func (b *signOutBackend) MoveLinkDens(_ context.Context, id string, req model.MoveDensRequest) (int, error) {
 	b.moves = append(b.moves, id+" "+req.To)

@@ -97,7 +97,7 @@ The node keeps three hash chains for each den: basic, detailed, and the log's ow
 
 Someone with write access to the node database can write a new chain from the start. To find that, keep exports, or note the head hash from the status. The head of a later export must contain the earlier entries.
 
-**Delete log** needs the den name as a confirm. It removes the basic and detailed entries. The log entries stay, and a new `activity.delete` entry records the delete. Delete log cannot remove that entry.
+**Delete log** needs the den name as a confirm. It removes the basic and detailed entries. The log entries stay, and a new `activity.delete` entry records the delete. Delete log cannot remove that entry. When a den moved from a [lost link](cli.md#dens-without-a-link) to another team, that team cannot delete the log. Only the local Knoll of the machine can.
 
 ## Permissions
 

@@ -64,33 +64,31 @@ func findLostLink(ctx context.Context, home, id string) (*model.LostLink, error)
 	return nil, err
 }
 
-// removeLink is the only function that removes a link, with and without a running server. It writes the proof,
-// unregisters the node and takes the link out of config.json. The caller deletes the dens, or the next start
-// does. For a lost link it writes only the proof.
-func removeLink(ctx context.Context, home string, insecure bool, id string) error {
+// removeLink is the only function that removes a link, with and without a running server. It unregisters the
+// node, takes the link out of config.json, and then writes the proof. In this order, a removal that fails or
+// stops leaves no proof for a link that is still in config.json. The caller deletes the dens, or the next start
+// does. For a lost link it writes only the proof. noProof: the link is gone, but its proof could not be written.
+func removeLink(ctx context.Context, home string, insecure bool, id string) (noProof, err error) {
 	fc, err := ReadFileConfig(home)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	i := slices.IndexFunc(fc.Links, func(l StoredLink) bool { return l.ID == id })
-	if i < 0 {
-		if lost, err := findLostLink(ctx, home, id); err != nil {
-			return err
-		} else if lost == nil {
-			return hub.NotFound("no link %q", id)
+	if i := slices.IndexFunc(fc.Links, func(l StoredLink) bool { return l.ID == id }); i >= 0 {
+		if err := unregisterLink(ctx, home, insecure, fc.Links[i]); err != nil {
+			slog.Warn("unregister link on the relay; removing it here anyway", "link", id, "relay", fc.Links[i].RelayURL, "err", err)
 		}
-		return addRemovedLink(ctx, home, id)
+		if err := UpdateFileConfig(home, func(fc *FileConfig) error {
+			fc.Links = slices.DeleteFunc(fc.Links, func(l StoredLink) bool { return l.ID == id })
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	} else if lost, err := findLostLink(ctx, home, id); err != nil {
+		return nil, err
+	} else if lost == nil {
+		return nil, hub.NotFound("no link %q", id)
 	}
-	if err := addRemovedLink(ctx, home, id); err != nil {
-		return err
-	}
-	if err := unregisterLink(ctx, home, insecure, fc.Links[i]); err != nil {
-		slog.Warn("unregister link on the relay; removing it here anyway", "link", id, "relay", fc.Links[i].RelayURL, "err", err)
-	}
-	if err := dropLink(ctx, home, id); err != nil {
-		return errors.Join(err, deleteRemovedLinks(ctx, home, id))
-	}
-	return nil
+	return addRemovedLink(ctx, home, id), nil
 }
 
 // addRemovedLink writes the proof that a user removed link id. The id "" would name every local den, and "host"
@@ -101,7 +99,8 @@ func addRemovedLink(ctx context.Context, home, id string) error {
 	}
 	// A canceled call must not leave half a removal.
 	if err := withStore(home, func(st *store.Store) error { return st.AddRemovedLink(context.WithoutCancel(ctx), id) }); err != nil {
-		return fmt.Errorf("cannot save in knoll.db that link %s is removed, so the link and its dens stay: %w", id, err)
+		return fmt.Errorf("link %s is removed, but Knoll cannot save this in knoll.db: %w. Its dens stay as a lost link. "+
+			"To delete them, run `knoll link rm %s` again", id, err, id)
 	}
 	return nil
 }
@@ -116,17 +115,8 @@ func deleteRemovedLinks(ctx context.Context, home string, ids ...string) error {
 	})
 }
 
-// dropLink takes a link out of config.json. It writes the proof again under the lock of the file, because a
-// server that started after the first write deleted it: the link was still in the file.
-func dropLink(ctx context.Context, home, id string) error {
-	return UpdateFileConfig(home, func(fc *FileConfig) error {
-		fc.Links = slices.DeleteFunc(fc.Links, func(l StoredLink) bool { return l.ID == id })
-		return addRemovedLink(ctx, home, id)
-	})
-}
-
-// endedRemovals returns the removed links whose dens must go. A link that is in config.json was not removed
-// to the end, or the file was restored: it loses its proof and keeps its dens.
+// endedRemovals returns the removed links whose dens must go. A link that is in config.json again, because the
+// file was restored, loses its proof and keeps its dens.
 func endedRemovals(ctx context.Context, home string) ([]string, error) {
 	var ids []string
 	err := withStore(home, func(st *store.Store) (err error) {
@@ -148,7 +138,7 @@ func endedRemovals(ctx context.Context, home string) ([]string, error) {
 		if len(kept) == 0 {
 			return nil
 		}
-		slog.Warn("a removal of a link did not end, or config.json was restored: the link and its dens stay", "links", kept)
+		slog.Warn("config.json has removed links again: these links and their dens stay", "links", kept)
 		return deleteRemovedLinks(ctx, home, kept...)
 	})
 	if err != nil {
@@ -170,7 +160,7 @@ func (s *Server) deleteOrphans(ctx context.Context) {
 	for _, id := range ids {
 		s.log.Info("deleting the dens of a removed link", "link", id)
 		if err := s.deleteLinkDens(ctx, id); err != nil {
-			s.log.Warn("delete the dens of a removed link; the next start tries again", "link", id, "err", err)
+			s.log.Warn("delete the dens of a removed link", "link", id, "err", err)
 		}
 	}
 	lost, err := LostLinks(ctx, s.home)
@@ -211,6 +201,10 @@ func (s *Server) MoveLinkDens(ctx context.Context, id string, req model.MoveDens
 	}
 	s.linkMu.Lock()
 	defer s.linkMu.Unlock()
+	// The server can still have the link: this closes its tunnel, with the streams that members of the old team have open.
+	if err := s.reloadLinks(); err != nil {
+		return 0, err
+	}
 	fc, err := ReadFileConfig(s.home)
 	if err != nil {
 		return 0, err
@@ -237,10 +231,6 @@ func (s *Server) MoveLinkDens(ctx context.Context, id string, req model.MoveDens
 	})
 	if !ok {
 		return 0, &nodeErr{http.StatusServiceUnavailable, model.ErrUnavailable, "this node cannot move dens"}
-	}
-	// The user keeps the dens: a removal that waits must not delete them.
-	if err := deleteRemovedLinks(ctx, s.home, id); err != nil {
-		return 0, err
 	}
 	moved, err := mover.MoveLinkDens(ctx, id, req.To)
 	if err != nil {
