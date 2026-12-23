@@ -124,7 +124,7 @@ func (m *Manager) installWith(mode runMode) installFunc {
 		if m.restarts(ctx, mode) {
 			var w *waiting
 			if release, w = m.hold(ctx); w != nil {
-				return m.wait(w)
+				return m.wait(w, report)
 			}
 		}
 		if err := ctx.Err(); err != nil { // a cancel during the last check

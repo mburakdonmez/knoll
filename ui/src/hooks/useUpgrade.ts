@@ -145,8 +145,11 @@ export function useRelayUpgrade(view: RelayView, onStarted?: () => void): Upgrad
   if (!next && !runs) return null
   const v = versionLabel(info.version)
   const files = relayHasFeature(info, 'update_token')
-  // The node of the relay process, when it runs dens too: the restart of the relay cancels its jobs.
-  const own = jobs?.nodes.find((n) => n.node.update?.relay_host && view.accounts.some((a) => a.profile === n.node.profile))?.node
+  // The node of the relay process, when it runs dens too: the restart of the relay cancels its jobs. A relay that names its
+  // node decides. An older relay is the one of the profile through which a node with relay_host shows.
+  const own = jobs?.nodes.find(({ node: n }) =>
+    st.node ? n.id === st.node : n.update?.relay_host && view.accounts.some((a) => a.profile === n.profile),
+  )?.node
   return {
     kind: 'relay',
     name: host,

@@ -515,6 +515,40 @@ function relays(
 }
 
 describe('relays page', () => {
+  // studio hosts another relay and has a link to this one too. linux-box runs in the process of this relay.
+  it.each([
+    { name: 'the relay names its node', named: 'own', builds: ['other', 'own'], text: 'The restart cancels “Build on own”.' },
+    { name: 'only the other node builds', named: 'own', builds: ['other'], text: null },
+    { name: 'an older relay names no node', named: undefined, builds: ['other', 'own'], text: 'The restart cancels “Build on other”.' },
+  ])('the confirm of the relay names the jobs of its own node: $name', async ({ named, builds, text }) => {
+    const now = new Date().toISOString()
+    const host = (id: string, name: string) =>
+      summary({
+        id,
+        ref: `me@relay:t1:${id}`,
+        name,
+        version: '0.2.90',
+        api_features: ['jobs', 'upgrade'],
+        ready: true,
+        update: { current: '0.2.90', latest: '0.2.91', channel: 'stable', method: 'self', relay_host: true } as UpdateStatus,
+      })
+    const jobsOf = (id: string) => ({
+      [`GET /api/v1/nodes/${encodeURIComponent(`me@relay:t1:${id}`)}/api/v1/jobs`]: () =>
+        json(200, builds.includes(id) ? [job({ id: `b-${id}`, node_id: id, title: `Build on ${id}`, started_at: now, created_at: now })] : []),
+    })
+    relays(true, {
+      nodes: [host('other', 'studio'), host('own', 'linux-box')],
+      update: { method: 'self', relay_host: true, node: named },
+      routes: { ...jobsOf('other'), ...jobsOf('own') },
+    })
+    const row = await screen.findByRole('row', { name: 'relay.example' })
+    await screen.findByLabelText(new RegExp(`^Jobs.*${builds.length}`))
+    fireEvent.click(await within(row).findByRole('button', { name: /Upgrade relay/ }))
+    const dialog = await screen.findByRole('dialog')
+    if (text) expect((await within(dialog).findByTestId('upgrade-jobs')).textContent).toContain(text)
+    else expect(within(dialog).queryByTestId('upgrade-jobs')).toBeNull()
+  })
+
   it('operator: totals and an upgrade that confirms first', async () => {
     const calls = relays(true)
     const card = await screen.findByRole('row', { name: 'relay.example' })

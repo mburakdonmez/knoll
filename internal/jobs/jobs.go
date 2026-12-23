@@ -262,10 +262,17 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 		q.mu.Unlock()
 		return model.Job{}, notFound(id)
 	}
-	if !ended(e.job.State) || e.spec.NoRetry {
-		st := e.job.State
+	if st := e.job.State; !ended(st) {
 		q.mu.Unlock()
 		return model.Job{}, conflict("job %s is %s", id, st)
+	}
+	if e.spec.NoRetry {
+		why := fmt.Sprintf("The job %s has no retry.", id) // no title: it can have the name of a den
+		if e.job.Kind == model.JobAppUpdate {
+			why += " Start the update again."
+		}
+		q.mu.Unlock()
+		return model.Job{}, conflict("%s", why)
 	}
 	if err := q.held(e.job.Kind, e.job.Title); err != nil {
 		q.mu.Unlock()

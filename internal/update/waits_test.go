@@ -77,6 +77,19 @@ func (q *waitQueue) end(id string) model.Job {
 	return j
 }
 
+// passedSteps checks that the steps of the download show as done in the update job j that waits, and no step as failed.
+func passedSteps(t *testing.T, j model.Job) {
+	t.Helper()
+	if j.Progress == nil || len(j.Progress.Steps) == 0 {
+		t.Fatalf("the job has no steps: %+v", j)
+	}
+	for _, s := range j.Progress.Steps {
+		if s.State == model.StepFailed || (s.ID == StepFetch || s.ID == StepStage) && s.State != model.StepDone {
+			t.Errorf("step %q is %s in a job that waits", s.Label, s.State)
+		}
+	}
+}
+
 // refusal checks that err is the 409 of an update that waits for what (jobs.Waiting), or for the job with that title.
 func refusal(t *testing.T, err error, what string) {
 	t.Helper()
@@ -235,6 +248,7 @@ func TestJobStartsDuringTheDownload(t *testing.T) {
 	if j.State != model.JobFailed || st.State != model.UpdateError || st.WaitsUntil == nil || st.Installed || s.launched() != nil || len(ListRuns(s.home)) != 0 {
 		t.Fatalf("job %+v, status %+v", j, st)
 	}
+	passedSteps(t, j)
 	s.repo.token = ""
 	if st, _ := m.Check(context.Background()); st.State != model.UpdateError || !strings.Contains(st.Error, `"Build Desktop image"`) || !m.readyAtQuit() {
 		t.Fatalf("after a check: %+v", st)
@@ -420,6 +434,11 @@ func TestAutoDebWaitsForJobs(t *testing.T) {
 	waitFor(t, "the end of the install", func() bool {
 		return len(h.installed()) == 1 && slices.ContainsFunc(q.List(), func(x model.Job) bool { return x.Kind == model.JobAppUpdate && x.State == model.JobDone })
 	})
+	for _, x := range q.List() { // the first try downloaded, and the later ones had the file
+		if x.Kind == model.JobAppUpdate && x.State == model.JobFailed {
+			passedSteps(t, x)
+		}
+	}
 }
 
 // The quit of the desktop app in auto mode: a job that runs at the check makes the update wait for the next

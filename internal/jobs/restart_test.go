@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -39,6 +40,55 @@ func TestBlocksRestart(t *testing.T) {
 	} {
 		if got := BlocksRestart(tt.job, now); got != tt.want {
 			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// slept is t after a sleep of the machine for d: the wall clock moves, and the monotonic clock of t does not.
+func slept(t time.Time, d time.Duration) time.Time {
+	wall := (*uint64)(unsafe.Pointer(&t)) // the first field of time.Time: the seconds start at bit 30
+	*wall += uint64(d/time.Second) << 30
+	return t
+}
+
+// The time that the machine sleeps counts for the limit of a job, as for a client that reads the times from JSON.
+func TestBlocksRestartAfterASleep(t *testing.T) {
+	start := time.Now()
+	now := slept(start, RestartLimit)
+	if wall, mono := now.Round(0).Sub(start.Round(0)), now.Sub(start); wall != RestartLimit || mono != 0 {
+		t.Fatalf("the test clock is wrong: wall %s, monotonic %s", wall, mono)
+	}
+	j := model.Job{Kind: model.JobImageBuild, State: model.JobRunning, CreatedAt: start, StartedAt: &start}
+	if BlocksRestart(j, now) {
+		t.Error("the job still blocks after the limit")
+	}
+	if !BlocksRestart(j, slept(start, RestartLimit-time.Second)) {
+		t.Error("the job does not block before the limit")
+	}
+}
+
+// A job without a retry says so: its state alone does not tell why a retry is not possible.
+func TestRetryOfAJobWithoutARetry(t *testing.T) {
+	for kind, want := range map[string]string{
+		model.JobAppUpdate: " has no retry. Start the update again.",
+		model.JobDenClone:  " has no retry.",
+	} {
+		q := New("n1")
+		defer q.Close()
+		j, err := q.Enqueue(Spec{Kind: kind, Title: "Clone dev to dev-copy", NoRetry: true, Run: func(context.Context, func(*model.Progress)) error { return errors.New("no space") }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(10 * time.Second); j.State != model.JobFailed; j, _ = q.Get(j.ID) {
+			if time.Now().After(deadline) {
+				t.Fatalf("job %+v", j)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		_, err = q.Retry(j.ID)
+		var e *Error
+		if !errors.As(err, &e) || e.Status != http.StatusConflict || e.Code != model.ErrConflict || e.Msg != "The job "+j.ID+want {
+			t.Errorf("%s: %v", kind, err)
 		}
 	}
 }

@@ -44,7 +44,7 @@ func BlocksRestart(j model.Job, now time.Time) bool {
 	case j.QueuedAt != nil:
 		since = *j.QueuedAt
 	}
-	return now.Sub(since) < RestartLimit
+	return now.Round(0).Sub(since) < RestartLimit // the wall clock: the machine can sleep while the job runs
 }
 
 // RestartBlocker is the first job of js that BlocksRestart.

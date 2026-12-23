@@ -42,11 +42,13 @@ A running ` + "`knoll serve`" + ` keeps the old version
 until you restart it (or its service). A .deb install restarts knoll.service, and a
 system install restarts its services. Such an update does not start while the running
 Knoll has a job that the restart cancels, for example a build of a den image, also with
---yes. Wait until the job ends, or cancel it (knoll job cancel). An update waits at
-most 6 hours, from the first refusal. After that, the next try runs, and the restart
-cancels the job. No update waits for a job that runs, or waits in the queue, for more
-than 6 hours: knoll update names it before the question. knoll update looks for jobs
-before the question and again before the install. A job that starts after that is lost.`,
+--yes. A system install refuses also when none of its services is the running Knoll,
+because knoll update cannot know it. Wait until the job ends, or cancel it (knoll job
+cancel). An update waits at most 6 hours, from the first refusal. After that, the next
+try runs, and the restart cancels the job. No update waits for a job that runs, or
+waits in the queue, for more than 6 hours: knoll update names it before the question.
+knoll update looks for jobs before the question and again before the install. A job
+that starts after that is lost.`,
 		Args: cobra.NoArgs,
 		RunE: runUpdate,
 	}

@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -100,12 +101,14 @@ func TestUpdateHidesTheDensOfOtherTeams(t *testing.T) {
 		f.mu.Lock()
 		f.commitBlock = block
 		f.mu.Unlock()
+		release := sync.OnceFunc(func() { close(block) })
+		t.Cleanup(release) // before the runner closes: it waits for the clone, also when the test fails
 		res, err := r.Clone(a, secret.ID, model.CloneRequest{})
 		if err != nil {
 			t.Error(err)
 			return func() {}
 		}
-		return func() { close(block); waitJob(t, r, res.Job.ID) }
+		return func() { release(); waitJob(t, r, res.Job.ID) }
 	}
 	var end func()
 	r, f = updatingRunner(t, func() { end = clone() })

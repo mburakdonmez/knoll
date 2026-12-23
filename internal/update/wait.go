@@ -131,9 +131,20 @@ const downloadedText = ". The update is downloaded."
 
 // wait ends an update job whose install must wait for w. The state is error, so that every client that follows the
 // update ends, also an older one. The download stays for the next try. Status shows the reason as long as it is true.
-func (m *Manager) wait(w *waiting) error {
+// The steps of the download passed, so they end as done: a job that fails marks its active step as failed.
+func (m *Manager) wait(w *waiting, report func(*model.Progress)) error {
 	why := m.refuse(w.what)
 	w.at = m.cfg.Now()
+	m.mu.Lock()
+	if m.progress != nil {
+		for i, s := range m.progress.Steps {
+			if s.ID == StepFetch || s.ID == StepStage {
+				m.progress.Steps[i].State = model.StepDone
+			}
+		}
+	}
+	m.mu.Unlock()
+	m.report(report)
 	m.mu.Lock()
 	m.state, m.err, m.progress, m.planned, m.waiting = model.UpdateError, why.Error()+downloadedText, nil, nil, w
 	m.mu.Unlock()
