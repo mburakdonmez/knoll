@@ -248,7 +248,7 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 			return model.Den{}, err
 		}
 	}
-	v.rec.Engine = engine
+	v.rec.Engine, v.rec.HomeEngine = engine, info.Identity
 	setLink(ctx, &v.rec)
 	if err := r.store.Insert(ctx, v.rec); err != nil {
 		if errors.Is(err, store.ErrNameTaken) {

@@ -15,6 +15,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/engine"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
 	"github.com/mburakdonmez/knoll/internal/update"
 )
 
@@ -93,7 +94,17 @@ type engineConn struct {
 	info       *backend.EngineInfo
 	infoAt     time.Time
 	err        error           // why the engine is not ready
-	reconciled map[string]bool // endpoints already reconciled
+	identity   string          // of the engine that answered last; "": it has none
+	saved      [2]string       // the identity and endpoint in the store (engine_endpoints)
+	reconciled map[string]bool // engines already reconciled, by key
+}
+
+// key names the engine that answered last: its identity, or its endpoint when it has none.
+func (c *engineConn) key() string {
+	if c.identity != "" {
+		return "identity " + c.identity
+	}
+	return "endpoint " + c.host
 }
 
 // dockerProbe is the last result of looking for a Docker engine.
@@ -264,7 +275,7 @@ func (r *Runner) detachLocked(c *engineConn) {
 }
 
 // infoLocked returns the cached info of engine c, refreshed every
-// engineInfoTTL. The first answer per endpoint reconciles the store with it.
+// engineInfoTTL. The first answer of each engine reconciles the store with it.
 func (r *Runner) infoLocked(ctx context.Context, c *engineConn) (backend.EngineInfo, error) {
 	if c.info != nil && c.live.attached() && time.Since(c.infoAt) < engineInfoTTL {
 		return *c.info, nil
@@ -273,24 +284,50 @@ func (r *Runner) infoLocked(ctx context.Context, c *engineConn) (backend.EngineI
 		c.info, c.err = nil, err
 		return backend.EngineInfo{}, err
 	}
-	info, err := c.live.Info(ctx)
+	info, err := stableInfo(ctx, c.live, c.identity)
 	if err != nil {
 		r.log.Warn("engine stopped answering", "engine", c.id, "endpoint", c.host, "err", err)
 		r.detachLocked(c)
 		c.err = err
 		return backend.EngineInfo{}, err
 	}
-	wasDown := c.err != nil
-	c.info, c.infoAt, c.err = &info, time.Now(), nil
-	if !c.reconciled[c.host] {
-		if err := r.reconcile(ctx, c.id, c.live); err != nil {
+	wasDown, before := c.err != nil, c.identity
+	c.info, c.infoAt, c.err, c.identity = &info, time.Now(), nil, info.Identity
+	r.saveEndpointLocked(ctx, c)
+	switched := before != c.identity && len(c.reconciled) > 0
+	if switched {
+		r.log.Warn("another engine answers for this runtime: the dens of the engine before wait for it", "engine", c.id, "endpoint", c.host)
+	}
+	if !c.reconciled[c.key()] {
+		if err := r.reconcile(ctx, c.id, c.live, info.Identity); err != nil {
+			if errors.Is(err, errEngineChanged) {
+				c.info = nil
+			}
 			return info, fmt.Errorf("reconcile: %w", err)
 		}
-		c.reconciled[c.host] = true
-	} else if wasDown {
+		c.reconciled[c.key()] = true
+	} else if wasDown || switched {
 		r.reinjectEngine(ctx, c.id, c.live)
 	}
+	if switched { // the dens and the clones that waited for this engine
+		r.kickEntrances("")
+		r.recoverClonesSoon()
+	}
 	return info, nil
+}
+
+// saveEndpointLocked keeps the endpoint of the Docker engine in use, so that Engines can tell where it was when
+// another one is in use. The user cannot select an endpoint of the built-in engine.
+func (r *Runner) saveEndpointLocked(ctx context.Context, c *engineConn) {
+	now := [2]string{c.identity, c.host}
+	if c.id != model.EngineDocker || c.identity == "" || c.saved == now {
+		return
+	}
+	if err := r.store.SetEngineEndpoint(ctx, c.identity, c.host); err != nil {
+		r.log.Warn("save the endpoint of an engine", "engine", c.id, "err", err)
+		return
+	}
+	c.saved = now
 }
 
 // defaultEngineLocked is the engine new dens use: the chosen default,
@@ -354,7 +391,12 @@ func (r *Runner) readyEngines(ctx context.Context) map[string]backend.EngineInfo
 
 // Engines lists the engine options of this node (GET /api/v1/engines).
 func (r *Runner) Engines(ctx context.Context) ([]model.Engine, error) {
-	counts, err := r.engineCounts(ctx)
+	recs, err := r.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts := engineCounts(ctx, recs)
+	others, err := r.otherEngines(ctx, recs)
 	if err != nil {
 		return nil, err
 	}
@@ -365,18 +407,14 @@ func (r *Runner) Engines(ctx context.Context) ([]model.Engine, error) {
 	}
 	es := r.enginesLocked(ctx)
 	for i := range es {
-		es[i].Dens = counts[es[i].ID]
+		es[i].Dens, es[i].OtherEngines = counts[es[i].ID], others[es[i].ID]
 	}
 	return es, nil
 }
 
-// engineCounts counts the visible dens per engine. Running counts only
-// dens whose engine answers.
-func (r *Runner) engineCounts(ctx context.Context) (map[string]model.DenCounts, error) {
-	recs, err := r.list(ctx)
-	if err != nil {
-		return nil, err
-	}
+// engineCounts counts the visible dens of recs (from list) per engine. Running
+// counts only dens whose engine answers.
+func engineCounts(ctx context.Context, recs []store.Record) map[string]model.DenCounts {
 	out := map[string]model.DenCounts{}
 	for _, rec := range recs {
 		if !visible(ctx, rec) {
@@ -389,7 +427,7 @@ func (r *Runner) engineCounts(ctx context.Context) (map[string]model.DenCounts, 
 		}
 		out[rec.Engine] = c
 	}
-	return out, nil
+	return out
 }
 
 func (r *Runner) enginesLocked(ctx context.Context) []model.Engine {
@@ -706,18 +744,22 @@ func (r *Runner) cancelRuntimeJobs(ctx context.Context, id string) bool {
 	return found
 }
 
-// denBackend returns the backend of the engine a den runs on, or a
-// conflict that names the engine when it does not answer.
-func (r *Runner) denBackend(ctx context.Context, b model.Den) (backend.Backend, error) {
-	_, be, _, err := r.engineBackend(ctx, b.Engine)
+// denBackend returns the backend of the engine that has the container of a den. It
+// answers a conflict that names the engine when it does not answer, and 409
+// engine_other when the container is in another engine. Every call that uses a den takes its backend here.
+func (r *Runner) denBackend(ctx context.Context, rec store.Record) (backend.Backend, error) {
+	_, be, info, err := r.engineBackend(ctx, rec.Engine)
 	if err != nil {
 		if Code(err) == model.ErrNotFound || Code(err) == model.ErrUnavailable {
-			return nil, conflict("den %s runs on the unknown runtime %q", b.Name, b.Engine)
+			return nil, conflict("den %s runs on the unknown runtime %q", rec.Name, rec.Engine)
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, engineNotReady(b.Engine, "den %s runs on the %s runtime, which is not running. Start it in Runtimes.", b.Name, engineName(b.Engine))
+		return nil, engineNotReady(rec.Engine, "den %s runs on the %s runtime, which is not running. Start it in Runtimes.", rec.Name, engineName(rec.Engine))
+	}
+	if err := r.checkHome(ctx, be, info.Identity, rec); err != nil {
+		return nil, err
 	}
 	return be, nil
 }

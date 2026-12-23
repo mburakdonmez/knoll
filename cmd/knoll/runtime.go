@@ -117,7 +117,7 @@ func printEngines(out io.Writer, engines []model.Engine) {
 	_ = tw.Flush()
 	for _, e := range engines {
 		unmet := unmetRequirements(e)
-		if e.Detail == "" && len(e.Help) == 0 && e.Endpoint == "" && unmet == "" && e.DefaultIsolation == "" && e.GVisor == nil {
+		if e.Detail == "" && len(e.Help) == 0 && e.Endpoint == "" && unmet == "" && e.DefaultIsolation == "" && e.GVisor == nil && len(e.OtherEngines) == 0 {
 			continue
 		}
 		fmt.Fprintf(out, "\n%s:\n", e.ID)
@@ -130,8 +130,26 @@ func printEngines(out io.Writer, engines []model.Engine) {
 		if unmet != "" {
 			fmt.Fprintf(out, "  needs: %s\n", unmet)
 		}
+		printOtherEngines(out, e)
 		printEngineExtras(out, e)
 		printHelp(out, e.Help)
+	}
+}
+
+// printOtherEngines tells which dens wait for another engine than the one in use, and what to do.
+func printOtherEngines(out io.Writer, e model.Engine) {
+	for _, o := range e.OtherEngines {
+		where := "Its endpoint is not known"
+		if o.Endpoint != "" {
+			where = "Its last endpoint was " + visible(o.Endpoint)
+		}
+		fmt.Fprintf(out, "  %s in another engine than the one in use. %s\n", plural(o.Dens, "den"), where)
+		if o.Endpoint != "" && o.Endpoint != e.Endpoint {
+			fmt.Fprintf(out, "    to use that engine: knoll runtime refresh %s --endpoint %s\n", e.ID, visible(o.Endpoint))
+		}
+	}
+	if len(e.OtherEngines) > 0 {
+		fmt.Fprintln(out, "    if that engine was reset or removed: knoll den rm --forget <den>...")
 	}
 }
 

@@ -49,12 +49,6 @@ func (r *Runner) notFoundGone(ctx context.Context, id string) error {
 // start, and keeps reason for notFoundGone. logEvent writes a den.delete
 // event (a stop call writes its own). Callers hold the lock of the den.
 func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec store.Record, reason string, logEvent bool) error {
-	if logEvent {
-		e := activity.NodeCaller().Event(rec.ID, model.ActivityGroupLifecycle, "den.delete")
-		e.Text = "Deleted the den: it has Delete when stopped, and " + reason
-		e.Details = map[string]any{"delete_on_stop": true, "reason": reason}
-		r.LogEvent(e, nil)
-	}
 	// Keep the reason before remove deletes the row: a Get after the row is
 	// gone must find it.
 	now := r.now()
@@ -75,6 +69,12 @@ func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec stor
 		r.log.Warn("delete a stopped den with delete_on_stop", "den", rec.ID, "name", rec.Name, "err", err)
 		return err
 	}
+	if logEvent {
+		e := activity.NodeCaller().Event(rec.ID, model.ActivityGroupLifecycle, "den.delete")
+		e.Text = "Deleted the den: it has Delete when stopped, and " + reason
+		e.Details = map[string]any{"delete_on_stop": true, "reason": reason}
+		r.LogEvent(e, nil)
+	}
 	r.log.Info("deleted a stopped den with delete_on_stop", "den", rec.ID, "name", rec.Name, "reason", reason)
 	return nil
 }
@@ -85,7 +85,7 @@ func stoppedReason(rec store.Record, c *backend.Container, inspectErr error) str
 	switch {
 	case rec.State == model.StateError && rec.Error == msgInterrupted:
 		return "its creation was interrupted (Knoll stopped)"
-	case rec.State == model.StateError && rec.Error != "":
+	case rec.State == model.StateError && rec.Error != "" && (c == nil || !savedGone(rec)):
 		return rec.Error
 	case rec.ContainerID == "" || inspectErr != nil:
 		return msgContainerGone
@@ -98,7 +98,7 @@ func stoppedReason(rec store.Record, c *backend.Container, inspectErr error) str
 }
 
 // stoppedEphemeral returns the dens with DeleteOnStop whose container
-// does not run or is gone. Busy and creating dens are skipped.
+// does not run or is gone. recs has no den elsewhere. Busy and creating dens are skipped.
 func stoppedEphemeral(recs []store.Record, conts []backend.Container, busy map[string]bool) []store.Record {
 	var out []store.Record
 	running := map[string]bool{}
@@ -172,6 +172,11 @@ func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id str
 			return false // the engine does not answer: nothing is known
 		}
 	}
+	if c == nil {
+		if err := r.provenGone(ctx, be, rec); err != nil {
+			return false // the container can be in another engine
+		}
+	}
 	return r.deleteStopped(ctx, be, rec, stoppedReason(rec, c, ierr), true) == nil
 }
 
@@ -215,15 +220,12 @@ func (r *Runner) sweepDeleteOnStop(ctx context.Context) {
 		}
 	}
 	for engine, mine := range byEngine {
-		_, be, _, err := r.engineBackend(ctx, engine)
+		v, _, err := r.view(ctx, engine, mine)
 		if err != nil {
 			continue
 		}
-		conts, err := be.List(ctx, r.nodeLabels())
-		if err != nil {
-			continue
-		}
-		r.deleteStoppedAll(ctx, be, stoppedEphemeral(mine, conts, r.sweepBusy(ctx)))
+		here, _ := splitElsewhere(mine, v.conts, v.identity, nil)
+		r.deleteStoppedAll(ctx, v.be, stoppedEphemeral(here, v.conts, r.sweepBusy(ctx)))
 	}
 }
 

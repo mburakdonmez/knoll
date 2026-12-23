@@ -167,7 +167,7 @@ func (r *Runner) collect(ctx context.Context) {
 		}
 		// A den that started after the last list.
 		for _, rec := range recs {
-			if rec.Engine == e.id && rec.State == model.StateRunning && rec.ContainerID != "" && !running[e.id][rec.ContainerID] {
+			if rec.Engine == e.id && rec.HomeEngine == e.info.Identity && rec.State == model.StateRunning && rec.ContainerID != "" && !running[e.id][rec.ContainerID] {
 				running[e.id][rec.ContainerID] = true
 				jobs = append(jobs, &statsJob{be: e.be, cid: rec.ContainerID})
 			}

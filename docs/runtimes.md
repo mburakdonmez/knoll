@@ -113,6 +113,26 @@ If nothing answers, the Docker card shows **Not running**, buttons that open the
 
 Docker can run dens with `runsc` only when gVisor is in that engine. Knoll can add it for you: see [Add gVisor to Docker](#add-gvisor-to-docker). Without `--overlay2=none` in the `runsc` arguments of an engine that you set up yourself, changes outside `/home/knoll` are lost when a den stops.
 
+### Dens in another engine
+
+Knoll knows which engine has the container of each den. When another engine answers, for example because `config.json` lost the custom endpoint, the containers of the dens are not there. Knoll does not read this as "removed". It keeps these dens and deletes nothing:
+
+- The den shows **Stopped** with a text that says that its container is not in the engine that Knoll uses now. Start, stop, commands, files, ports, settings and delete answer with the same text.
+- The Docker card shows how many dens are in another engine, and the last endpoint of that engine. `knoll runtime ls` shows the same. `knoll den ls` shows `stopped: in another engine`.
+
+What to do:
+
+1. If the engine still exists, use it again. Select **Use this endpoint** on the card, or run `knoll runtime refresh docker --endpoint <endpoint>`. The dens then have their true state again. A restart of Knoll is not necessary.
+2. If the engine was reset or removed, the containers are gone. Delete the den in the UI and select **Remove from Knoll only**, or run `knoll den rm --forget <den>...` for one or more dens.
+
+**Remove from Knoll only** deletes the entry of the den in Knoll, with its ports and entrances. It deletes no files. If Knoll uses the engine again, the den comes back, without its ports, entrances and stored environment. Knoll refuses this for a den that it can delete.
+
+An engine stays the same engine after a restart, an update of Docker, the setup of gVisor and a change of the socket path. It is another engine after a factory reset, and after a change of its storage driver. For example, the switch of Docker Desktop to the containerd image store hides all containers. Switch back to see them again.
+
+Podman gives no fixed identity. When a container is missing there, Knoll cannot know if it was removed, so it always says that the container is not in the engine in use.
+
+Dens from Knoll 0.3.1 and older have no saved engine. Knoll saves it when it sees their containers. If the container of such a den was removed before the update, use **Remove from Knoll only**.
+
 ### Add gVisor to Docker
 
 On the **Runtimes** tab, the Docker card shows **Add gVisor** when Knoll knows the kind of Docker engine and the engine has no `runsc`. You need the `manage` permission on the node.

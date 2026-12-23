@@ -48,6 +48,7 @@ import type {
   UpgradeResponse,
 } from './types'
 import { ERROR_CODES } from './types'
+import { FEATURE_SINCE, hasFeature } from '../lib/features'
 
 const DEFAULT_TIMEOUT_MS = 30_000
 /**
@@ -419,6 +420,17 @@ export class ApiClient {
   }
   deleteDen(nodeId: string, id: string) {
     return this.request<void>('DELETE', denPath(nodeId, id), { timeoutMs: LIFECYCLE_TIMEOUT_MS })
+  }
+  /**
+   * Removes a den whose container is in another engine from Knoll only: nothing in an engine is deleted. It asks the
+   * node for the feature den_forget first, because an older node would delete the den.
+   */
+  async forgetDen(nodeId: string, id: string) {
+    const node = await this.node(nodeId)
+    if (!hasFeature(node, 'den_forget')) {
+      throw new Error(`The node ${node.name} needs Knoll v${FEATURE_SINCE.den_forget} or newer to remove a den from Knoll only`)
+    }
+    return this.request<void>('DELETE', `${denPath(nodeId, id)}?forget=true`, { timeoutMs: LIFECYCLE_TIMEOUT_MS })
   }
   startDen(nodeId: string, id: string) {
     return this.request<Den>('POST', `${denPath(nodeId, id)}/start`, { timeoutMs: LIFECYCLE_TIMEOUT_MS })

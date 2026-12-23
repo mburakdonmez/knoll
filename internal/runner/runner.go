@@ -382,10 +382,11 @@ func (r *Runner) Info(ctx context.Context) (model.NodeInfo, error) {
 	if r.cfg.Updater != nil {
 		ni.Update = r.cfg.Updater.NodeUpdate()
 	}
-	counts, err := r.engineCounts(ctx)
+	recs, err := r.list(ctx)
 	if err != nil {
 		return ni, err
 	}
+	counts := engineCounts(ctx, recs)
 	ready := r.readyEngines(ctx)
 	r.engineMu.Lock()
 	ni.DefaultEngine = r.defaultEngineLocked(ctx)

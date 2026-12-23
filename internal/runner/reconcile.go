@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,8 +19,8 @@ const (
 	msgInterrupted   = "creation was interrupted (knoll stopped); delete this den and create it again"
 )
 
-// syncPlan compares the store with the engine. startup is true once per
-// process: then a den left in "creating" was interrupted, and containers
+// syncPlan compares the store with the engine. recs has no den elsewhere. startup is
+// true once per engine: then a den left in "creating" was interrupted, and containers
 // unknown to the store are returned for adoption. Busy dens are skipped.
 func syncPlan(recs []store.Record, conts []backend.Container, busy map[string]bool, startup bool) (updates []store.Record, adopt []backend.Container) {
 	byDen := map[string]backend.Container{}
@@ -50,9 +51,10 @@ func syncPlan(recs []store.Record, conts []backend.Container, busy map[string]bo
 		case !ok && rec.State != model.StateError:
 			next.State, next.Error = model.StateError, msgContainerGone
 		case !ok:
-		case c.Running && rec.State == model.StateStopped:
+		// msgContainerGone was wrong when the container is there, for example after a look in another engine (0.3.1).
+		case c.Running && (rec.State == model.StateStopped || savedGone(rec)):
 			next.State, next.Error = model.StateRunning, ""
-		case !c.Running && rec.State == model.StateRunning:
+		case !c.Running && (rec.State == model.StateRunning || savedGone(rec)):
 			next.State, next.Error = model.StateStopped, ""
 		}
 		if ok && next.ContainerID != c.ID {
@@ -76,6 +78,11 @@ func syncPlan(recs []store.Record, conts []backend.Container, busy map[string]bo
 	return updates, adopt
 }
 
+// savedGone reports whether the store says that the container of rec was removed.
+func savedGone(rec store.Record) bool {
+	return rec.State == model.StateError && rec.Error == msgContainerGone
+}
+
 // applyUpdates returns recs with updates in place.
 func applyUpdates(recs, updates []store.Record) []store.Record {
 	byID := make(map[string]store.Record, len(updates))
@@ -97,9 +104,9 @@ func (r *Runner) nodeLabels() map[string]string {
 	return map[string]string{backend.LabelManaged: "true", backend.LabelNode: r.nodeID}
 }
 
-// reconcile runs once per engine endpoint, when it first answers. Only
-// dens of that engine take part. Callers hold engineMu.
-func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backend) error {
+// reconcile runs once per engine (engineConn.key), when it first answers. Only
+// dens of that engine take part, and dens elsewhere wait for their own. Callers hold engineMu.
+func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backend, identity string) error {
 	all, err := r.store.List(ctx)
 	if err != nil {
 		return err
@@ -112,10 +119,14 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 			recs = append(recs, rec)
 		}
 	}
-	conts, err := be.List(ctx, r.nodeLabels())
+	conts, err := provenList(ctx, be, identity, r.nodeLabels())
 	if err != nil {
 		return err
 	}
+	if _, err := r.saveHomes(ctx, recs, engineView{identity: identity, conts: conts}); err != nil {
+		return err
+	}
+	recs, _ = splitElsewhere(recs, conts, identity, r.creatingDens())
 	// Stopped dens with DeleteOnStop keep their record until the sweep
 	// (the next list, or deleteOnStopPoll) deletes them.
 	if doomed := stoppedEphemeral(recs, conts, r.sweepBusy(ctx)); len(doomed) > 0 {
@@ -145,7 +156,7 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 		if known[c.Labels[backend.LabelDen]] {
 			continue // a den of another engine with the same id
 		}
-		if err := r.adopt(ctx, be, c, engine); err != nil {
+		if err := r.adopt(ctx, be, c, engine, identity); err != nil {
 			r.log.Warn("ignoring labeled container", "container", c.ID[:min(12, len(c.ID))], "name", c.Name, "reason", err)
 		}
 	}
@@ -156,7 +167,7 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 
 // adopt adds a container of this node that the store does not know, for
 // example after knoll.db was deleted.
-func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Container, engine string) error {
+func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Container, engine, identity string) error {
 	id := c.Labels[backend.LabelDen]
 	if !ValidID(id) {
 		return badRequest("invalid %s label %q", backend.LabelDen, id)
@@ -191,6 +202,7 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 			State: model.StateStopped, CreatedAt: full.CreatedAt, Labels: userLabels(full.Labels),
 		},
 		ContainerID: full.ID,
+		HomeEngine:  identity,
 		LinkID:      full.Labels[backend.LabelLink],
 		Managed:     knollKind(full.Image, kind) || full.Labels[labelImage] == string(kind),
 	}
@@ -257,8 +269,10 @@ func parseDisplay(s string) *model.Display {
 
 // list returns every den. Dens of an engine that answers are synced
 // with it; dens of an engine that does not answer are shown stopped with
-// an error naming it. Creating dens carry the progress of their pull.
+// an error naming it, and dens elsewhere stopped with an error that tells what
+// to do (never stored). Creating dens carry the progress of their pull.
 func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
+	creating := r.creatingDens() // before the read: a creation that ends now has a container
 	recs, err := r.store.List(ctx)
 	if err != nil {
 		return nil, err
@@ -271,24 +285,33 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 	changed := map[string]store.Record{}
 	deleted := map[string]bool{} // stopped dens with DeleteOnStop
 	down := map[string]bool{}
+	other := map[string]bool{} // dens elsewhere
+	homes := map[string]string{}
 	var builtinBE backend.Backend
 	for engine, mine := range byEngine {
-		_, be, _, err := r.engineBackend(ctx, engine)
-		if err != nil {
+		v, isDown, err := r.view(ctx, engine, mine)
+		if isDown {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			down[engine] = true
 			continue
 		}
-		conts, err := be.List(ctx, r.nodeLabels())
 		if err != nil {
 			r.log.Warn("list containers", "engine", engine, "err", err)
 			continue
 		}
+		be, conts := v.be, v.conts
 		if engine == model.EngineBuiltin {
 			builtinBE = be
 		}
+		saved, err := r.saveHomes(ctx, mine, v)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(homes, saved)
+		mine, away := splitElsewhere(mine, conts, v.identity, creating)
+		maps.Copy(other, away)
 		if doomed := stoppedEphemeral(mine, conts, r.sweepBusy(ctx)); len(doomed) > 0 {
 			for id := range r.deleteStoppedAll(ctx, be, doomed) {
 				deleted[id] = true
@@ -317,8 +340,14 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 		recs = slices.DeleteFunc(recs, func(rec store.Record) bool { return deleted[rec.ID] })
 	}
 	for i, rec := range recs {
+		if home, ok := homes[rec.ID]; ok {
+			recs[i].HomeEngine = home
+		}
 		if u, ok := changed[rec.ID]; ok {
 			recs[i] = u
+		}
+		if other[rec.ID] {
+			recs[i].State, recs[i].Error, recs[i].EngineOther = model.StateStopped, engineOtherText(rec.Engine), true
 		}
 		if down[rec.Engine] {
 			recs[i].State = model.StateStopped

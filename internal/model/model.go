@@ -112,6 +112,9 @@ type Den struct {
 	// Deleted is true only in the answer of a stop that deleted the den
 	// (DeleteOnStop): the den is gone.
 	Deleted bool `json:"deleted,omitempty"`
+	// EngineOther: the container of the den is not in the engine that the node uses now. State is stopped and
+	// Error tells what to do. Calls answer 409 engine_other. Node feature den_forget.
+	EngineOther bool `json:"engine_other,omitempty"`
 }
 
 // CreateDenRequest is the body of POST /api/v1/dens.
@@ -541,13 +544,16 @@ type Engine struct {
 	Isolations  []string `json:"isolations"` // runc, runsc; when running
 	// DefaultIsolation is the isolation of new dens on this engine when the create request names none
 	// (runc or runsc; when running). The set_isolation action changes it.
-	DefaultIsolation string        `json:"default_isolation,omitempty"`
-	Dens             DenCounts     `json:"dens"`               // dens on this engine
-	Endpoint         string        `json:"endpoint,omitempty"` // Docker endpoint in use
-	Actions          []string      `json:"actions"`            // actions allowed now
-	Progress         *Progress     `json:"progress,omitempty"` // while busy, and the failed action with status error
-	JobID            string        `json:"job_id,omitempty"`   // queued or running job of install, start or set_default
-	Requirements     []Requirement `json:"requirements,omitempty"`
+	DefaultIsolation string    `json:"default_isolation,omitempty"`
+	Dens             DenCounts `json:"dens"` // dens on this engine
+	// OtherEngines are the dens in Dens whose container is in another engine than the one in use, for each of
+	// these engines. Node feature den_forget.
+	OtherEngines []OtherEngine `json:"other_engines,omitempty"`
+	Endpoint     string        `json:"endpoint,omitempty"` // Docker endpoint in use
+	Actions      []string      `json:"actions"`            // actions allowed now
+	Progress     *Progress     `json:"progress,omitempty"` // while busy, and the failed action with status error
+	JobID        string        `json:"job_id,omitempty"`   // queued or running job of install, start or set_default
+	Requirements []Requirement `json:"requirements,omitempty"`
 	// Resources is the VM size the builtin engine runs with, or would use
 	// (macOS). Nil where the engine shares the host (Linux, Windows).
 	Resources *EngineResources `json:"resources,omitempty"`
@@ -559,6 +565,12 @@ type Engine struct {
 	Versions []EngineVersion `json:"versions,omitempty"`
 	// AutoUpdate is the automatic gVisor update of the built-in engine; set with Versions.
 	AutoUpdate *EngineAutoUpdate `json:"auto_update,omitempty"`
+}
+
+// OtherEngine is an engine that has containers of dens, but is not the engine in use.
+type OtherEngine struct {
+	Dens     int    `json:"dens"`
+	Endpoint string `json:"endpoint,omitempty"` // its last known endpoint
 }
 
 // Setups of EngineGVisor: the kind of Docker engine.
@@ -895,6 +907,9 @@ const (
 	DetailImageMissing = "image_missing"
 	// DetailEngineNotReady (409 conflict): ErrorDetail.Engine does not answer.
 	DetailEngineNotReady = "engine_not_ready"
+	// DetailEngineOther (409 conflict): the container of the den is in another engine than the one that
+	// ErrorDetail.Engine uses now. Nothing changed.
+	DetailEngineOther = "engine_other"
 	// DetailManualUpdate (409 conflict): Knoll cannot update this
 	// installation itself. ErrorDetail.Command is what to run on that machine.
 	DetailManualUpdate = "manual_update"
@@ -937,7 +952,7 @@ type ErrorDetail struct {
 	Message string  `json:"message"`
 	Detail  string  `json:"detail,omitempty"`  // a Detail* constant
 	Kind    DenKind `json:"kind,omitempty"`    // image_missing
-	Engine  string  `json:"engine,omitempty"`  // image_missing, engine_not_ready
+	Engine  string  `json:"engine,omitempty"`  // image_missing, engine_not_ready, engine_other
 	Command string  `json:"command,omitempty"` // manual_update
 	// NeedsToken (manual_update): the node or relay host upgrades from here once it has a GitHub token of
 	// its own (Settings, Updates on that machine), or once the hub can send it the release files.

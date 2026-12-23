@@ -170,7 +170,7 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 			Image: m.Den.Image, State: model.StateCreating, Resources: p.res, CreatedAt: time.Now().UTC(),
 			Labels: userLabels(labels), DeleteOnStop: m.Den.DeleteOnStop,
 		},
-		Env: m.Env, Managed: m.Managed,
+		Env: m.Env, Managed: m.Managed, HomeEngine: p.info.Identity,
 	}
 	if m.RootFS == model.RootFSKeep {
 		rec.ContainerImage = cmp.Or(retag, m.ImageRef)
@@ -188,7 +188,8 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 		}
 	}
 	setLink(ctx, &rec)
-	d := cloneData{Name: rec.Name, TargetEngine: p.engine, LinkID: link, RootFS: m.RootFS, HomeVolume: m.HomeVolume, CommitRef: m.ImageRef}
+	d := cloneData{Name: rec.Name, TargetEngine: p.engine, LinkID: link, RootFS: m.RootFS, HomeVolume: m.HomeVolume, CommitRef: m.ImageRef,
+		HomesKnown: true, TargetHome: p.info.Identity}
 	raw, _ := json.Marshal(d)
 	row := store.Clone{ID: rec.ID, SourceID: m.Source, Direction: store.CloneIn, Phase: phasePrepared, Data: raw}
 	ictx, cancel := context.WithCancel(r.ctx)
@@ -349,7 +350,7 @@ func (r *Runner) receiveSection(ctx context.Context, in *cloneIn, id, name strin
 // receiveRaw stores the plain bytes src of section name. want (an import) is the size and SHA-256
 // that the bytes must have: the image loads only after that check, and a home that differs fails.
 func (r *Runner) receiveRaw(ctx context.Context, in *cloneIn, id, name string, src io.Reader, want *model.CloneSection) (model.CloneSection, error) {
-	_, be, _, err := r.engineBackend(ctx, in.d.TargetEngine)
+	be, err := r.cloneBackend(ctx, &in.d, in.d.TargetEngine, in.d.TargetHome, id)
 	if err != nil {
 		return model.CloneSection{}, err
 	}
@@ -607,7 +608,7 @@ func (r *Runner) compareSections(in *cloneIn, f model.CloneFinish) error {
 }
 
 func (r *Runner) startCloneIn(ctx context.Context, in *cloneIn, id string) (store.Record, error) {
-	_, be, _, err := r.engineBackend(ctx, in.d.TargetEngine)
+	be, err := r.cloneBackend(ctx, &in.d, in.d.TargetEngine, in.d.TargetHome, id)
 	if err != nil {
 		return store.Record{}, err
 	}
@@ -698,15 +699,17 @@ func (r *Runner) endCloneIn(id, reason string) {
 // recoverIn removes an incoming clone that did not finish.
 func (r *Runner) recoverIn(ctx context.Context, row store.Clone, d *cloneData) error {
 	if row.Phase != phaseFinished {
-		_, be, _, err := r.engineBackend(ctx, d.TargetEngine)
+		be, err := r.recoverBackend(ctx, d, d.TargetEngine, d.TargetHome, row.ID)
 		if err != nil {
 			return err
 		}
-		if err := r.removePartialClone(ctx, be, row.ID); err != nil {
-			return err
-		}
-		if d.CommitRef != "" {
-			removeImage(ctx, r, be, d.CommitRef)
+		if be != nil {
+			if err := r.removePartialClone(ctx, be, row.ID); err != nil {
+				return err
+			}
+			if d.CommitRef != "" {
+				removeImage(ctx, r, be, d.CommitRef)
+			}
 		}
 		removeFile(r, r.cloneArchivePath(row.ID))
 	}

@@ -3,6 +3,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 import type { Den, DenEntry, DenState, NodeSummary, User } from '../api/types'
 import { useApp } from '../app-context'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { DeleteDenDialog } from '../components/DeleteDenDialog'
 import { ErrorNote } from '../components/ErrorNote'
 import { BoxIcon, BuiltinIcon, ContainerIcon, CpuIcon, DesktopIcon, KindIcon, MemoryIcon, PlayIcon, ShieldIcon, StopIcon, TrashIcon } from '../components/Icons'
 import { StateBadge } from '../components/StateBadge'
@@ -383,24 +384,17 @@ export function DenTable({ groups, onChanged, teams }: { groups: DenGroup[]; onC
           files in it are removed. You cannot undo this.
         </p>
       </ConfirmDialog>
-      <ConfirmDialog
+      <DeleteDenDialog
         open={deleting !== null}
-        title="Delete den"
-        confirmLabel="Delete den"
-        danger
+        nodeId={deleting?.node_ref ?? ''}
+        den={deleting?.den}
+        nodeName={deleting?.node_name}
         onClose={() => setDeleting(null)}
-        onConfirm={async () => {
-          const e = deleting!
-          await client.deleteDen(e.node_ref, e.den.id)
+        onDeleted={() => {
           onChanged()
           void reloadMe().catch(() => {})
         }}
-      >
-        <p>
-          Delete <strong>{deleting?.den.name}</strong> on {deleting?.node_name}? Its container and all files in it are removed. You
-          cannot undo this.
-        </p>
-      </ConfirmDialog>
+      />
     </HubUsageContext>
   )
 }
@@ -629,7 +623,7 @@ function PowerChip({
   // Clear the optimistic label as soon as the den leaves the state of the click.
   if (pending && pending.from !== b.state) setPending(null)
 
-  const error = b.state === 'error' ? b.error : undefined
+  const error = b.state === 'error' || b.engine_other ? b.error : undefined
   /** The tooltip text: the state name when the chip shows the icon only, then the other lines. */
   const tip = (label: string, ...lines: (string | undefined)[]) => [iconOnly ? label : '', ...lines].filter(Boolean).join('\n')
   if (pending || b.state === 'creating') {

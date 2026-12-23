@@ -519,7 +519,7 @@ func (r *Runner) listenEntrance(ctx context.Context, e *entrance) (waiting strin
 	if rec.State != model.StateRunning {
 		return fmt.Sprintf("Den %s is %s", rec.Name, rec.State), nil
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return "", err
 	}
@@ -814,10 +814,16 @@ func (r *Runner) CreateEntrance(ctx context.Context, listenID string, req model.
 	if err != nil {
 		return model.Entrance{}, err
 	}
+	if err := r.notElsewhere(ctx, listen); err != nil {
+		return model.Entrance{}, err
+	}
 	targetName := ""
 	if req.Node == "" {
 		target, err := r.visibleRec(ctx, req.Den)
 		if err != nil {
+			return model.Entrance{}, err
+		}
+		if err := r.notElsewhere(ctx, target); err != nil {
 			return model.Entrance{}, err
 		}
 		if target.LinkID != listen.LinkID {
@@ -961,6 +967,9 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 	if err != nil {
 		return model.Entrance{}, err
 	}
+	if err := r.notElsewhere(ctx, listen); err != nil {
+		return model.Entrance{}, err
+	}
 	e.op.Lock()
 	defer e.op.Unlock()
 
@@ -1081,8 +1090,11 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 
 // DeleteEntrance removes an entrance of den listenID and closes its connections.
 func (r *Runner) DeleteEntrance(ctx context.Context, listenID, eid string) error {
-	e, _, err := r.findEntrance(ctx, listenID, eid)
+	e, listen, err := r.findEntrance(ctx, listenID, eid)
 	if err != nil {
+		return err
+	}
+	if err := r.notElsewhere(ctx, listen); err != nil {
 		return err
 	}
 	e.op.Lock()

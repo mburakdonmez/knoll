@@ -44,7 +44,7 @@ func (r *Runner) cloneOut(ctx context.Context, id string, cr model.CloneRequest,
 	if err != nil {
 		return model.CloneResponse{}, err
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return model.CloneResponse{}, err
 	}
@@ -78,7 +78,7 @@ func (r *Runner) cloneOut(ctx context.Context, id string, cr model.CloneRequest,
 	}
 	d := cloneData{
 		Request: cr, Name: name, SourceEngine: rec.Engine, TargetEngine: cr.Engine, TargetNode: cr.Node, LinkID: rec.LinkID,
-		Mode: "stop", RootFS: p.rootFS, HomeVolume: src.HomeVolume,
+		Mode: "stop", RootFS: p.rootFS, HomeVolume: src.HomeVolume, HomesKnown: true, SourceHome: r.identityInUse(ctx, rec.Engine),
 	}
 	if cr.Live || rec.DeleteOnStop {
 		d.Mode = "live"

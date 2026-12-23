@@ -379,6 +379,37 @@ describe('row actions', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Delete den' }))
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === `${B}/aaaaaaaaaaaa`)).toBe(true))
   })
+
+  it('offers only the removal from Knoll for a den whose container is in another engine', async () => {
+    const calls = app('/dens', {
+      'GET /api/v1/dens': () => json(200, list(den('aaaaaaaaaaaa', 'dev', { state: 'stopped', error: 'in another engine', engine_other: true }))),
+      'GET /api/v1/nodes/n1/api/v1/node': () => json(200, { ...LOCAL, api_features: ['den_forget'] }),
+      [`DELETE ${B}/aaaaaaaaaaaa`]: () => new Response(null, { status: 204 }),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete dev' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove den from Knoll' })
+    expect(dialog.textContent).toContain('This deletes no files')
+    expect(within(dialog).queryByRole('button', { name: 'Delete den' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove from Knoll only' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1))
+    // Only forgetDen asks the node for its features first (client.test.ts checks its query).
+    expect(calls.some((c) => c.path === '/api/v1/nodes/n1/api/v1/node')).toBe(true)
+  })
+
+  it('offers the removal from Knoll after the node refuses a delete with engine_other', async () => {
+    const calls = app('/dens', {
+      'GET /api/v1/dens': () => json(200, list(den('aaaaaaaaaaaa', 'dev'))),
+      [`DELETE ${B}/aaaaaaaaaaaa`]: () =>
+        json(409, { error: { code: 'conflict', message: 'den dev: the container is in another engine', detail: 'engine_other', engine: 'docker' } }),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete dev' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete den' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove den from Knoll' })
+    expect(dialog.textContent).toContain('the container is in another engine')
+    expect(within(dialog).getByRole('button', { name: 'Remove from Knoll only' })).toBeTruthy()
+    // Nothing is removed before the second click.
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1)
+  })
 })
 
 describe('top bar on a narrow window', () => {

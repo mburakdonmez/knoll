@@ -160,6 +160,18 @@ describe('ApiClient requests', () => {
     await expect(c.allDens('a:b')).resolves.toEqual({ dens: [], errors: [] })
   })
 
+  it('forgets a den only on a node with den_forget: an older node would delete it', async () => {
+    const node = (features: string[]) => (url: string) =>
+      url.endsWith('/node') ? json(200, { id: 'n', name: 'studio', version: '0.3.1', api_features: features }) : new Response(null, { status: 204 })
+    const old = client(node(['jobs']))
+    await expect(old.c.forgetDen('n', 'b')).rejects.toThrow('needs Knoll v0.3.2')
+    expect(old.calls.map(([url]) => url)).toEqual(['http://hub.test/api/v1/nodes/n/api/v1/node'])
+    const now = client(node(['den_forget']))
+    await now.c.forgetDen('n', 'b')
+    expect(now.calls[1][0]).toBe('http://hub.test/api/v1/nodes/n/api/v1/dens/b?forget=true')
+    expect(now.calls[1][1].method).toBe('DELETE')
+  })
+
   it('gives the raw response, the full URL and the auth headers', async () => {
     const { c, calls } = client(() => new Response('abc', { status: 206, headers: { 'X-Knoll-Mtime': 'm1' } }))
     const res = await c.response('GET', '/api/v1/x', { headers: { Range: 'bytes=0-2' }, timeoutMs: 0 })

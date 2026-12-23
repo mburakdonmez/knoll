@@ -337,6 +337,20 @@ func TestRuntimeCommands(t *testing.T) {
 	}
 }
 
+func TestRuntimeLsShowsOtherEngines(t *testing.T) {
+	hub := newHub(t)
+	hub.SetEngines("n1", []model.Engine{{ID: model.EngineDocker, Name: "Docker", Status: model.EngineRunning, Endpoint: "unix:///var/run/docker.sock",
+		OtherEngines: []model.OtherEngine{{Dens: 2, Endpoint: "unix:///run/first/docker.sock"}, {Dens: 1}}}})
+	r := runRuntime(t, hub, "ls")
+	for _, want := range []string{"2 dens in another engine than the one in use. Its last endpoint was unix:///run/first/docker.sock",
+		"knoll runtime refresh docker --endpoint unix:///run/first/docker.sock", "1 den in another engine than the one in use. Its endpoint is not known",
+		"knoll den rm --forget <den>..."} {
+		if r.err != nil || !strings.Contains(r.stdout, want) {
+			t.Fatalf("ls has no %q: %+v", want, r)
+		}
+	}
+}
+
 func TestRuntimeCtrlCCancels(t *testing.T) {
 	hub := newHub(t)
 	hub.SetEngines("n1", []model.Engine{

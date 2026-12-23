@@ -66,6 +66,11 @@ type cloneData struct {
 	CommitRef     string             `json:"commit_ref,omitempty"`
 	StageID       string             `json:"stage_container,omitempty"`
 	StageVolume   string             `json:"stage_volume,omitempty"`
+	// SourceHome and TargetHome are the identities of the two engines, "" for an engine without one. A row of
+	// Knoll 0.3.1 has no HomesKnown.
+	HomesKnown bool   `json:"homes_known,omitempty"`
+	SourceHome string `json:"source_home,omitempty"`
+	TargetHome string `json:"target_home,omitempty"`
 
 	phase string // the phase of the row, set by putPhase
 }
@@ -158,7 +163,7 @@ func (r *Runner) CloneSource(ctx context.Context, id string) (model.CloneSource,
 	if err != nil {
 		return model.CloneSource{}, err
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return model.CloneSource{}, err
 	}
@@ -572,7 +577,7 @@ func (r *Runner) Clone(ctx context.Context, id string, cr model.CloneRequest) (m
 	if err != nil {
 		return model.CloneResponse{}, err
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return model.CloneResponse{}, err
 	}
@@ -591,7 +596,7 @@ func (r *Runner) Clone(ctx context.Context, id string, cr model.CloneRequest) (m
 	clone.DeleteOnStop = cr.DeleteOnStop // never the setting of the source
 	d := cloneData{
 		Request: cr, Name: clone.Name, SourceEngine: rec.Engine, TargetEngine: p.engine, LinkID: rec.LinkID,
-		Mode: "stop", RootFS: p.rootFS, HomeVolume: src.HomeVolume,
+		Mode: "stop", RootFS: p.rootFS, HomeVolume: src.HomeVolume, HomesKnown: true, SourceHome: r.identityInUse(ctx, rec.Engine), TargetHome: p.info.Identity,
 	}
 	if cr.Live || rec.DeleteOnStop {
 		d.Mode = "live"
@@ -626,9 +631,10 @@ func (r *Runner) cloneRecord(ctx context.Context, rec store.Record, p clonePlann
 			Image: rec.Image, State: model.StateCreating, Resources: p.res, CreatedAt: time.Now().UTC(),
 			Labels: userLabels(rec.Labels),
 		},
-		Env:     maps.Clone(rec.Env),
-		Managed: rec.Managed,
-		LinkID:  rec.LinkID,
+		Env:        maps.Clone(rec.Env),
+		Managed:    rec.Managed,
+		LinkID:     rec.LinkID,
+		HomeEngine: p.info.Identity,
 	}
 	if p.rootFS == model.RootFSDrop {
 		c.Image = p.baseImage

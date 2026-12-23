@@ -103,15 +103,27 @@ func denLsCmd() *cobra.Command {
 			}
 			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "ID\tNAME\tNODE\tTEAM\tSTATE\tKIND\tRUNTIME\tAGE")
+			var notes []string // the long text of dens in another engine, one time each
 			for _, e := range list.Dens {
 				b := e.Den
 				state := string(b.State)
-				if b.Error != "" {
+				if b.EngineOther {
+					state += ": in another engine"
+					if !slices.Contains(notes, b.Error) {
+						notes = append(notes, b.Error)
+					}
+				} else if b.Error != "" {
 					state += ": " + b.Error
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, b.Name, dash(e.NodeName), entryTeam(e, lost), state, b.Kind, dash(b.Engine), age(b.CreatedAt))
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			for _, note := range notes {
+				fmt.Fprintf(cmd.ErrOrStderr(), "in another engine: %s\n", visible(note))
+			}
+			return nil
 		},
 	}
 }
@@ -554,7 +566,7 @@ func denLabels(dens []*model.Den) string {
 }
 
 func denRmCmd() *cobra.Command {
-	var yes bool
+	var yes, forget bool
 	cmd := &cobra.Command{
 		Use:     "rm <den>...",
 		Aliases: []string{"remove", "delete"},
@@ -562,12 +574,19 @@ func denRmCmd() *cobra.Command {
 		Long: `Remove dens and everything in them. You cannot undo this.
 
 On a terminal, the command asks once and names every den that it removes. --yes skips the question.
-Without a terminal, the command removes the dens without a question, also without --yes.`,
+Without a terminal, the command removes the dens without a question, also without --yes.
+
+When Knoll uses another engine than the one that has the container of a den, the command refuses and
+deletes nothing. Select that engine again (knoll runtime ls shows its last endpoint). If that engine was
+reset or removed, use --forget. It removes only the entry of the den in Knoll, with its ports and
+entrances, and it deletes no files. If that engine is used again, the den comes back. --forget refuses
+a den that Knoll can delete.`,
 		Example: `  knoll den rm dev
-  knoll den rm dev desk --yes`,
+  knoll den rm dev desk --yes
+  knoll den rm --forget dev desk`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDenAction(cmd, args, denAction{
+			a := denAction{
 				verb: "remove",
 				call: func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error) {
 					return b, c.DeleteDen(ctx, node, b.ID)
@@ -577,11 +596,27 @@ Without a terminal, the command removes the dens without a question, also withou
 				// v0.3.1 had no question: scripts without a terminal keep working without --yes.
 				yes: yes || !inputTTY(cmd),
 				rm:  true,
-			})
+			}
+			if forget {
+				a.call = func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error) {
+					return b, c.ForgetDen(ctx, node, b.ID)
+				}
+				a.line = func(b *model.Den) string { return "Removed " + denLabel(b) + " from Knoll only" }
+				a.question = forgetQuestion
+			}
+			return runDenAction(cmd, args, a)
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before the command removes the dens")
+	cmd.Flags().BoolVar(&forget, "forget", false, "remove dens whose engine is gone from Knoll only: delete no files")
 	return cmd
+}
+
+func forgetQuestion(dens []*model.Den) string {
+	if len(dens) == 1 {
+		return fmt.Sprintf("Remove den %s from Knoll only? Its files are not deleted, and Knoll can no longer delete them.", denLabels(dens))
+	}
+	return fmt.Sprintf("Remove these %d dens from Knoll only: %s? Their files are not deleted, and Knoll can no longer delete them.", len(dens), denLabels(dens))
 }
 
 func rmQuestion(dens []*model.Den) string {

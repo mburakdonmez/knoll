@@ -9,6 +9,7 @@ import { ErrorNote } from './ErrorNote'
 import { FactChips, RequirementChips } from './engine/Chips'
 import { GVisorSection } from './engine/GVisor'
 import { EndpointForm, HelpRow, ProblemLine } from './engine/Help'
+import { OtherEngines } from './engine/OtherEngines'
 import { ResourceFields } from './engine/ResourceFields'
 import { BuiltinVersions } from './engine/Versions'
 import { JobRow } from './jobs/JobRow'
@@ -251,6 +252,13 @@ function EngineCard({ nodeId, engine: e, recommended, deniedReason, pending, err
           )}
         </div>
       )}
+
+      <OtherEngines
+        engine={e}
+        disabled={busyHere || !!deniedReason}
+        disabledReason={deniedReason}
+        onConnect={(endpoint) => void run(e.id, e.id, { action: 'refresh', endpoint })}
+      />
 
       {e.job_id && !working && !e.progress ? (
         <JobRow

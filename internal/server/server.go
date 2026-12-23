@@ -922,7 +922,8 @@ func (s *Server) nodeCall(ctx context.Context, method, path string, out any) err
 
 // deleteLinkDens deletes the dens of the removed link id, then its proof
 // when no den is left. What it cannot delete now goes at the next start
-// (deleteOrphans), for example without a runner. It stops when config.json
+// (deleteOrphans), for example without a runner, or while another engine is in
+// use than the one that has the containers. It stops when config.json
 // has the link again, or when it cannot read the file.
 func (s *Server) deleteLinkDens(ctx context.Context, id string) error {
 	if id == "" || id == HostLinkID {
@@ -951,6 +952,11 @@ func (s *Server) deleteLinkDens(ctx context.Context, id string) error {
 		var ne *nodeCallError
 		if errors.As(err, &ne) && ne.detail == model.DetailEngineNotReady {
 			s.log.Warn("the runtime of a den of a removed link does not run; the next start deletes the den", "link", id, "den", b.ID)
+			continue
+		}
+		if ne != nil && ne.detail == model.DetailEngineOther {
+			s.log.Warn("another engine is in use than the one that has a den of a removed link; the next start with its engine deletes the den. "+
+				"When its engine is gone, run `knoll den rm --forget`", "link", id, "den", b.ID)
 			continue
 		}
 		errs = append(errs, err)

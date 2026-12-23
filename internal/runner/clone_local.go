@@ -71,7 +71,7 @@ func (r *Runner) runCloneLocal(ctx context.Context, report func(*model.Progress)
 
 func (r *Runner) cloneLocalSteps(ctx context.Context, clone store.Record, p clonePlanned, run *cloneRun, d *cloneData, steps *cloneSteps) error {
 	dir := store.CloneLocal
-	_, dstBE, _, err := r.engineBackend(ctx, p.engine)
+	dstBE, err := r.cloneBackend(ctx, d, p.engine, d.TargetHome, clone.ID)
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func (r *Runner) snapshotSource(ctx context.Context, clone store.Record, run *cl
 	if src.ContainerID == "" {
 		return nil, conflict("den %s has no container", src.Name)
 	}
-	_, srcBE, _, err := r.engineBackend(ctx, d.SourceEngine)
+	srcBE, err := r.denBackend(ctx, src)
 	if err != nil {
 		return nil, err
 	}
@@ -283,6 +283,11 @@ func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec st
 	}
 	if err == nil {
 		err = r.waitReady(ctx, be, rec)
+	}
+	if errors.Is(err, backend.ErrNotFound) {
+		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
+			return gerr // another engine answers: the recovery starts the source in its own
+		}
 	}
 	if err != nil {
 		_ = r.store.SetState(ctx, rec.ID, model.StateError, "the start after a clone failed: "+err.Error())

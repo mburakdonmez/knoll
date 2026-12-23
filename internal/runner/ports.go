@@ -348,6 +348,9 @@ func (r *Runner) SetPort(ctx context.Context, id string, port int, protocol stri
 	if err != nil {
 		return model.Port{}, err
 	}
+	if rec.EngineOther {
+		return model.Port{}, engineOther(rec)
+	}
 	if err := r.notSnapshotting(rec.ID, true); err != nil {
 		return model.Port{}, err
 	}
@@ -397,6 +400,9 @@ func (r *Runner) DeletePort(ctx context.Context, id string, port int, protocol s
 	rec, err := r.get(ctx, id)
 	if err != nil {
 		return err
+	}
+	if rec.EngineOther {
+		return engineOther(rec)
 	}
 	if err := r.notSnapshotting(rec.ID, true); err != nil {
 		return err

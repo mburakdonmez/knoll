@@ -89,6 +89,11 @@ type fakeBackend struct {
 	loadHook func(f *fakeBackend)
 	// loadGate runs outside mu when a load starts; the func it returns runs when the load ends.
 	loadGate func() func()
+	infos    int // Info calls
+	// newIdentity gives another identity at each Info call, as Podman does.
+	newIdentity bool
+	// listed and stopped run outside mu at the end of a List and of a Stop that worked.
+	listed, stopped func()
 }
 
 type fakeContainer struct {
@@ -118,9 +123,11 @@ type fakeCommit struct {
 	Pause, Running bool
 }
 
+// newFake is an engine with its own identity.
 func newFake() *fakeBackend {
 	return &fakeBackend{
-		info:       backend.EngineInfo{Engine: "fake", OS: "linux", Arch: "amd64", Runtimes: []string{"runc", "runsc"}, NCPU: 4, MemoryBytes: 8 << 30},
+		info: backend.EngineInfo{Engine: "fake", OS: "linux", Arch: "amd64", Runtimes: []string{"runc", "runsc"}, NCPU: 4, MemoryBytes: 8 << 30,
+			Identity: "engine-" + randomHex(4)},
 		images:     map[string]bool{},
 		conts:      map[string]*fakeContainer{},
 		volumes:    map[string]map[string]string{},
@@ -137,10 +144,15 @@ func (f *fakeBackend) Name() string { return "fake" }
 func (f *fakeBackend) Info(context.Context) (backend.EngineInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.infos++
 	if f.infoErr != nil {
 		return backend.EngineInfo{}, f.infoErr
 	}
-	return f.info, nil
+	info := f.info
+	if f.newIdentity {
+		info.Identity = "engine-" + randomHex(4)
+	}
+	return info, nil
 }
 
 func (f *fakeBackend) ImageExists(_ context.Context, ref string) (bool, error) {
@@ -500,8 +512,12 @@ func (f *fakeBackend) Stop(ctx context.Context, id string, _ time.Duration) erro
 		return backend.ErrNotFound
 	}
 	c.Running, c.Status = false, "exited"
+	stopped := f.stopped
 	f.mu.Unlock()
 	f.killListeners(id)
+	if stopped != nil {
+		stopped()
+	}
 	return nil
 }
 
@@ -539,6 +555,9 @@ func (f *fakeBackend) Inspect(_ context.Context, id string) (backend.Container, 
 
 func (f *fakeBackend) List(_ context.Context, labels map[string]string) ([]backend.Container, error) {
 	f.mu.Lock()
+	if f.listed != nil {
+		defer f.listed() // after the unlock
+	}
 	defer f.mu.Unlock()
 	f.lists++
 	var out []backend.Container

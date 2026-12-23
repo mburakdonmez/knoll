@@ -62,6 +62,8 @@ export const SCENARIOS: Record<string, string> = {
   'gvisor-unknown': 'Runtimes: a Docker engine that Knoll does not know: the hint line with the install guide link.',
   'den-error':
     'Dens in the state error on studio: dev and temp (temporary) did not become ready and their containers run, job exited, old has no container.',
+  'other-engine':
+    'Docker answers at the default socket, but dev and job (temporary) are in the engine at another endpoint: the notice on the Docker card, the state and the delete dialog of these dens. here runs.',
   readme:
     'README screenshots: the relay relay.example.com with the team Acme, the nodes linux-box and gpu-server and this machine, all current; desktop dens show a real desktop.',
   clone:
@@ -162,6 +164,20 @@ export function applyScenario(
       failed({ kind: 'desktop', name: 'temp' }, 'running', notReady, true)
       failed({ kind: 'shell', name: 'job' }, 'exited', 'container exited (code 1)')
       failed({ kind: 'shell', name: 'old' }, 'gone', 'the container was removed outside knoll')
+      break
+    }
+    case 'other-engine': {
+      studio.images.seed('docker', KINDS, 'ready')
+      studio.engines.homeEndpoint = 'unix:///Users/you/.orbstack/run/docker.sock'
+      const error =
+        'The container of this den is not in the Docker engine that Knoll uses now. Its files stay in its own engine. ' +
+        'To use the den, select that engine in Runtimes (custom endpoint). ' +
+        'If that engine or the container was removed, or the engine was reset, remove the den from Knoll only (knoll den rm --forget).'
+      for (const [name, kind] of [['dev', 'desktop'], ['job', 'shell']] as const) {
+        const b = addDen(studio, { kind, name }, 'stopped', 30, undefined, name)
+        Object.assign(b, { error, engine_other: true, delete_on_stop: name === 'job' || undefined })
+      }
+      addDen(studio, { kind: 'shell', name: 'here' }, 'running', 5, undefined, 'here')
       break
     }
     case 'gvisor-add':

@@ -196,6 +196,9 @@ type EngineInfo struct {
 	NCPU            int
 	MemoryBytes     int64
 	RootDir         string // data root of the engine, a path on the engine machine
+	// Identity names the engine and its set of containers, as an opaque string. It stays the same after a
+	// restart, an update or a change of the endpoint. "": the engine has none. Podman gives another one at each call.
+	Identity string
 }
 
 // HasRuntime reports whether the engine offers runtime name.

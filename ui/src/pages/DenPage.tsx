@@ -3,6 +3,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 import type { Den, NodeSummary, SecretUseAction } from '../api/types'
 import { useApp } from '../app-context'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { DeleteDenDialog } from '../components/DeleteDenDialog'
 import { ErrorNote } from '../components/ErrorNote'
 import { KeyIcon, KindIcon } from '../components/Icons'
 import { StateBadge } from '../components/StateBadge'
@@ -422,6 +423,11 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
               {b.error}
             </div>
           )}
+          {b.engine_other && b.error && (
+            <div className="callout warn" role="status">
+              {b.error}
+            </div>
+          )}
           {running && b.restart_needed && (
             <div className="callout warn" role="status">
               <span>{b.restart_needed}</span>
@@ -516,22 +522,16 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
         </>
       )}
 
-      <ConfirmDialog
+      <DeleteDenDialog
         open={deleting}
-        title="Delete den"
-        confirmLabel="Delete den"
-        danger
+        nodeId={nodeId}
+        den={b}
         onClose={() => setDeleting(false)}
-        onConfirm={async () => {
-          await client.deleteDen(nodeId, denId)
+        onDeleted={() => {
           void reloadMe().catch(() => {})
           navigate('/dens')
         }}
-      >
-        <p>
-          Delete <strong>{b?.name}</strong>? Its container and all files in it are removed. You cannot undo this.
-        </p>
-      </ConfirmDialog>
+      />
 
       <ConfirmDialog
         open={stoppingRec}

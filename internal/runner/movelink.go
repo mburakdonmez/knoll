@@ -104,7 +104,11 @@ func (r *Runner) checkStopped(ctx context.Context, ids []string) error {
 		if err != nil {
 			return err
 		}
-		be, err := r.denBackend(ctx, rec.Den)
+		be, err := r.denBackend(ctx, rec)
+		if isEngineOther(err) {
+			unknown = append(unknown, rec.Name)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -114,8 +118,10 @@ func (r *Runner) checkStopped(ctx context.Context, ids []string) error {
 		}
 		c, err := be.Inspect(ctx, rec.ContainerID)
 		if errors.Is(err, backend.ErrNotFound) {
-			unknown = append(unknown, rec.Name)
-			continue
+			if r.provenGone(ctx, be, rec) != nil {
+				unknown = append(unknown, rec.Name)
+			}
+			continue // a container that is gone does not run
 		}
 		if err != nil {
 			return fmt.Errorf("inspect container: %w", err)
@@ -141,7 +147,7 @@ func (r *Runner) checkStopped(ctx context.Context, ids []string) error {
 	}
 	if len(unknown) > 0 {
 		text = append(text, "The runtime does not know the containers of these dens, so they can run in another Docker engine: "+strings.Join(unknown, ", "),
-			"Set the Docker endpoint again or delete these dens, then try again. Or move the dens with --local")
+			"Set the Docker endpoint again, or delete these dens (knoll den rm --forget when their engine is gone), then try again. Or move the dens with --local")
 	}
 	return conflict("%s", strings.Join(text, ". "))
 }

@@ -73,6 +73,8 @@ export interface Den {
   delete_on_stop?: boolean
   /** Only in the answer of a stop that deleted the den (delete_on_stop). */
   deleted?: boolean
+  /** The container is in another engine than the one in use: calls answer 409 engine_other (node feature den_forget). */
+  engine_other?: boolean
 }
 
 /** Body of PATCH of a den (node feature delete_on_stop). An absent field keeps its value. */
@@ -965,6 +967,8 @@ export interface Engine {
   default_isolation?: string
   /** Dens on this engine. */
   dens?: DenCounts
+  /** The dens whose container is in another engine than the one in use, for each engine (node feature den_forget). */
+  other_engines?: OtherEngine[]
   endpoint?: string
   actions: EngineAction[]
   /** While busy, and the failed action with status "error". */
@@ -983,6 +987,12 @@ export interface Engine {
   versions?: EngineVersion[]
   /** builtin, with versions: the automatic gVisor update. */
   auto_update?: EngineAutoUpdate
+}
+
+export interface OtherEngine {
+  dens: number
+  /** Its last known endpoint. */
+  endpoint?: string
 }
 
 export interface EngineActionRequest {
@@ -1532,6 +1542,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
 export type ErrorDetailKind =
   | 'image_missing'
   | 'engine_not_ready'
+  | 'engine_other'
   | 'manual_update'
   | 'port_in_use'
   | 'needs_upgrade'

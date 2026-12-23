@@ -419,6 +419,9 @@ func TestCreateListFilesAndDelete(t *testing.T) {
 	if res = call(t, ctx, cs, "stop_den", map[string]any{"den": "fresh"}); !strings.Contains(text(res), `"stopped"`) {
 		t.Fatalf("stop: %s", text(res))
 	}
+	if res = call(t, ctx, cs, "delete_den", map[string]any{"den": "fresh", "forget": true}); !res.IsError {
+		t.Fatal("forget of a den that Knoll can delete must fail")
+	}
 	if res = call(t, ctx, cs, "delete_den", map[string]any{"den": "fresh"}); res.IsError {
 		t.Fatal(text(res))
 	}

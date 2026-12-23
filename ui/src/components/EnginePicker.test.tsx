@@ -114,6 +114,20 @@ describe('EnginePicker', () => {
     expect(within(b).queryByRole('button', { name: 'Details' })).toBeNull()
   })
 
+  it('shows the dens in another engine and connects to its last endpoint', async () => {
+    const own = 'unix:///run/first/docker.sock'
+    const running = docker({ status: 'running', detail: undefined, help: undefined, endpoint: 'unix:///var/run/docker.sock' })
+    const calls = renderPicker({
+      [`GET ${ENGINES}`]: () => json(200, [{ ...running, other_engines: [{ dens: 2, endpoint: own }, { dens: 1 }] }, builtin()]),
+      [`POST ${ENGINES}/docker`]: () => json(200, { ...running, endpoint: own }),
+    })
+    const note = await within(await screen.findByRole('article', { name: 'Docker' })).findByTestId('engine-others')
+    expect(note.textContent).toContain('2 dens are in another engine. Its last endpoint was:' + own)
+    expect(note.textContent).toContain('1 den is in another engine. Knoll does not know its endpoint.')
+    fireEvent.click(within(note).getByRole('button', { name: 'Use this endpoint' }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ action: 'refresh', endpoint: own }))
+  })
+
   it('runs Use Built-in from the Docker card on the builtin engine', async () => {
     const calls = renderPicker({
       [`GET ${ENGINES}`]: () => json(200, [docker(), builtin()]),

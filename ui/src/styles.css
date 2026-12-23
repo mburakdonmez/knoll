@@ -1280,6 +1280,17 @@ input[type='radio'] {
   overflow-wrap: anywhere;
 }
 
+/* Dens whose container is in another engine */
+.engine-others p {
+  margin: 0;
+}
+.engine-others p code {
+  white-space: nowrap;
+}
+.engine-others .stack {
+  gap: 0.35rem;
+}
+
 /* Problem line and details */
 .engine-problem-line {
   display: flex;

@@ -192,19 +192,27 @@ type imageUse struct {
 }
 
 func (m *imageManager) usage(ctx context.Context, engine string, kind model.DenKind) (imageUse, error) {
+	_, _, info, err := m.r.engineBackend(ctx, engine)
+	if err != nil {
+		return imageUse{}, err
+	}
 	recs, err := m.r.store.List(ctx)
 	if err != nil {
 		return imageUse{}, err
 	}
-	return usageOf(ctx, recs, engine, kind), nil
+	return usageOf(ctx, recs, engine, info.Identity, kind), nil
 }
 
-func usageOf(ctx context.Context, recs []store.Record, engine string, kind model.DenKind) imageUse {
+// usageOf is who uses kind on engine. A den whose home engine is another one uses no image of the engine with this identity.
+func usageOf(ctx context.Context, recs []store.Record, engine, identity string, kind model.DenKind) imageUse {
 	u := imageUse{tags: map[string]bool{}}
 	prefix := repository(kind) + ":"
 	for _, rec := range recs {
 		// A record without an engine may be on any engine: keep its image.
 		if (rec.Engine != engine && rec.Engine != "") || !strings.HasPrefix(rec.Image, prefix) {
+			continue
+		}
+		if rec.HomeEngine != "" && identity != "" && rec.HomeEngine != identity {
 			continue
 		}
 		u.tags[rec.Image] = true
@@ -243,7 +251,7 @@ func (r *Runner) Images(ctx context.Context, engine string) ([]model.ImageStatus
 	out := make([]model.ImageStatus, 0, len(images.Kinds()))
 	for _, k := range images.Kinds() {
 		kind := model.DenKind(k)
-		out = append(out, r.img.row(ctx, id, be, info, kind, rel, usageOf(ctx, recs, id, kind)))
+		out = append(out, r.img.row(ctx, id, be, info, kind, rel, usageOf(ctx, recs, id, info.Identity, kind)))
 	}
 	return out, nil
 }

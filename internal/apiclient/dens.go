@@ -116,6 +116,15 @@ func (c *Client) DeleteDen(ctx context.Context, node, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, denPath(node, id), nil, nil, nil)
 }
 
+// ForgetDen removes a den whose container is in another engine from Knoll only: nothing in an engine is deleted.
+// It needs a node with feature den_forget: an older node would delete the den.
+func (c *Client) ForgetDen(ctx context.Context, node, id string) error {
+	if err := c.needsNodeFeature(ctx, node, model.FeatureDenForget, "the removal of a den from Knoll only"); err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodDelete, denPath(node, id), url.Values{"forget": {"true"}}, nil, nil)
+}
+
 // StartDen starts a stopped den. In the state error the den can
 // still run: then the node waits again until it is ready.
 func (c *Client) StartDen(ctx context.Context, node, id string) (*model.Den, error) {

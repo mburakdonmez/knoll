@@ -121,6 +121,9 @@ func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecrets
 	if err != nil {
 		return model.Den{}, err
 	}
+	if rec.EngineOther {
+		return model.Den{}, engineOther(rec)
+	}
 	if len(req.Secrets) == 0 {
 		rec.Secrets, rec.SecretsGrant, rec.SecretsBy = nil, "", ""
 	} else {

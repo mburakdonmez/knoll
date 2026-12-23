@@ -54,6 +54,9 @@ const (
 	// FeatureUpdateWaits: POST /api/v1/upgrade answers 409 while any job runs or waits that the restart loses
 	// (jobs.BlocksRestart). An older node looks only at its runtime jobs, so the hub checks its jobs first.
 	FeatureUpdateWaits = "update_waits"
+	// FeatureDenForget: DELETE /api/v1/dens/{id}?forget=true, the error detail engine_other, Den.engine_other
+	// and Engine.other_engines. An older node ignores forget and deletes the den.
+	FeatureDenForget = "den_forget"
 )
 
 // API features of a relay (RelayInfo.APIFeatures).
@@ -133,6 +136,7 @@ var NodeFeatureSince = map[string]string{
 	FeatureDenArchive:   "0.3.0",
 	FeatureHumanInput:   "0.3.2",
 	FeatureUpdateWaits:  "0.3.2",
+	FeatureDenForget:    "0.3.2",
 }
 
 // RelayFeatureSince is NodeFeatureSince for relays.

@@ -243,8 +243,10 @@ func register(s *sdk.Server, src ClientSource) {
 	addArchiveTools(s, src)
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name:        "delete_den",
-		Description: "Delete a den and everything in it. This cannot be undone.",
+		Name: "delete_den",
+		Description: "Delete a den and everything in it. This cannot be undone. " +
+			"It refuses a den with engine_other true (its container is in another engine than the one in use) and deletes nothing. " +
+			"With forget true, it removes only such a den from Knoll and deletes no files: use it only when the user says that the engine of the den was reset or removed.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, bind(src, deleteDen))
 
@@ -421,6 +423,12 @@ type nodeInput struct {
 type denInput struct {
 	Node string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den  string `json:"den" jsonschema:"Den id or name."`
+}
+
+type deleteInput struct {
+	Node   string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
+	Den    string `json:"den" jsonschema:"Den id or name."`
+	Forget bool   `json:"forget,omitempty" jsonschema:"Remove a den whose engine is gone from Knoll only. Its files are not deleted. Refused for a den that Knoll can delete."`
 }
 
 type screenshotInput struct {
@@ -931,10 +939,16 @@ func cancelJob(ctx context.Context, c *apiclient.Client, in jobInput) (*sdk.Call
 	return res, nil, err
 }
 
-func deleteDen(ctx context.Context, c *apiclient.Client, in denInput) (*sdk.CallToolResult, any, error) {
+func deleteDen(ctx context.Context, c *apiclient.Client, in deleteInput) (*sdk.CallToolResult, any, error) {
 	n, b, err := c.FindDen(ctx, in.Node, in.Den)
 	if err != nil {
 		return nil, nil, err
+	}
+	if in.Forget {
+		if err := c.ForgetDen(ctx, apiclient.NodeRef(n), b.ID); err != nil {
+			return nil, nil, err
+		}
+		return textResult(fmt.Sprintf("Removed den %s (%s) on node %s from Knoll only. Its files are not deleted.", b.Name, b.ID, n.Name)), nil, nil
 	}
 	if err := c.DeleteDen(ctx, apiclient.NodeRef(n), b.ID); err != nil {
 		return nil, nil, err

@@ -22,6 +22,7 @@ knoll den rm dev --yes
 - `create` waits until the den runs. `--no-wait` returns at once.
 - `--prepare` gets a missing den image first. Without it, a missing image fails with `image_missing` and creates nothing.
 - `stop` ends the programs. The files stay. `rm` deletes the den and all its files. Ask the user before you remove a den that you did not create. On a terminal, `rm` asks first: `--yes` skips the question.
+- `rm --forget` is only for a den whose engine was reset or removed (`engine_other: true` in `den ls --json`). It removes the den from Knoll and deletes no files. Ask the user first.
 - `start`, `stop`, `restart` and `rm` take several dens: `knoll den stop dev desk`. They go on after a failure and exit with a non-zero code. With `--json` and two or more names, `start`, `stop` and `restart` print an array of the dens that succeeded.
 - `create --rm` makes a temporary den for a one-off task: any stop deletes it with its files, also the end of its main program. `restart` keeps it, but deletes it with its files if it does not start again. `stop` of such a den needs `--yes`. `set dev --rm=false` keeps it.
 
@@ -157,5 +158,6 @@ Use the `knoll-secrets` skill. In short: `knoll den create --secret-env DB_PASSW
 | `image_missing` | Run `knoll node prepare --json --yes`, or create with `--prepare`. |
 | `forbidden` | Your role or a rule does not allow it. Ask a manager of the team. |
 | `quota_exceeded` | Remove dens that you created and do not need. |
+| `engine_other` | Nothing is lost: the container is in another engine than the one in use. Do not delete the den or make it again. Run `knoll runtime ls`, show the user the last endpoint, and ask. `knoll runtime refresh docker --endpoint <endpoint>` selects that engine. |
 | Exit code 124 or a timeout | Give a larger `--timeout`, or run the job in the background and read its log. |
 | `not_found` for the den | Run `knoll den ls --json`. Two nodes can have a den with the same name: give `--node`. |
