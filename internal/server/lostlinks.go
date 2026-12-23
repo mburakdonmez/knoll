@@ -99,7 +99,7 @@ func addRemovedLink(ctx context.Context, home, id string) error {
 	}
 	// A canceled call must not leave half a removal.
 	if err := withStore(home, func(st *store.Store) error { return st.AddRemovedLink(context.WithoutCancel(ctx), id) }); err != nil {
-		return fmt.Errorf("link %s is removed, but Knoll cannot save this in knoll.db: %w. Its dens stay as a lost link. "+
+		return fmt.Errorf("link %s is removed, but Knoll cannot save this in knoll.db: %w. Dens that are still there stay as a lost link. "+
 			"To delete them, run `knoll link rm %s` again", id, err, id)
 	}
 	return nil

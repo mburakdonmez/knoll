@@ -224,6 +224,7 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 	if err := r.store.Insert(ctx, rec); err != nil {
 		return err
 	}
+	r.registerLog(rec)
 	r.log.Info("adopted container", "den", id, "name", name, "state", rec.State)
 	return nil
 }

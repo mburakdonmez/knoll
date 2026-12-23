@@ -34,11 +34,17 @@ func (r *Runner) registerLogs(ctx context.Context) {
 		return
 	}
 	for _, rec := range recs {
-		if link, _, ok := r.act.Scope(rec.ID); !ok {
-			r.ensureLog(rec)
-		} else if link != rec.LinkID {
-			r.setLogLink(rec.ID, rec.LinkID) // Knoll stopped during a move to another link
-		}
+		r.registerLog(rec)
+	}
+}
+
+// registerLog gives a den a log. A log with another link follows the den: Knoll stopped during a move, or the den
+// came back with the old link of its container (adopt).
+func (r *Runner) registerLog(rec store.Record) {
+	if link, _, ok := r.act.Scope(rec.ID); !ok {
+		r.ensureLog(rec)
+	} else if link != rec.LinkID {
+		r.setLogLink(rec.ID, rec.LinkID)
 	}
 }
 

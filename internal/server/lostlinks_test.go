@@ -447,7 +447,10 @@ func TestRemovalStopsBetweenWrites(t *testing.T) {
 			}
 		})
 	}
-	again := func(id string) string { return "knoll link rm " + id }
+	// The delete can have removed a container and not its record, so the error must not say that the dens stay.
+	again := func(id string) string {
+		return "Dens that are still there stay as a lost link. To delete them, run `knoll link rm " + id + "` again"
+	}
 	t.Run("no proof, without a server", func(t *testing.T) {
 		d := newLinkedDen(t)
 		execDB(t, d.home, noNewRow)

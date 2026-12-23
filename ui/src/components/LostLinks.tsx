@@ -104,7 +104,8 @@ export function LostLinks({ links }: { links: NodeLink[] }) {
         )}
         {to === LOCAL && <p>The dens become local dens. No team sees them.</p>}
         <p>
-          Knoll detaches the team secrets and removes the entrances that team members made. Secret values in files stay in the dens.
+          Knoll detaches the team secrets and removes the entrances that team members made. Secret values in files and in environment
+          variables stay in the dens.
         </p>
       </ConfirmDialog>
 

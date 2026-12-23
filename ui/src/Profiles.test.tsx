@@ -417,7 +417,7 @@ describe('links', () => {
     fireEvent.change(select, { target: { value: 'local' } })
     expect(within(move).getByText(/No team sees them/)).toBeTruthy()
     expect(within(move).queryByText(/must be stopped/)).toBeNull()
-    expect(within(move).getByText(/detaches the team secrets.*Secret values in files stay in the dens/)).toBeTruthy()
+    expect(within(move).getByText(/detaches the team secrets.*Secret values in files and in environment variables stay in the dens/)).toBeTruthy()
     fireEvent.change(select, { target: { value: 'l1' } })
     expect(within(move).getByText('The members of Acme can then use these dens')).toBeTruthy()
     expect(within(move).getByText(/All these dens must be stopped/)).toBeTruthy()

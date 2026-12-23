@@ -196,15 +196,30 @@ func (a *api) activityStatus(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
+// refuseMovedLog answers 409 when the log of den id has entries that the caller may not read, because the den came
+// from another link. It guards each call that can remove entries: a delete, and the settings with their retention.
+func (a *api) refuseMovedLog(w http.ResponseWriter, req *http.Request, id, name string) bool {
+	if a.r.ActivityAfter(req.Context(), id) == 0 {
+		return false
+	}
+	writeError(w, http.StatusConflict, model.ErrConflict, "den "+name+" came from another link, and its activity log has entries from before that. "+
+		"Only a user of the machine of the den can delete the log or change its settings, in the local Knoll there")
+	return true
+}
+
 func (a *api) activitySettings(w http.ResponseWriter, req *http.Request) {
 	id := req.PathValue("id")
-	if _, err := a.r.ActivityScope(req.Context(), id); err != nil {
+	name, err := a.r.ActivityScope(req.Context(), id)
+	if err != nil {
 		a.fail(w, req, err)
 		return
 	}
 	var body model.ActivitySettingsRequest
 	if err := decode(w, req, &body); err != nil {
 		a.fail(w, req, err)
+		return
+	}
+	if a.refuseMovedLog(w, req, id, name) {
 		return
 	}
 	st, err := a.r.Activity().SetSettings(id, body, activity.CallerFrom(req.Context()))
@@ -276,9 +291,7 @@ func (a *api) activityDelete(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusBadRequest, model.ErrBadRequest, "confirm must be the den name "+name)
 		return
 	}
-	if a.r.ActivityAfter(req.Context(), id) > 0 {
-		writeError(w, http.StatusConflict, model.ErrConflict, "den "+name+" came from another link, and its activity log has entries from before that. "+
-			"Only a user of the machine of the den can delete the log, in the local Knoll there")
+	if a.refuseMovedLog(w, req, id, name) {
 		return
 	}
 	st, err := a.r.Activity().Delete(req.Context(), id, activity.CallerFrom(req.Context()))

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mburakdonmez/knoll/internal/activity"
+	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
 )
@@ -94,11 +95,10 @@ func (r *Runner) checkMove(ctx context.Context, from string, ids []string) error
 	return nil
 }
 
-// checkStopped refuses a move to a team while a den runs: secret values of its old team can be in its memory,
-// also when no secret is attached any more. The engine decides, because a den in error can still run. Callers
-// hold the locks of the dens, so none of them starts before the move.
+// checkStopped refuses a move to a team while a den can run: secrets of its old team can be in its memory. Not
+// with containerRuns: a container that this engine does not know can run in another one. Callers hold the locks.
 func (r *Runner) checkStopped(ctx context.Context, ids []string) error {
-	var run, temporary []string
+	var run, temporary, unknown []string
 	for _, id := range ids {
 		rec, err := r.store.Get(ctx, id)
 		if err != nil {
@@ -108,11 +108,19 @@ func (r *Runner) checkStopped(ctx context.Context, ids []string) error {
 		if err != nil {
 			return err
 		}
-		runs, err := containerRuns(ctx, be, rec)
-		if err != nil {
-			return err
+		if rec.ContainerID == "" {
+			unknown = append(unknown, rec.Name)
+			continue
 		}
-		if !runs {
+		c, err := be.Inspect(ctx, rec.ContainerID)
+		if errors.Is(err, backend.ErrNotFound) {
+			unknown = append(unknown, rec.Name)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect container: %w", err)
+		}
+		if !c.Running {
 			continue
 		}
 		run = append(run, rec.Name)
@@ -120,15 +128,22 @@ func (r *Runner) checkStopped(ctx context.Context, ids []string) error {
 			temporary = append(temporary, rec.Name)
 		}
 	}
-	if len(run) == 0 {
+	if len(run)+len(unknown) == 0 {
 		return nil
 	}
-	hint := ""
-	if len(temporary) > 0 {
-		hint = fmt.Sprintf("Turn off Delete when stopped for these dens first, because a stop deletes them: %s. ", strings.Join(temporary, ", "))
+	text := []string{"a move to a team needs all dens of the lost link to be stopped, because a den that runs can have secrets of its old team in memory"}
+	if len(run) > 0 {
+		text = append(text, "These dens run: "+strings.Join(run, ", "))
+		if len(temporary) > 0 {
+			text = append(text, "Turn off Delete when stopped for these dens first, because a stop deletes them: "+strings.Join(temporary, ", "))
+		}
+		text = append(text, "Stop them, then try again")
 	}
-	return conflict("a move to a team needs all dens of the lost link to be stopped, because a den that runs can have secrets of its old team in memory. "+
-		"These dens run: %s. %sStop them, then try again", strings.Join(run, ", "), hint)
+	if len(unknown) > 0 {
+		text = append(text, "The runtime does not know the containers of these dens, so they can run in another Docker engine: "+strings.Join(unknown, ", "),
+			"Set the Docker endpoint again or delete these dens, then try again. Or move the dens with --local")
+	}
+	return conflict("%s", strings.Join(text, ". "))
 }
 
 // dropLinkEntrances removes the entrances that users made through a link, also the ones that live only in memory.

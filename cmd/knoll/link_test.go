@@ -173,6 +173,7 @@ func localHubStub(t *testing.T, home string, features []string, dens []model.Den
 		j(w, 200, model.DenList{Dens: []model.DenEntry{{Via: "local", NodeID: "n1", Den: model.Den{ID: "adrift", Labels: map[string]string{backend.LabelLink: "gone"}}}}})
 	})
 	mux.HandleFunc("DELETE /api/v1/links/l1", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	mux.HandleFunc("DELETE /api/v1/profiles/a", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	mux.HandleFunc("POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
 		var rq model.LinkRequest
 		_ = json.NewDecoder(r.Body).Decode(&rq)
@@ -278,8 +279,9 @@ func TestLostLinksWithoutServer(t *testing.T) {
 func TestLostLinksWithServer(t *testing.T) {
 	s := newSignOut(t)
 	s.b.lost = []model.LostLink{{ID: "gone", Dens: 2}}
-	s.b.links[0].TeamName = "Ops\r\x1b[2K"
-	wantText(t, must(t, s.run("", "link", "ls")).stdout, []string{"la1", "Lost links", "gone  2"}, nil)
+	s.b.links[0].TeamName, s.b.links[0].Error = "Ops\r\x1b[2K", "refused\x1b[8m"
+	wantText(t, must(t, s.run("", "link", "ls")).stdout, []string{"la1", `Ops\r\x1b[2K`, `disconnected: refused\x1b[8m`, "Lost links", "gone  2"}, []string{"\r", "\x1b"})
+	wantText(t, must(t, s.run("", "link", "add", "--relay", signOutRelay, "--code", "ABCD-EFGH")).stdout, []string{`team Ops\r\x1b[2K on`}, []string{"\r", "\x1b"})
 	r := s.run("", "link", "rm", "gone")
 	if r.err == nil || !strings.Contains(r.err.Error(), "There are 2 dens of lost link gone") {
 		t.Fatalf("rm = %v", r.err)
@@ -288,8 +290,8 @@ func TestLostLinksWithServer(t *testing.T) {
 		args       []string
 		want, none []string
 	}{
-		{[]string{"gone", "--to", "la1"}, []string{"There are 2 dens of lost link gone", `the members of team Ops\r\x1b[2K on ` + signOutRelay + " can use them, with all files", "All dens must be stopped", "detaches the team secrets", "secret values in files stay", "--yes"}, []string{"\r", "\x1b"}},
-		{[]string{"gone", "--local"}, []string{"makes them local dens", "detaches the team secrets", "secret values in files stay", "--yes"}, []string{"members of team", "lose"}},
+		{[]string{"gone", "--to", "la1"}, []string{"There are 2 dens of lost link gone", `the members of team Ops\r\x1b[2K on ` + signOutRelay + " can use them, with all files", "All dens must be stopped", "detaches the team secrets", "secret values in files and in environment variables stay", "--yes"}, []string{"\r", "\x1b"}},
+		{[]string{"gone", "--local"}, []string{"makes them local dens", "detaches the team secrets", "secret values in files and in environment variables stay", "--yes"}, []string{"members of team", "lose"}},
 		{[]string{"gone", "--to", "nope"}, []string{`no link "nope"`}, nil},
 		{[]string{"la1", "--local"}, []string{`no lost link "la1"`}, nil},
 		{[]string{"gone"}, []string{"at least one of the flags"}, nil},
@@ -327,6 +329,10 @@ func TestLostLinksOldServer(t *testing.T) {
 	if r := must(t, runCLIAt(t, home, listen, "", "link", "rm", "l1", "--yes")); r.stdout != "Removed link l1.\n" || r.stderr != "" {
 		t.Fatalf("rm of a link = %q %q", r.stdout, r.stderr)
 	}
+	must(t, runCLI(t, home, "password1\n", "login", "--relay", relay(t).URL(), "--email", "ann@example.com", "--name", "a"))
+	if r := must(t, runCLIAt(t, home, listen, "", "profile", "rm", "a", "--yes")); r.stdout != "Removed profile a.\n" || r.stderr != "" {
+		t.Fatalf("profile rm = %q %q", r.stdout, r.stderr)
+	}
 	for _, args := range [][]string{{"--local"}, {"--local", "--yes"}} {
 		if r := runCLIAt(t, home, listen, "", append([]string{"link", "move-dens", "gone"}, args...)...); r.err == nil || !strings.Contains(r.err.Error(), "Run: knoll update") {
 			t.Fatalf("move-dens %v = %v", args, r.err)
@@ -334,7 +340,8 @@ func TestLostLinksOldServer(t *testing.T) {
 	}
 }
 
-// With a server, rm says when dens of the link stay until the next start: their runtime or the runner is off.
+// With a server, rm says when dens of the link stay. It promises a delete at the next start only when the node
+// has the proof of the removal, and it gives no cause, because it does not know one.
 func TestLinkRmSaysThatDensStay(t *testing.T) {
 	s := newSignOut(t)
 	const note = "The next start of `knoll serve` deletes them."
@@ -343,7 +350,7 @@ func TestLinkRmSaysThatDensStay(t *testing.T) {
 	}
 	s.b.lost = []model.LostLink{{ID: "la1", Dens: 2, Removed: true}, {ID: "other", Dens: 9, Removed: true}}
 	r := must(t, s.run("", "link", "rm", "la1", "--yes"))
-	wantText(t, r.stderr, []string{"2 dens of link la1", note}, []string{"9"})
+	wantText(t, r.stderr, []string{"2 dens of link la1", note}, []string{"9", "runtime", "runner"})
 	if r.stdout != "Removed link la1.\n" {
 		t.Fatalf("stdout %q", r.stdout)
 	}
@@ -351,6 +358,33 @@ func TestLinkRmSaysThatDensStay(t *testing.T) {
 	wantText(t, r.stderr, []string{note}, nil)
 	if strings.TrimSpace(r.stdout) != "{\n  \"removed\": \"la1\"\n}" {
 		t.Fatalf("json = %q", r.stdout)
+	}
+	s.b.lost[0].Removed = false
+	r = must(t, s.run("", "link", "rm", "la1", "--yes"))
+	wantText(t, r.stderr, []string{"2 dens of link la1", "keeps them as a lost link", "`knoll link rm la1`"}, []string{"next start", "runtime", "runner"})
+}
+
+// A sign-out says the same for the links that it removed, not for a link that was lost before.
+func TestSignOutSaysThatDensStay(t *testing.T) {
+	before := model.LostLink{ID: "older", Dens: 9, Removed: true}
+	for _, c := range []struct {
+		args   []string
+		stdout string
+	}{
+		{[]string{"profile", "rm", "a", "--yes"}, "Removed profile a.\n"},
+		{[]string{"logout", "--profile", "a", "--yes"}, "Signed out of a.\n"},
+		{[]string{"logout", "--profile", "a", "--yes", "--json"}, "{\n  \"signed_out\": [\n    \"a\"\n  ]\n}\n"},
+	} {
+		s := newSignOut(t)
+		s.b.lost = []model.LostLink{before}
+		s.onDelete = func(string) {
+			s.b.lost = []model.LostLink{{ID: "la1", Dens: 2, Removed: true}, {ID: "la2", Dens: 1}, before}
+		}
+		r := must(t, s.run("", c.args...))
+		if r.stdout != c.stdout {
+			t.Errorf("%v: stdout = %q", c.args, r.stdout)
+		}
+		wantText(t, r.stderr, []string{"2 dens of link la1", "next start of `knoll serve` deletes them", "1 den of link la2", "keeps it as a lost link", "`knoll link rm la2`"}, []string{"older"})
 	}
 }
 

@@ -318,7 +318,8 @@ func TestActivityDetailedModeAPI(t *testing.T) {
 	}
 }
 
-// The log of a moved den has entries of its old team: only the local hub deletes it.
+// The log of a moved den has entries of its old team: only the local hub deletes it. A shorter retention also
+// deletes entries, so the settings have the same rule.
 func TestActivityDeleteAfterMove(t *testing.T) {
 	a := newActHarness(t)
 	a.link = "old"
@@ -326,6 +327,11 @@ func TestActivityDeleteAfterMove(t *testing.T) {
 	path, req := "/api/v1/dens/"+b.ID+"/activity/delete", model.ActivityDeleteRequest{Confirm: b.Name}
 	if code := a.call("POST", path, req, nil); code != 200 {
 		t.Fatalf("delete before the move = %d", code)
+	}
+	days := 1
+	settings, retention := "/api/v1/dens/"+b.ID+"/activity/settings", model.ActivitySettingsRequest{BasicRetentionDays: &days}
+	if code := a.call("PUT", settings, retention, nil); code != 200 {
+		t.Fatalf("settings before the move = %d", code)
 	}
 	ctx := context.Background()
 	if code := a.call("POST", "/api/v1/dens/"+b.ID+"/stop", nil, nil); code != 200 {
@@ -338,8 +344,14 @@ func TestActivityDeleteAfterMove(t *testing.T) {
 	if code := a.call("POST", path, req, nil); code != 409 {
 		t.Fatalf("delete through the new link = %d", code)
 	}
+	if code := a.call("PUT", settings, retention, nil); code != 409 {
+		t.Fatalf("settings through the new link = %d", code)
+	}
 	a.link = ""
 	a.one(b.ID, "den.stop")
+	if code := a.call("PUT", settings, retention, nil); code != 200 {
+		t.Fatalf("settings on the local hub = %d", code)
+	}
 	if code := a.call("POST", path, req, nil); code != 200 {
 		t.Fatalf("delete on the local hub = %d", code)
 	}

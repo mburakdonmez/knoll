@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -188,6 +190,77 @@ func TestMoveLinkDensNeedsStop(t *testing.T) {
 	}
 	if n, err := r.MoveLinkDens(ctx, "new", ""); err != nil || n != 2 {
 		t.Fatalf("move of a running den to local = %d, %v", n, err)
+	}
+}
+
+// "The engine does not know the container" is no proof that a den is stopped: after a loss of docker_endpoint, the
+// den can run in another Docker engine. A move to local does not need the proof.
+func TestMoveLinkDensOtherEngine(t *testing.T) {
+	ctx := context.Background()
+	home := tempHome(t)
+	r := newTestRunner(t, home, seedImages(newFake()), Config{})
+	linkDen(t, r, "old", model.CreateDenRequest{Name: "elsewhere"})
+	r.Close()
+
+	other := seedImages(newFake())
+	other.seq = 100 // else its first container has the id of the first container of the other engine
+	r = newTestRunner(t, home, other, Config{})
+	refused := func(want ...string) string {
+		t.Helper()
+		_, err := r.MoveLinkDens(ctx, "old", "new")
+		if Code(err) != model.ErrConflict {
+			t.Fatalf("move = %v", err)
+		}
+		for _, w := range append(want, "elsewhere", "Set the Docker endpoint again", "--local", "delete") {
+			if !strings.Contains(err.Error(), w) {
+				t.Fatalf("move = %v, want %q", err, w)
+			}
+		}
+		if got := ids(t, r, WithLink(ctx, "new")); len(got) != 0 {
+			t.Fatalf("a refused move gave the new link %v", got)
+		}
+		return err.Error()
+	}
+	if text := refused(); strings.Contains(text, "These dens run") {
+		t.Fatalf("no den of this engine runs, but the error says %q", text)
+	}
+	linkDen(t, r, "old", model.CreateDenRequest{Name: "here"})
+	refused("These dens run: here.")
+	if n, err := r.MoveLinkDens(ctx, "old", ""); err != nil || n != 2 {
+		t.Fatalf("move to local = %d, %v", n, err)
+	}
+}
+
+// The label of a container keeps the old link. When knoll.db is lost after a move, the den comes back with that
+// link, and its log must follow at once: the other team reads nothing any more, the old one what comes from now on.
+func TestAdoptedDenHasItsLog(t *testing.T) {
+	ctx := context.Background()
+	home := tempHome(t)
+	f := seedImages(newFake())
+	r := newTestRunner(t, home, f, Config{})
+	a := linkDen(t, r, "old", model.CreateDenRequest{})
+	stopDens(t, r, a)
+	if n, err := r.MoveLinkDens(ctx, "old", "new"); err != nil || n != 1 {
+		t.Fatalf("move = %d, %v", n, err)
+	}
+	r.Close()
+	for _, name := range []string{"knoll.db", "knoll.db-wal", "knoll.db-shm"} {
+		_ = os.Remove(filepath.Join(home, name))
+	}
+	r = newTestRunner(t, home, f, Config{})
+	old, next := WithLink(ctx, "old"), WithLink(ctx, "new")
+	if got := ids(t, r, old); !got[a.ID] {
+		t.Fatalf("the old link sees %v", got)
+	}
+	r.LogEvent(activity.NodeCaller().Event(a.ID, model.ActivityGroupLifecycle, "den.start"), nil)
+	if _, err := r.ActivityScope(next, a.ID); Code(err) != model.ErrNotFound {
+		t.Fatalf("the other team reads the log of a den that it does not have: %v", err)
+	}
+	if got := logTexts(t, r, old, a.ID); !slices.Equal(got, []string{"den.start"}) {
+		t.Fatalf("the old team reads %v", got)
+	}
+	if got := logTexts(t, r, ctx, a.ID); !slices.Contains(got, "den.move") {
+		t.Fatalf("the operator reads %v", got)
 	}
 }
 

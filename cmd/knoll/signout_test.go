@@ -47,6 +47,10 @@ func (b *signOutBackend) MoveLinkDens(_ context.Context, id string, req model.Mo
 
 func (b *signOutBackend) Links() []model.NodeLink { return b.links }
 
+func (b *signOutBackend) CreateLink(context.Context, model.LinkRequest) (model.NodeLink, error) {
+	return b.links[0], nil
+}
+
 func (b *signOutBackend) LocalNode() (string, http.Handler) {
 	if b.runnerOff {
 		return "n1", nil
