@@ -34,7 +34,8 @@ const (
 	DefaultTypingPauseMS   = 250
 	MaxTypingDelayMS       = 2000
 	MaxTypingPauseMS       = 5000
-	// MaxTypingDuration bounds the estimated time of one type or key action.
+	// MaxTypingDuration bounds the mean time of one type or key action. For fixed and human typing, the node also counts
+	// the time that a key itself takes. Immediate typing counts TypingImmediateDelayMS a key.
 	MaxTypingDuration = 5 * time.Minute
 )
 
@@ -126,10 +127,9 @@ func TypingRare(r rune) bool { return strings.ContainsRune(rareSymbols, r) }
 // typing before a rare symbol: half of MinMS and MaxMS, rounded up.
 func (t TypingOptions) RareWait() (minMS, maxMS int) { return (t.MinMS + 1) / 2, (t.MaxMS + 1) / 2 }
 
-// TypingEstimate is the mean time to type keys (resolved options). pauses
-// is the number of keys after which human typing can pause, rare the
-// number of keys before which it waits longer.
-func (t TypingOptions) TypingEstimate(keys, pauses, rare int) time.Duration {
+// TypingEstimate is the sum of the mean waits between keys (resolved options). pauses is the number of keys after which
+// human typing can pause. The node adds what depends on it: the time of the keys and the waits before rare symbols.
+func (t TypingOptions) TypingEstimate(keys, pauses int) time.Duration {
 	gaps := float64(max(keys-1, 0))
 	var ms float64
 	switch t.Mode {
@@ -140,32 +140,39 @@ func (t TypingOptions) TypingEstimate(keys, pauses, rare int) time.Duration {
 		if t.PauseMS != nil && keys > 1 {
 			ms += float64(pauses) * float64(*t.PauseMS) / 2
 		}
-		lo, hi := t.RareWait()
-		ms += float64(rare) * float64(lo+hi) / 2
 	default:
 		ms = gaps * TypingImmediateDelayMS
 	}
 	return time.Duration(ms * float64(time.Millisecond))
 }
 
-// ResolveTyping checks the typing options of r and fills in their defaults.
-// Only type and key actions take options. The estimated time must not be
-// more than MaxTypingDuration. The error is for the caller (bad request).
+// CheckTypingTime refuses a type or key action whose mean time d is more than MaxTypingDuration.
+func (t TypingOptions) CheckTypingTime(keys int, d time.Duration) error {
+	if d <= MaxTypingDuration {
+		return nil
+	}
+	advice := "split the text or choose a faster mode"
+	if t.Mode == TypingImmediate {
+		advice = "split the text"
+	}
+	return fmt.Errorf("typing %d keys in mode %s takes about %s, the limit is %s: %s",
+		keys, t.Mode, d.Round(time.Second), MaxTypingDuration, advice)
+}
+
+// ResolveTyping checks the typing options of r and fills in their defaults. The error is for the caller (bad request).
+// The limit counts only the mean waits here: every node version counts them, so a client can check them for any node.
 func (r InputRequest) ResolveTyping() (TypingOptions, error) {
 	o, err := r.Typing.Resolve()
 	if err != nil {
 		return o, err
 	}
-	var keys, pauses, rare int
+	var keys, pauses int
 	switch r.Action {
 	case InputType:
 		keys = utf8.RuneCountInString(r.Text)
 		for _, c := range r.Text {
 			if TypingPauseAfter(c) {
 				pauses++
-			}
-			if TypingRare(c) {
-				rare++
 			}
 		}
 	case InputKey:
@@ -179,9 +186,5 @@ func (r InputRequest) ResolveTyping() (TypingOptions, error) {
 		}
 		return o, nil
 	}
-	if d := o.TypingEstimate(keys, pauses, rare); d > MaxTypingDuration {
-		return o, fmt.Errorf("typing %d keys in mode %s takes about %s, the limit is %s: split the text or choose a faster mode",
-			keys, o.Mode, d.Round(time.Second), MaxTypingDuration)
-	}
-	return o, nil
+	return o, o.CheckTypingTime(keys, o.TypingEstimate(keys, pauses))
 }

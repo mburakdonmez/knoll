@@ -52,6 +52,22 @@ func TestInputHumanModeName(t *testing.T) {
 	}
 }
 
+// Only the rare waits bring this text over 5 minutes. A v0.3.1 node has no such wait and takes the text, so the client sends it.
+func TestInputRareTextBelowLimitOldNode(t *testing.T) {
+	hub, c := recordHub(t)
+	hub.SetNodeVersion("n1", "0.3.1")
+	req := model.InputRequest{Action: model.InputType, Text: strings.Repeat("a", 3000) + "&",
+		Typing: &model.TypingOptions{Mode: "human", MinMS: 100, MaxMS: 100, PauseMS: new(0)}}
+	res, err := c.Input(ctx(t), "n1", "desk", req)
+	if err != nil || res.Mode != "human" || res.Keys != 3001 || len(hub.Inputs()) != 1 {
+		t.Fatalf("%+v %v, %d calls", res, err, len(hub.Inputs()))
+	}
+	req.Text += "a"
+	if _, err := c.Input(ctx(t), "n1", "desk", req); !apiclient.IsBadRequest(err) || len(hub.Inputs()) != 1 {
+		t.Fatalf("over the limit of every version: %v, %d calls", err, len(hub.Inputs()))
+	}
+}
+
 // The other modes go to an old node as before, and the feature gates stay.
 func TestInputOtherModesOldNode(t *testing.T) {
 	hub, c := recordHub(t)

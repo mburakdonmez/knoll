@@ -27,6 +27,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Fixed
 
+- Typing: a long text with a very short wait does not stop before the end. The node now counts the time that each key takes, for the limit of 5 minutes and for the timeout. It refuses a text that cannot end in 5 minutes before the first key. A text of 10,000 characters in mode `immediate` always fits (#32).
 - The tunnel of a node uses the same path as its other requests to the relay when the path of the relay URL has an escaped slash (`%2F`) (#2).
 - CLI: Ctrl-C at a yes/no question counts as no at once. Before, the command waited for Enter.
 - Releases: **Re-run failed jobs** after the publish (for example when GHCR failed) finishes GHCR and the Homebrew tap. The job takes `SHA256SUMS` and `SHA256SUMS.sig` from the published release and checks each file against them, instead of stopping because they were missing (#8).
