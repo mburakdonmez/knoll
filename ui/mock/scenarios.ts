@@ -3,7 +3,7 @@ import { seedClone } from './clones.ts'
 import { imageMock } from './images.ts'
 import type { JobSpec } from './jobs.ts'
 import { inferFeatures } from '../src/lib/features.ts'
-import { addDen, makeNode, NODE_FEATURES, runtimeSpec, type MockNode } from './nodes.ts'
+import { addDen, LINK_LABEL, makeNode, NODE_FEATURES, runtimeSpec, type MockNode } from './nodes.ts'
 import { MOCK_LATEST, MOCK_VERSION, mockRun, type MockUpdates, type RunScenario } from './updates.ts'
 
 // Screenshot scenarios: ?mock=<name> on a page load resets studio and the settings (names in SCENARIOS).
@@ -27,6 +27,9 @@ export const SCENARIOS: Record<string, string> = {
   'create-no-release': 'Like create, but the release has no images: only Build locally.',
   runtimes: 'Docker runs, no default runtime, Built-in not installed: Recommended on Built-in.',
   settings: 'Onboarded; Docker is the default with ready images.',
+  'link-dens':
+    'Like settings; the team Acme has 2 dens on this machine and Home lab has none: Remove on the Profiles page and in Settings → This machine → Shared with.',
+  'link-dens-unknown': 'Like link-dens, but the runner is off: the number of dens is not known.',
   'fleet-updates':
     'Settings → Updates → Relay and nodes: linux-box cannot check (no token) and the hub knows v0.3.1, raspberry never checked (unknown), the others are current.',
   'update-running': 'Homebrew: the updater installs v0.3.1 (step Download at 42%), with its app_update job.',
@@ -93,6 +96,7 @@ export function applyScenario(
     onboarded: !name.startsWith('onboarding') && name !== 'first-run',
     image_update_mode: name === 'update-off' ? 'off' : 'ask',
     image_source: 'release',
+    runner_enabled: true,
   }
   patchSettings(settings)
   studio.settings = { image_update_mode: settings.image_update_mode!, image_source: 'release' }
@@ -261,6 +265,14 @@ export function applyScenario(
       set('n-pi', MOCK_LATEST, status(MOCK_LATEST, { mode: 'off', last_check_at: undefined }))
       break
     }
+    case 'link-dens':
+    case 'link-dens-unknown':
+      studio.images.seed('docker', KINDS, 'ready')
+      addDen(studio, { kind: 'desktop', name: 'agent-browser' }, 'running', 30, { [LINK_LABEL]: 'l-t-acme' })
+      addDen(studio, { kind: 'shell', name: 'build-box' }, 'stopped', 600, { [LINK_LABEL]: 'l-t-acme' })
+      addDen(studio, { kind: 'shell', name: 'my-shell' }, 'running', 120)
+      patchSettings({ runner_enabled: name === 'link-dens' })
+      break
     case 'clone':
       seedClone(nodes)
       break

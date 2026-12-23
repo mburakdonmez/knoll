@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -274,10 +275,107 @@ func localHub(ctx context.Context) *apiclient.Client {
 	return c
 }
 
-// signOut ends a profile's session and removes the profile. A running local
-// hub does it, so it also removes the node links that the profile created.
-func signOut(ctx context.Context, store *profiles.Store, p profiles.Entry) error {
-	if hub := localHub(ctx); hub != nil {
+// confirmSignOut asks before the hub deletes the dens of the links of these profiles. Without a hub (nil)
+// the links stay, and it only says so. Give the same hub to signOut: a second lookup could find a new server.
+func confirmSignOut(ctx context.Context, cmd *cobra.Command, hub *apiclient.Client, yes bool, targets []profiles.Entry) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(targets))
+	for _, p := range targets {
+		names = append(names, p.Name)
+	}
+	if hub == nil {
+		return printKeptLinks(cmd, names)
+	}
+	if yes {
+		return nil
+	}
+	var warning string
+	if links, err := hub.Links(ctx); err != nil {
+		of := "the profile"
+		if len(names) > 1 {
+			of = "these profiles"
+		}
+		warning = fmt.Sprintf("Knoll cannot read the node links of this machine (%v), so the number of dens is not known. ", err) +
+			deletesDens("all dens of the links of "+of, "them")
+	} else if warning = signOutWarning(ctx, hub, linksOf(links, names)); warning == "" {
+		return nil
+	}
+	if len(names) == 1 {
+		return confirm(cmd, false, warning+fmt.Sprintf("Sign out of profile %s and remove it?", names[0]))
+	}
+	return confirm(cmd, false, warning+fmt.Sprintf("Sign out of %d profiles (%s) and remove them?", len(names), strings.Join(names, ", ")))
+}
+
+// linksOf keeps the links that belong to one of these profiles.
+func linksOf(links []model.NodeLink, names []string) []model.NodeLink {
+	return slices.DeleteFunc(links, func(l model.NodeLink) bool { return !slices.Contains(names, l.Profile) })
+}
+
+// profileLinkName describes a link. The name of the team is text of the relay.
+func profileLinkName(l model.NodeLink) string {
+	return visible(fmt.Sprintf("link %s (team %s on %s, profile %s)", l.ID, label(dash(l.TeamName)), l.RelayURL, l.Profile))
+}
+
+// signOutWarning names the links that have dens or an unknown number of them, and the total. "": no den.
+func signOutWarning(ctx context.Context, hub *apiclient.Client, links []model.NodeLink) string {
+	var warning string
+	total, named, unknown := 0, 0, false
+	for i, n := range linkDens(ctx, hub, "", links) {
+		if n == 0 {
+			continue
+		}
+		warning += densOfLink(n, profileLinkName(links[i]))
+		named++
+		if n == densUnknown {
+			unknown = true
+		} else {
+			total += n
+		}
+	}
+	switch {
+	case named == 0:
+		return ""
+	case unknown && named == 1:
+		return warning + deletesDens("all dens of the link", "them")
+	case unknown && total > 0:
+		return warning + deletesDens(fmt.Sprintf("all dens of these links (at least %d)", total), "them")
+	case unknown:
+		return warning + deletesDens("all dens of these links", "them")
+	case total == 1:
+		return warning + deletesDens("it", "it")
+	}
+	return warning + deletesDens(fmt.Sprintf("these %d dens", total), "them")
+}
+
+// printKeptLinks says on stderr which links a sign-out without a running server leaves on this machine.
+func printKeptLinks(cmd *cobra.Command, names []string) error {
+	home, err := homePath()
+	if err != nil {
+		return err
+	}
+	w := cmd.ErrOrStderr()
+	links, err := server.ReadLinks(home)
+	if err != nil {
+		fmt.Fprintf(w, "No running `knoll serve` answered, so all node links and their dens stay. Knoll cannot read the node links of this machine: %v\n", err)
+		return nil
+	}
+	if links = linksOf(links, names); len(links) == 0 {
+		return nil
+	}
+	fmt.Fprintln(w, "No running `knoll serve` answered, so these node links and their dens stay:")
+	for _, l := range links {
+		fmt.Fprintln(w, "  "+profileLinkName(l))
+	}
+	fmt.Fprintln(w, "To remove a link and DELETE its dens, run `knoll link rm <link id>`.")
+	return nil
+}
+
+// signOut ends a profile's session and removes the profile. A running local hub (else nil)
+// does it, so it also deletes the node links that the profile created, with their dens.
+func signOut(ctx context.Context, hub *apiclient.Client, store *profiles.Store, p profiles.Entry) error {
+	if hub != nil {
 		err := hub.DeleteProfile(ctx, p.Name)
 		if err == nil {
 			return nil
@@ -299,12 +397,13 @@ func signOut(ctx context.Context, store *profiles.Store, p profiles.Entry) error
 }
 
 func logoutCommand() *cobra.Command {
-	var all bool
+	var all, yes bool
 	cmd := &cobra.Command{
 		Use:   "logout",
-		Short: "Sign out of the selected profile (--profile, else the current one) and remove it",
+		Short: "Sign out of the selected profile (--profile, else the current one) and remove it, its links and their dens",
 		Long: `Sign out of a profile: the session ends on its relay and the profile is removed.
-A running local "knoll serve" also removes the node links that this profile created.
+` + signOutLinksHelp + `
+
 An API token profile is only removed: revoke the token with "knoll token rm".`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -326,10 +425,14 @@ An API token profile is only removed: revoke the token with "knoll token rm".`,
 				}
 				targets = []profiles.Entry{p}
 			}
+			hub := localHub(ctx)
+			if err := confirmSignOut(ctx, cmd, hub, yes, targets); err != nil {
+				return err
+			}
 			var errs []error
 			var done []string
 			for _, p := range targets {
-				if err := signOut(ctx, store, p); err != nil {
+				if err := signOut(ctx, hub, store, p); err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", p.Name, err))
 				}
 				done = append(done, p.Name)
@@ -350,10 +453,21 @@ An API token profile is only removed: revoke the token with "knoll token rm".`,
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "sign out of every profile")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
 	cmd.Flags().StringVar(&cli.home, "home", "", "Knoll home directory (env KNOLL_HOME, default ~/.knoll)")
 	cmd.Flags().BoolVar(&cli.json, "json", false, "print JSON")
 	return cmd
 }
+
+// signOutLinksHelp is the part of the help about links of `logout` and `profile rm`.
+const signOutLinksHelp = `
+When "knoll serve" runs, Knoll also removes the node links that the profile
+created, and deletes all dens of these links, with all files in them. You cannot
+undo this. The command shows these links and the number of dens and asks first.
+If no den is deleted, it does not ask. Without a terminal, it needs --yes.
+
+When "knoll serve" does not run, the links and their dens stay. To remove a link
+and its dens, use "knoll link rm".`
 
 func profileCommand() *cobra.Command {
 	cmd := &cobra.Command{
@@ -534,11 +648,14 @@ func profileCommand() *cobra.Command {
 		},
 	}
 
+	var yes bool
 	rm := &cobra.Command{
 		Use:     "rm <profile>...",
 		Aliases: []string{"remove"},
-		Short:   "Sign out of profiles and remove them",
-		Args:    cobra.MinimumNArgs(1),
+		Short:   "Sign out of profiles and remove them, their links and the dens of these links",
+		Long: `Sign out of profiles: each session ends on its relay and the profile is removed.
+` + signOutLinksHelp,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
@@ -547,22 +664,32 @@ func profileCommand() *cobra.Command {
 				return err
 			}
 			var errs []error
+			var targets []profiles.Entry
 			for _, name := range args {
 				p, err := store.Get(name)
-				if err == nil {
-					err = signOut(ctx, store, p)
-				}
 				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", name, err))
+				} else if !slices.ContainsFunc(targets, func(t profiles.Entry) bool { return t.Name == name }) {
+					targets = append(targets, p)
+				}
+			}
+			hub := localHub(ctx)
+			if err := confirmSignOut(ctx, cmd, hub, yes, targets); err != nil {
+				return errors.Join(append(errs, err)...)
+			}
+			for _, p := range targets {
+				if err := signOut(ctx, hub, store, p); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", p.Name, err))
 					continue
 				}
 				if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Removed profile %s.\n", name)
+					fmt.Fprintf(cmd.OutOrStdout(), "Removed profile %s.\n", p.Name)
 				}
 			}
 			return errors.Join(errs...)
 		},
 	}
+	rm.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
 	cmd.AddCommand(ls, use, show, rename, rm)
 	return cmd
 }

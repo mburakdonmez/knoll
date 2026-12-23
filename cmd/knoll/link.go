@@ -291,31 +291,68 @@ func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (
 		return "", fmt.Errorf("no link %q. Run `knoll link ls` to see the links", id)
 	}
 	l := links[i]
-	dens := -1 // not known
-	if hub != nil {
-		if list, err := hub.Dens(ctx, l.NodeID); err == nil {
-			dens = 0
-			for _, d := range list {
-				if d.Labels[backend.LabelLink] == id {
-					dens++
-				}
-			}
-		}
-	} else if n, err := server.LinkDens(ctx, home, id); err == nil {
-		dens = n
-	}
-	name := fmt.Sprintf("link %s (team %s on %s)", id, dash(l.TeamName), l.RelayURL)
-	const deletes = "This command DELETES %s, with all files in %s. You cannot undo this. "
-	var warning string
+	dens := linkDens(ctx, hub, home, links[i:i+1])[0]
+	warning := densOfLink(dens, fmt.Sprintf("link %s (team %s on %s)", id, dash(l.TeamName), l.RelayURL))
 	switch dens {
-	case -1:
-		warning = "The number of dens of " + name + " is not known. " + fmt.Sprintf(deletes, "all dens of the link", "them")
+	case densUnknown:
+		warning += deletesDens("all dens of the link", "them")
 	case 0:
-		warning = "There are no dens of " + name + " on this machine. "
 	case 1:
-		warning = "There is 1 den of " + name + " on this machine. " + fmt.Sprintf(deletes, "it", "it")
+		warning += deletesDens("it", "it")
 	default:
-		warning = fmt.Sprintf("There are %d dens of %s on this machine. ", dens, name) + fmt.Sprintf(deletes, "them", "them")
+		warning += deletesDens("them", "them")
 	}
 	return warning + "To change only the relay URL, use `knoll link set-url`. Remove the link?", nil
+}
+
+// densUnknown is the count of linkDens for a link whose dens it cannot count.
+const densUnknown = -1
+
+// linkDens counts the dens of each link on this machine. hub is nil when no server runs.
+func linkDens(ctx context.Context, hub *apiclient.Client, home string, links []model.NodeLink) []int {
+	counts := make([]int, len(links))
+	perNode := map[string]map[string]int{} // node id -> link id -> dens; nil: not known
+	for i, l := range links {
+		if hub == nil {
+			n, err := server.LinkDens(ctx, home, l.ID)
+			if err != nil {
+				n = densUnknown
+			}
+			counts[i] = n
+			continue
+		}
+		perLink, asked := perNode[l.NodeID]
+		if !asked {
+			if dens, err := hub.Dens(ctx, l.NodeID); err == nil {
+				perLink = map[string]int{}
+				for _, d := range dens {
+					perLink[d.Labels[backend.LabelLink]]++
+				}
+			}
+			perNode[l.NodeID] = perLink
+		}
+		counts[i] = densUnknown
+		if perLink != nil {
+			counts[i] = perLink[l.ID]
+		}
+	}
+	return counts
+}
+
+// densOfLink tells how many dens the link with this description has.
+func densOfLink(dens int, link string) string {
+	switch dens {
+	case densUnknown:
+		return "The number of dens of " + link + " is not known. "
+	case 0:
+		return "There are no dens of " + link + " on this machine. "
+	case 1:
+		return "There is 1 den of " + link + " on this machine. "
+	}
+	return fmt.Sprintf("There are %d dens of %s on this machine. ", dens, link)
+}
+
+// deletesDens warns that the command deletes dens. them is the pronoun for these dens.
+func deletesDens(dens, them string) string {
+	return "This command DELETES " + dens + ", with all files in " + them + ". You cannot undo this. "
 }

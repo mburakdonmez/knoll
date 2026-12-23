@@ -80,6 +80,7 @@ knoll link add
 - `knoll link add` (with `--profile` and `--team`) links this machine to a team.
 - `knoll link set-url LINK URL` changes the relay URL of one link after the relay moved. The dens stay. Do it for each link of the relay. Never use `knoll link rm` for this.
 - Move all links before you remove a profile with the old URL. `knoll profile rm` and `knoll logout` delete the links that still belong to the profile, with their dens. A moved link does not belong to it any more.
+- `knoll profile rm` and `knoll logout` need `--yes` without a terminal when they can delete dens. The error names the links and the number of dens. Show it to the user, and add `--yes` only after the user agrees.
 - `knoll link rm LINK` leaves the team and deletes all dens of the link. Ask first.
 - `knoll node rm` removes a node from the team, and deletes its dens in that team. Ask first.
 

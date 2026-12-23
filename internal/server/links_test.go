@@ -410,6 +410,39 @@ func TestOfflineLinks(t *testing.T) {
 	})
 }
 
+// Without a running server, `knoll logout` and `knoll profile rm` remove only the
+// profile. The next start keeps its links and their dens: they are no orphans.
+func TestOfflineSignOutKeepsLinksAndDens(t *testing.T) {
+	nodes := fakeNodes(t)
+	r1 := newLinkRelay(t, "s1", "t1", "CODE")
+	cfg := testConfig(t)
+	putProfile(t, cfg.Home, "p1", r1)
+	s := start(t, cfg)
+	l, err := s.CreateLink(context.Background(), model.LinkRequest{Profile: "p1"})
+	if err != nil || l.Profile != "p1" {
+		t.Fatalf("link = %+v, %v", l, err)
+	}
+	var b model.Den
+	call(t, r1.next(), "POST", "/api/v1/dens", &b)
+	s.Close()
+
+	ps, err := profiles.Open(cfg.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.Remove("p1"); err != nil {
+		t.Fatal(err)
+	}
+	s = start(t, cfg)
+	s.deleteOrphans(context.Background())
+	n := nodes.last()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if ls := s.Links(); len(ls) != 1 || ls[0].ID != l.ID || n.dens[b.ID] != l.ID {
+		t.Fatalf("after the start: links %+v, dens %v", ls, n.dens)
+	}
+}
+
 // callAs sends a Node API request through a tunnel with the identity
 // headers the relay sets.
 func callAs(t *testing.T, sess *yamux.Session, method, path string, hdr map[string]string, in, out any) int {

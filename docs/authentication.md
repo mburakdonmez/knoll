@@ -88,6 +88,8 @@ knoll logout              # end the session of the selected profile and remove t
 knoll logout --all
 ```
 
+CAUTION: When `knoll serve` runs, `knoll logout` and `knoll profile rm` also delete the node links that the profile created, with all dens of these links. They show the number of dens and ask first. See [Profiles](cli.md#profiles) in the CLI reference.
+
 The **Account** page lists the same sessions. The CLI never prints a session token.
 
 ## Profiles

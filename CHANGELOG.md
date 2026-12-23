@@ -22,6 +22,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - CLI: `knoll den stop` with several dens asks once before it deletes the dens made with `--rm`. Without a yes it stops no den. If a den that no question named becomes a `--rm` den while the command waits for the answer or stops the dens before it, the command does not stop it and reports a failure (#4).
 - CLI: `start`, `stop`, `restart` and `rm` handle a den once when the arguments name it two times (#4).
 - CLI: `den start`, `stop`, `restart` and `rm` print control characters, Unicode format characters and line separators in names and errors as escapes, for example `\x1b`. Their questions and output lines cut a name or an id after 64 characters and show `…` there. JSON output is as before (#4).
+- `knoll profile rm`, `knoll logout` and **Remove** on the **Profiles** page show the links that go with the profile and the number of dens that they delete. The commands ask first when they delete dens, or when the number is not known. `--yes` skips the question, and without a terminal it is necessary. A sign-out that deletes no den does not ask. When `knoll serve` does not run, the commands name the links that stay (#22).
 - Docs and the tap README: run `brew trust mburakdonmez/knoll` once before `brew install`, because Homebrew asks you to trust third-party taps.
 - Releases: the messages about a published release say whether the release is immutable and whether immutable releases are on for the repository, instead of always saying that they are on.
 
