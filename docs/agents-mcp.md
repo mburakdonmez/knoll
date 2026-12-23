@@ -294,7 +294,7 @@ When the API refuses a call, the tool error tells the agent what to do next:
 | `unauthorized` | Ask the user to sign in again with `knoll login`. |
 | `forbidden` for a node folder (`dir`, `save_on_node_dir`) | Lists the folders the node accepts. Use one of them, or leave the folder out. |
 | Needs a newer Knoll (`needs_upgrade`) | Names the Knoll version the node needs, and the upgrade command. Ask the user to upgrade the node. |
-| Typing takes too long (`bad_request`) | The estimated typing time is over 5 minutes. Split the text, or choose a faster mode. `immediate` is the fastest. A shorter wait does not help when the key itself takes longer. |
+| Typing takes too long (`bad_request`) | The estimated typing time is over 5 minutes. Split the text or the key sequence, or choose a faster mode. `immediate` accepts every text of up to 10,000 characters. A shorter wait does not help when the keys alone take more than 5 minutes. |
 
 ## Typing speed
 

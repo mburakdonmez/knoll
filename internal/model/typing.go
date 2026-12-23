@@ -151,8 +151,12 @@ func (t TypingOptions) CheckTypingTime(keys int, d time.Duration) error {
 	if d <= MaxTypingDuration {
 		return nil
 	}
-	return fmt.Errorf("typing %d keys in mode %s takes about %s, the limit is %s: split the text or choose a faster mode (immediate is the fastest)",
-		keys, t.Mode, d.Round(time.Second), MaxTypingDuration)
+	advice := "split the text or choose a faster mode"
+	if t.Mode == TypingImmediate {
+		advice = "split the text"
+	}
+	return fmt.Errorf("typing %d keys in mode %s takes about %s, the limit is %s: %s",
+		keys, t.Mode, d.Round(time.Second), MaxTypingDuration, advice)
 }
 
 // ResolveTyping checks the typing options of r and fills in their defaults. The error is for the caller (bad request).

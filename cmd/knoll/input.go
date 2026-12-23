@@ -61,8 +61,9 @@ and drag (for drag: to the start, then the drag itself). The click is always exa
                600ms); each move takes 0.6 to 1.4 times it. For sites that watch the pointer.
   --curvature, --jitter, --speed-variance and --precision are for human only.
   --rate sets the pointer positions a second (default 120).
-One action may take at most 5 minutes. A key that takes longer than its wait counts
-with its real time (immediate counts 12 ms per key). Split a longer text.
+The estimated time of one action may be at most 5 minutes. The run can take longer.
+A key that takes longer than its wait counts with its real time (immediate counts
+12 ms per key). Split a text that is over the limit.
 Ctrl-C stops the typing or the move at once.`,
 		Example: `  knoll den input dev type "hello world"
   knoll den input dev type --file notes.txt --typing human

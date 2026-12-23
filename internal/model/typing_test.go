@@ -68,6 +68,24 @@ func TestResolveTypingRejects(t *testing.T) {
 	}
 }
 
+// No other mode is always faster than immediate, so its refusal only says to split the text.
+func TestTypingLimitAdvice(t *testing.T) {
+	for _, tt := range []struct {
+		keys int
+		o    *TypingOptions
+		end  string
+	}{
+		{25002, nil, "the limit is 5m0s: split the text"},
+		{5002, &TypingOptions{Mode: "fixed"}, "the limit is 5m0s: split the text or choose a faster mode"},
+		{3002, &TypingOptions{Mode: "human"}, "the limit is 5m0s: split the text or choose a faster mode"},
+	} {
+		o, err := InputRequest{Action: InputKey, Keys: strings.Repeat("a ", tt.keys), Typing: tt.o}.ResolveTyping()
+		if err == nil || !strings.HasSuffix(err.Error(), tt.end) {
+			t.Errorf("%s: %v, want the end %q", o.Mode, err, tt.end)
+		}
+	}
+}
+
 func TestTypingEstimate(t *testing.T) {
 	ip := func(v int) *int { return &v }
 	if d := (TypingOptions{Mode: TypingFixed, DelayMS: 100}).TypingEstimate(3001, 0); d != 300*time.Second {

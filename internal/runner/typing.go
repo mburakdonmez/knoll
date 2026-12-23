@@ -107,7 +107,7 @@ func checkTypingTime(keys []typedKey, o model.TypingOptions, keyCost time.Durati
 	means := map[gap]float64{}
 	lo, hi := o.RareWait()
 	var ms float64
-	var slowest time.Duration
+	var keysOnly, slowest time.Duration // keysOnly is the time without any wait
 	for i, k := range keys {
 		if k.rare {
 			ms += float64(lo+hi) / 2
@@ -122,13 +122,14 @@ func checkTypingTime(keys []typedKey, o model.TypingOptions, keyCost time.Durati
 			means[g] = mean
 		}
 		ms += mean
+		keysOnly += keyCost + k.hold
 		slowest = max(slowest, keyCost+k.hold)
 	}
 	err := o.CheckTypingTime(len(keys), time.Duration(ms*float64(time.Millisecond)))
 	if err == nil {
 		return nil
 	}
-	if shortest := time.Duration(o.DelayMS+o.MinMS) * time.Millisecond; slowest > shortest { // one of the two is 0
+	if keysOnly > model.MaxTypingDuration {
 		return badRequest("%s; a key takes up to %s in this den, also with a shorter wait", err, slowest)
 	}
 	return badRequest("%s", err)

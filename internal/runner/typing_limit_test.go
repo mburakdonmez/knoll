@@ -132,11 +132,12 @@ func TestInputImmediateTimeout(t *testing.T) {
 	}{
 		{model.RuntimeRunsc, "ASCII", typeReq(strings.Repeat("a", n), nil), n * 25 * time.Millisecond},
 		{model.RuntimeRunsc, "not ASCII", typeReq(strings.Repeat("ü", n), nil), n * 37 * time.Millisecond},
-		{model.RuntimeRunsc, "lines", typeReq(strings.Repeat("a\n", n/2), nil), n * 25 * time.Millisecond},
+		// A new line starts two programs, so it counts as two keys.
+		{model.RuntimeRunsc, "lines", typeReq(strings.Repeat("a\n", n/2), nil), n / 2 * (25 + 2*25) * time.Millisecond},
 		{model.RuntimeRunsc, "keys", keysReq(n, nil), n * 25 * time.Millisecond},
 		{model.RuntimeRunc, "ASCII", typeReq(strings.Repeat("a", n), nil), n * 12 * time.Millisecond},
 		{model.RuntimeRunc, "not ASCII", typeReq(strings.Repeat("ü", n), nil), n * 19 * time.Millisecond},
-		{model.RuntimeRunc, "lines", typeReq(strings.Repeat("a\n", n/2), nil), n * 12 * time.Millisecond},
+		{model.RuntimeRunc, "lines", typeReq(strings.Repeat("a\n", n/2), nil), n / 2 * (12 + 2*12) * time.Millisecond},
 	} {
 		r, id, execs := typingDen(t, tt.isolation)
 		if _, err := r.Input(context.Background(), id, tt.req); err != nil {
@@ -180,6 +181,8 @@ func TestInputTypingLimit(t *testing.T) {
 		{"letters", both, typeReq(letters(3001), humanMS(100, 100, 0)), typeReq(letters(3000)+"&", humanMS(100, 100, 0))},
 		{"common symbol", both, typeReq(letters(3000)+"-", humanMS(100, 100, 0)), typeReq(letters(3001)+"-", humanMS(100, 100, 0))},
 		{"rare symbols", both, typeReq(strings.Repeat("&", 2000)+"a", humanMS(100, 100, 0)), typeReq(strings.Repeat("&", 2001), humanMS(100, 100, 0))},
+		// The default waits: 2999 gaps of 100 ms, and a mean of 50 ms (20 to 80) before each rare symbol. Two of them are exactly 5 minutes.
+		{"default rare symbols", both, typeReq(letters(2998)+"^^", &model.TypingOptions{Mode: "human"}), typeReq(letters(2997)+"^^^", &model.TypingOptions{Mode: "human"})},
 		{"keys have no extra wait", both, model.InputRequest{Action: model.InputKey, Keys: strings.Repeat("& ", 3001), Typing: &model.TypingOptions{Mode: "human", MinMS: 100, MaxMS: 100}},
 			model.InputRequest{Action: model.InputKey, Keys: strings.Repeat("& ", 3002), Typing: &model.TypingOptions{Mode: "human", MinMS: 100, MaxMS: 100}}},
 	} {
@@ -202,15 +205,27 @@ func TestInputTypingLimit(t *testing.T) {
 	}
 }
 
-// A shorter wait does not help when the key itself takes longer. The refusal says so only then.
+// A shorter wait does not help when the keys alone take more than 5 minutes. The refusal says so only then.
 func TestInputTypingLimitAdvice(t *testing.T) {
 	r, id, _ := typingDen(t, model.RuntimeRunsc)
-	const hint = "a key takes up to 37ms in this den, also with a shorter wait"
-	if _, err := r.Input(context.Background(), id, typeReq(strings.Repeat("ü", 9000), fixedMS(10))); err == nil || !strings.Contains(err.Error(), hint) {
-		t.Errorf("the key time is the cause: %v", err)
-	}
-	if _, err := r.Input(context.Background(), id, typeReq(strings.Repeat("&", 2500), humanMS(100, 100, 0))); err == nil || strings.Contains(err.Error(), "a key takes") {
-		t.Errorf("the waits are the cause: %v", err)
+	const advice = ": split the text or choose a faster mode"
+	// The waits alone are below the limit, so the early check takes each of these actions.
+	human48 := &model.TypingOptions{Mode: "human", MinMS: 1, MaxMS: 48}
+	for _, tt := range []struct {
+		name string
+		req  model.InputRequest
+		end  string
+	}{
+		{"not ASCII", typeReq(strings.Repeat("ü", 8110), fixedMS(10)), advice + "; a key takes up to 37ms in this den, also with a shorter wait"},
+		{"keys just over the limit", keysReq(12002, human48), advice + "; a key takes up to 25ms in this den, also with a shorter wait"},
+		{"keys exactly at the limit", keysReq(12001, human48), advice},
+		{"some waits below the key time", typeReq(strings.Repeat("a", 9641), humanMS(1, 49, 0)), advice},
+		{"long waits", typeReq(strings.Repeat("&", 250), &model.TypingOptions{Mode: "human", MinMS: 1, MaxMS: 2000}), advice},
+		{"rare waits", typeReq(strings.Repeat("&", 2500), humanMS(100, 100, 0)), advice},
+	} {
+		if _, err := r.Input(context.Background(), id, tt.req); err == nil || !strings.HasSuffix(err.Error(), tt.end) {
+			t.Errorf("%s: %v, want the end %q", tt.name, err, tt.end)
+		}
 	}
 }
 

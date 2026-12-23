@@ -48,7 +48,7 @@ Rules:
 | `fixed` | `delay_ms`, default 60 | An app that drops fast keys |
 | `human` | `min_ms` 40, `max_ms` 160, `pause_ms` 250 (a pause after a blank or punctuation). A rare symbol such as `&` or `^` gets a longer wait before it (`type_text` only). | A site that watches the typing rhythm |
 
-One call can take at most 5 minutes. For a long text, use `immediate` (up to 10,000 characters), or split the text. A very short wait does not always help, because each key also takes time.
+The estimated time of one call can be at most 5 minutes. The call itself can take longer. For a long text, use `immediate` (up to 10,000 characters), or split the text. A very short wait does not always help, because each key also takes time.
 
 ## Mouse motion
 
@@ -132,5 +132,5 @@ Only an owner or a manager of the node can add a folder.
 | `forbidden` on a folder | Use a folder from the list in the message, or no folder. |
 | `forbidden` | You need `use` on the den. Ask a manager of the team. |
 | `needs_upgrade` | The node runs an older Knoll. Recording, `fixed` and `human` typing need v0.2.4 or newer. A `motion` other than `instant` needs v0.2.15. Tell the user the upgrade command in the message. |
-| `bad_request` "split the text or choose a faster mode" | The typing takes over 5 minutes. Split the text, or use `immediate`. |
+| `bad_request` "split the text" | The estimated typing time is over 5 minutes. Split the text or the key sequence. `immediate` accepts every text of up to 10,000 characters. |
 | The screenshot is black or stays the same | Call `wait` for 2 to 5 seconds, then take a new screenshot. |
