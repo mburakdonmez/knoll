@@ -343,7 +343,7 @@ func (r *Runner) startEncoder(ctx context.Context, rec store.Record, be backend.
 		Image:      image,
 		Entrypoint: []string{"sleep", "infinity"},
 		Init:       true,
-		Labels:     map[string]string{labelRecorder: r.nodeID, labelRecording: recID, backend.LabelDen: rec.ID},
+		Labels:     helperLabels(map[string]string{labelRecorder: r.nodeID, labelRecording: recID, backend.LabelDen: rec.ID}),
 		Runtime:    rec.Isolation,
 		CPUs:       encoderCPUs, MemoryBytes: encoderMemory,
 		Helper: true,

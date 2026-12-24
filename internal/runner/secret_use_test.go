@@ -519,7 +519,7 @@ func TestSecretFileDeleteAtStartAndNodeStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		t.Fatal(err)
 	}

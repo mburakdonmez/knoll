@@ -248,7 +248,7 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 			return model.Den{}, err
 		}
 	}
-	v.rec.Engine = engine
+	v.rec.Engine, v.rec.HomeEngine = engine, homeNone
 	setLink(ctx, &v.rec)
 	if err := r.store.Insert(ctx, v.rec); err != nil {
 		if errors.Is(err, store.ErrNameTaken) {
@@ -287,6 +287,17 @@ func (r *Runner) provision(ctx context.Context, be backend.Backend, rec store.Re
 		// Deleted, or the runner is closing; the next start reconciles.
 		return
 	}
+	if err != nil && rec.ContainerID != "" && errors.Is(err, backend.ErrNotFound) {
+		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
+			// The answer is not from the engine of the den. That engine gives the state of the container later.
+			r.log.Warn("den creation not checked to its end", "den", rec.ID, "name", rec.Name, "err", gerr)
+			if serr := r.store.SetState(r.ctx, rec.ID, model.StateStopped, ""); serr != nil {
+				r.log.Error("store den state", "den", rec.ID, "err", serr)
+			}
+			r.logProvision(rec, gerr, "")
+			return
+		}
+	}
 	if err != nil {
 		r.log.Warn("den creation failed", "den", rec.ID, "name", rec.Name, "err", err)
 		if serr := r.store.SetState(r.ctx, rec.ID, model.StateError, err.Error()); serr != nil {
@@ -323,17 +334,11 @@ func (r *Runner) provisionSteps(ctx context.Context, be backend.Backend, rec *st
 			return fmt.Errorf("pull %s: %w", rec.Image, err)
 		}
 	}
-	spec := r.containerSpec(*rec)
-	id, err := be.Create(ctx, spec)
-	if err != nil {
-		return fmt.Errorf("create container: %w", err)
-	}
-	rec.ContainerID = id
-	if err := r.store.Update(ctx, *rec); err != nil {
+	if err := r.createContainer(ctx, be, rec, r.containerSpec(*rec)); err != nil {
 		return err
 	}
 	if err := r.startWithSecrets(ctx, be, *rec, func() error {
-		if err := be.Start(ctx, id); err != nil {
+		if err := be.Start(ctx, rec.ContainerID); err != nil {
 			return fmt.Errorf("start container: %w", err)
 		}
 		return nil

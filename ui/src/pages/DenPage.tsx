@@ -3,6 +3,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 import type { Den, NodeSummary, SecretUseAction } from '../api/types'
 import { useApp } from '../app-context'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { DeleteDenDialog } from '../components/DeleteDenDialog'
 import { ErrorNote } from '../components/ErrorNote'
 import { KeyIcon, KindIcon } from '../components/Icons'
 import { StateBadge } from '../components/StateBadge'
@@ -19,7 +20,7 @@ import { useNodeRelay } from '../hooks/useNodeRelay'
 import { useTabFocus } from '../hooks/useTabFocus'
 import { can, notAllowed, viewOnly } from '../lib/allowed'
 import { TagEditor } from '../components/TagEditor'
-import { denHref, startable } from '../lib/dens'
+import { denHref, denStateLabel, startable } from '../lib/dens'
 import { hasFeature } from '../lib/features'
 import { openJobsPanel, useJobs } from '../lib/jobs'
 import { openedByHistory } from '../lib/navigation'
@@ -205,7 +206,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
           <div className="page-head">
             <div className="den-head">
               <h1 className="with-icon">
-                <KindIcon kind={b.kind} size={22} /> {b.name} <StateBadge state={b.state} title={b.error} />
+                <KindIcon kind={b.kind} size={22} /> {b.name} <StateBadge state={b.state} label={denStateLabel(b)} title={b.error} />
                 <PublicBadge nodeId={nodeId} denId={b.id} />
                 <TemporaryBadge on={temporary} />
                 {recordings.running.length > 0 && <RecMark />}
@@ -422,6 +423,11 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
               {b.error}
             </div>
           )}
+          {b.engine_other && b.error && (
+            <div className="callout warn" role="status">
+              {b.error}
+            </div>
+          )}
           {running && b.restart_needed && (
             <div className="callout warn" role="status">
               <span>{b.restart_needed}</span>
@@ -516,22 +522,16 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
         </>
       )}
 
-      <ConfirmDialog
+      <DeleteDenDialog
         open={deleting}
-        title="Delete den"
-        confirmLabel="Delete den"
-        danger
+        nodeId={nodeId}
+        den={b}
         onClose={() => setDeleting(false)}
-        onConfirm={async () => {
-          await client.deleteDen(nodeId, denId)
+        onDeleted={() => {
           void reloadMe().catch(() => {})
           navigate('/dens')
         }}
-      >
-        <p>
-          Delete <strong>{b?.name}</strong>? Its container and all files in it are removed. You cannot undo this.
-        </p>
-      </ConfirmDialog>
+      />
 
       <ConfirmDialog
         open={stoppingRec}
@@ -641,7 +641,9 @@ function TabBody({ tab, den, active, focusRequest, nodeId, node, mayUse, mayMana
         <p className="muted">
           {den.state === 'creating'
             ? 'The den is starting. This view opens when it runs.'
-            : `${startable(den) ? 'Start' : 'Restart'} the den to use the ${TAB_LABELS[tab].toLowerCase()} view.`}
+            : den.engine_other
+              ? `The ${TAB_LABELS[tab].toLowerCase()} view needs the engine of this den.`
+              : `${startable(den) ? 'Start' : 'Restart'} the den to use the ${TAB_LABELS[tab].toLowerCase()} view.`}
         </p>
       </div>
     )

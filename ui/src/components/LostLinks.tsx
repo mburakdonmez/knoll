@@ -48,7 +48,14 @@ export function LostLinks({ links }: { links: NodeLink[] }) {
                   </span>
                 </span>
                 <span className="small">
-                  {l.removed ? 'You removed this link. The next start of Knoll deletes its dens.' : 'Knoll keeps the dens.'}
+                  {l.removed ? (
+                    <>
+                      You removed this link. The next start of Knoll deletes its dens, when the engine that has their containers is in use. If
+                      that engine is gone, run <code>knoll den rm --forget</code>.
+                    </>
+                  ) : (
+                    'Knoll keeps the dens.'
+                  )}
                 </span>
                 <span className="spacer" />
                 <button type="button" className="btn small" aria-label={`Move the dens of link ${l.id}`} onClick={() => setMoving(l)}>

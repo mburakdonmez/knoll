@@ -564,6 +564,16 @@ func TestRemovalWaitsForTheRuntime(t *testing.T) {
 		s.Close()
 		check(t, d)
 	})
+	t.Run("another engine", func(t *testing.T) {
+		d := newLinkedDen(t)
+		s := startAt(t, d.home)
+		d.nodes.last().other = true
+		if err := s.DeleteLink(ctx, d.l.ID); err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		check(t, d)
+	})
 	t.Run("runner off", func(t *testing.T) {
 		d := newLinkedDen(t)
 		cfg := Defaults(d.home)

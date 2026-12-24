@@ -33,6 +33,7 @@ var (
 	secretSweepLimit  = 10 * time.Second // the deletes of all secret files before a stop
 	restartStopLimit  = 90 * time.Second // the stop of a restart: also recordStopTimeout, secretSweepLimit and stopGrace
 	restartStartLimit = time.Minute      // the start of the container and the injection of a restart
+	removeLimit       = 5 * time.Minute  // from the first delete of remove in the engine to its end
 )
 
 // List returns the dens of this node the caller's link scope sees, oldest first.
@@ -90,7 +91,7 @@ func (r *Runner) running(ctx context.Context, id string) (store.Record, backend.
 	if err != nil {
 		return rec, nil, err
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return rec, nil, err
 	}
@@ -123,7 +124,7 @@ func (r *Runner) Start(ctx context.Context, id string) (model.Den, error) {
 	if err != nil {
 		return rec.Den, err
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return rec.Den, err
 	}
@@ -133,7 +134,7 @@ func (r *Runner) Start(ctx context.Context, id string) (model.Den, error) {
 	case model.StateRunning:
 		return rec.Den, nil
 	}
-	runs, err := containerRuns(ctx, be, rec)
+	runs, err := r.containerRuns(ctx, be, rec)
 	if err != nil {
 		return rec.Den, err
 	}
@@ -155,14 +156,14 @@ func (r *Runner) Start(ctx context.Context, id string) (model.Den, error) {
 }
 
 // containerRuns asks the engine whether the container of a den runs. False
-// when it is gone, or when the den never had one.
-func containerRuns(ctx context.Context, be backend.Backend, rec store.Record) (bool, error) {
+// when it is proven to be gone, or when the den never had one.
+func (r *Runner) containerRuns(ctx context.Context, be backend.Backend, rec store.Record) (bool, error) {
 	if rec.ContainerID == "" {
 		return false, nil
 	}
 	c, err := be.Inspect(ctx, rec.ContainerID)
 	if errors.Is(err, backend.ErrNotFound) {
-		return false, nil
+		return false, r.provenGone(ctx, be, rec)
 	}
 	if err != nil {
 		return false, fmt.Errorf("inspect container: %w", err)
@@ -215,11 +216,23 @@ func (r *Runner) launch(ctx context.Context, be backend.Backend, rec *store.Reco
 		}
 		return errorf(model.ErrUnavailable, "den %s: %v", rec.Name, err)
 	case errors.Is(err, backend.ErrNotFound):
-		rec.State, rec.Error = model.StateError, msgContainerGone
-		_ = r.store.SetState(ctx, rec.ID, rec.State, rec.Error)
+		if err := r.setGone(ctx, be, rec); err != nil {
+			return err
+		}
 		return conflict("den %s: %s; delete it and create it again", rec.Name, msgContainerGone)
 	}
 	return err
+}
+
+// setGone stores that the container of rec was removed, after the proof (see provenGone). Without the proof the
+// record stays as it is.
+func (r *Runner) setGone(ctx context.Context, be backend.Backend, rec *store.Record) error {
+	if err := r.provenGone(ctx, be, *rec); err != nil {
+		return err
+	}
+	rec.State, rec.Error = model.StateError, msgContainerGone
+	_ = r.store.SetState(ctx, rec.ID, rec.State, rec.Error)
+	return nil
 }
 
 // becomeReady waits until a den is ready and stores the result. A wait that ends with ctx or with the
@@ -229,6 +242,11 @@ func (r *Runner) becomeReady(ctx context.Context, be backend.Backend, rec *store
 	ctx, cancel := r.untilClose(ctx)
 	defer cancel()
 	if err := r.waitReady(ctx, be, *rec); err != nil {
+		if errors.Is(err, backend.ErrNotFound) {
+			if gerr := r.provenGone(ctx, be, *rec); gerr != nil {
+				return r.closing(gerr)
+			}
+		}
 		if ctx.Err() == nil {
 			rec.State, rec.Error = model.StateError, err.Error()
 			_ = r.store.SetState(r.ctx, rec.ID, rec.State, rec.Error)
@@ -256,7 +274,7 @@ func (r *Runner) Stop(ctx context.Context, id string) (model.Den, error) {
 	if err != nil {
 		return rec.Den, err
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return rec.Den, err
 	}
@@ -265,7 +283,7 @@ func (r *Runner) Stop(ctx context.Context, id string) (model.Den, error) {
 	}
 	runs := true
 	if rec.State == model.StateStopped { // a canceled start or restart can leave the container running
-		if runs, err = containerRuns(ctx, be, rec); err != nil {
+		if runs, err = r.containerRuns(ctx, be, rec); err != nil {
 			return rec.Den, err
 		}
 	}
@@ -299,8 +317,9 @@ func (r *Runner) stop(ctx context.Context, be backend.Backend, rec *store.Record
 	cancel()
 	if err := be.Stop(ctx, rec.ContainerID, stopGrace); err != nil {
 		if errors.Is(err, backend.ErrNotFound) {
-			rec.State, rec.Error = model.StateError, msgContainerGone
-			_ = r.store.SetState(ctx, id, rec.State, rec.Error)
+			if err := r.setGone(ctx, be, rec); err != nil {
+				return err
+			}
 			return conflict("den %s: %s", rec.Name, msgContainerGone)
 		}
 		return err
@@ -323,14 +342,14 @@ func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 	if err != nil {
 		return rec.Den, r.closing(err)
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return rec.Den, r.closing(err)
 	}
 	if rec.State == model.StateCreating {
 		return rec.Den, conflict("den %s is still being created", rec.Name)
 	}
-	runs, err := containerRuns(ctx, be, rec)
+	runs, err := r.containerRuns(ctx, be, rec)
 	if err != nil {
 		return rec.Den, r.closing(err)
 	}
@@ -362,7 +381,7 @@ func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 	defer cancel()
 	err = r.launch(startCtx, be, &rec, vals, false)
 	keep := state == model.StateError // until the den is ready, also when the wait ends early
-	if err != nil {
+	if err != nil && !isEngineOther(err) {
 		// A temporary den keeps the reason: after the limit, a sweep deletes it.
 		keep, state, msg = rec.DeleteOnStop, model.StateError, msgNotRestarted+err.Error()
 	}
@@ -388,9 +407,9 @@ const msgNotRestarted = "it did not start again: "
 
 // notRestarted ends a restart whose den does not run again because of err: a den with DeleteOnStop is
 // deleted. It stays when the step only ended early, with its context or with the runner: then the next
-// sweep looks at the container.
+// sweep looks at the container. It also stays when another engine answers now.
 func (r *Runner) notRestarted(step context.Context, be backend.Backend, rec store.Record, err error) (model.Den, error) {
-	if !rec.DeleteOnStop || step.Err() != nil || r.ctx.Err() != nil {
+	if !rec.DeleteOnStop || step.Err() != nil || r.ctx.Err() != nil || isEngineOther(err) {
 		return rec.Den, err
 	}
 	if derr := r.deleteStopped(step, be, rec, msgNotRestarted+err.Error(), true); derr != nil {
@@ -415,6 +434,9 @@ func (r *Runner) Update(ctx context.Context, id string, req model.UpdateDenReque
 	if err != nil {
 		return rec.Den, false, err
 	}
+	if rec.EngineOther {
+		return rec.Den, false, engineOther(rec)
+	}
 	if req.DeleteOnStop == nil || *req.DeleteOnStop == rec.DeleteOnStop {
 		return rec.Den, false, nil
 	}
@@ -425,13 +447,16 @@ func (r *Runner) Update(ctx context.Context, id string, req model.UpdateDenReque
 		}
 		return rec.Den, false, conflict("den %s is %s; wait until it runs", rec.Name, rec.State)
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return rec.Den, false, err
 	}
 	// The engine must not start a den again that is deleted when it stops.
 	if err := be.SetRestart(ctx, rec.ContainerID, !on); err != nil {
 		if errors.Is(err, backend.ErrNotFound) {
+			if err := r.provenGone(ctx, be, rec); err != nil {
+				return rec.Den, false, err
+			}
 			return rec.Den, false, conflict("den %s: %s", rec.Name, msgContainerGone)
 		}
 		return rec.Den, false, fmt.Errorf("set the restart policy of the container: %w", err)
@@ -447,44 +472,37 @@ func (r *Runner) Update(ctx context.Context, id string, req model.UpdateDenReque
 type reachableOnlyKey struct{}
 
 // WithReachableOnly makes Delete fail for a den whose engine does not answer. Without it, Delete then
-// forgets the den, and its container comes back as a den with the same link when the engine is back.
+// forgets the den, and its container comes back as a local den when the engine is back.
 func WithReachableOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, reachableOnlyKey{}, true)
 }
 
-// Delete removes the container of a den (cancelling a creation in
-// progress) and forgets the den.
-func (r *Runner) Delete(ctx context.Context, id string) error {
+// deletable returns den id for a delete by the caller of ctx.
+func (r *Runner) deletable(ctx context.Context, id string) (store.Record, error) {
 	if !ValidID(id) {
-		return notFound("no den %q on this node", id)
+		return store.Record{}, notFound("no den %q on this node", id)
 	}
 	rec, err := r.store.Get(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return r.notFoundGone(ctx, id)
+			return rec, r.notFoundGone(ctx, id)
 		}
-		return err
+		return rec, err
 	}
 	if !visible(ctx, rec) {
-		return notFound("no den %q on this node", id)
+		return rec, notFound("no den %q on this node", id)
 	}
-	if err := r.notSnapshotting(id, true); err != nil {
-		return err
-	}
-	_, be, _, err := r.engineBackend(ctx, rec.Engine)
+	return rec, r.notSnapshotting(id, true)
+}
+
+const msgCreationCanceled = "the creation was canceled; delete this den and create it again"
+
+// Delete removes the container of a den and forgets the den. It first cancels a creation in progress, in any
+// engine. A den elsewhere stays: 409 engine_other.
+func (r *Runner) Delete(ctx context.Context, id string) error {
+	rec, err := r.deletable(ctx, id)
 	if err != nil {
-		if ctx.Value(reachableOnlyKey{}) != nil {
-			return err
-		}
-		// The other engine is gone or down. Forget the den; if its container
-		// still exists there, reconcile adopts it again when that engine is back.
-		r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", id, "engine", rec.Engine, "err", err)
-		if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		r.entrancesDenDeleted(id)
-		r.act.MarkDeleted(id)
-		return nil
+		return err
 	}
 	r.mu.Lock()
 	op := r.creating[id]
@@ -497,27 +515,77 @@ func (r *Runner) Delete(ctx context.Context, id string) error {
 			return ctx.Err()
 		}
 	}
-	unlock := r.lock(id)
+	err = r.deleteDen(ctx, rec)
+	if op != nil && err != nil {
+		// The den stays, but nothing creates it any more.
+		if serr := r.store.SetState(context.WithoutCancel(ctx), id, model.StateError, msgCreationCanceled); serr != nil {
+			r.log.Warn("store the end of a creation", "den", id, "err", serr)
+		}
+	}
+	return err
+}
+
+func (r *Runner) deleteDen(ctx context.Context, rec store.Record) error {
+	unlock := r.lock(rec.ID)
 	defer unlock()
+	be, eerr := r.engineBackendNow(ctx, rec.Engine)
+	// The end of a creation and the first look at an engine change the record.
+	rec, err := r.store.Get(ctx, rec.ID)
+	switch {
+	case errors.Is(err, store.ErrNotFound): // the end of the creation removed the den and its container
+		return nil
+	case err != nil:
+		return err
+	case eerr != nil && ctx.Value(reachableOnlyKey{}) != nil:
+		return eerr
+	case eerr != nil:
+		return r.forgetUnreachable(ctx, rec, eerr)
+	}
 	return r.remove(ctx, be, rec)
 }
 
 // remove deletes the containers, volumes, ports and entrances of a den
-// and forgets it. Callers hold the lock of the den.
+// and forgets it. Every delete ends here, so it makes the last check: a den
+// elsewhere stays as it is (engine_other). Callers hold the lock of the den.
 func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Record) error {
 	id := rec.ID
-	r.stopRecordings(id, model.StopDenStopped)
-	conts, err := be.List(ctx, map[string]string{backend.LabelManaged: "true", backend.LabelNode: r.nodeID, backend.LabelDen: id})
+	conts, err := listDens(ctx, be, r.denLabels(id))
 	if err != nil {
 		return err
 	}
+	if len(conts) == 0 {
+		if err := r.provenGone(ctx, be, rec); err != nil {
+			return err
+		}
+	}
+	// From here a canceled call does not leave half a den, and the call can log what it did.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeLimit)
+	defer cancel()
+	r.stopRecordings(id, model.StopDenStopped)
+	missed := false
 	for _, c := range conts {
-		if err := be.Remove(ctx, c.ID); err != nil && !errors.Is(err, backend.ErrNotFound) {
+		err := be.Remove(ctx, c.ID)
+		if errors.Is(err, backend.ErrNotFound) {
+			missed = true
+		} else if err != nil {
 			return fmt.Errorf("remove container: %w", err)
+		}
+	}
+	if missed {
+		if err := r.provenGone(ctx, be, rec); err != nil {
+			return err
 		}
 	}
 	if err := be.RemoveVolumes(ctx, map[string]string{backend.LabelNode: r.nodeID, backend.LabelDen: id}); err != nil {
 		return err
+	}
+	// Another engine at the same endpoint has no such volume and says nothing. Then the record stays for the next delete.
+	if identity := homeIdentity(rec); identity != "" {
+		if info, err := be.Info(ctx); err != nil {
+			return err
+		} else if info.Identity != identity {
+			return engineOther(rec)
+		}
 	}
 	if rec.ContainerImage != "" {
 		removeImage(ctx, r, be, rec.ContainerImage)
@@ -796,7 +864,7 @@ func (r *Runner) Terminal(ctx context.Context, id string, cols, rows int) (backe
 		return nil, err
 	}
 	r.touch(rec.ID)
-	return activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }}, nil
+	return activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }, end: r.addSession(rec.ID, pty)}, nil
 }
 
 // terminalCmd is the login shell of a terminal. Under gVisor the engine's
@@ -843,7 +911,7 @@ func (r *Runner) Logs(ctx context.Context, id string, tail int) (io.ReadCloser, 
 	if rec.ContainerID == "" {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return nil, err
 	}

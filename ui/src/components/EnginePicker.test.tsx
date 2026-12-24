@@ -59,14 +59,14 @@ const installing: Progress = {
 
 const ENGINES = '/api/v1/nodes/n1/api/v1/engines'
 
-function renderPicker(routes: Routes) {
+function renderPicker(routes: Routes, props: { remote?: boolean } = {}) {
   const calls = mockFetch(routes)
   const client = new ApiClient({ getToken: () => 't' })
   const me = { context: 'local' as const, version: 'test' }
   const state = { client, me, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
   render(
     <AppContext.Provider value={state}>
-      <EnginePicker nodeId="n1" />
+      <EnginePicker nodeId="n1" {...props} />
     </AppContext.Provider>,
   )
   return calls
@@ -112,6 +112,27 @@ describe('EnginePicker', () => {
     expect(within(b).getByText('Built-in runtime: off (set by the node)')).toBeTruthy()
     expect(within(b).queryByText('Not available on this machine')).toBeNull()
     expect(within(b).queryByRole('button', { name: 'Details' })).toBeNull()
+  })
+
+  it('shows the dens in another engine and connects to its last endpoint', async () => {
+    const own = 'unix:///run/first/docker.sock'
+    const running = docker({ status: 'running', detail: undefined, help: undefined, endpoint: 'unix:///var/run/docker.sock' })
+    const calls = renderPicker({
+      [`GET ${ENGINES}`]: () => json(200, [{ ...running, other_engines: [{ dens: 2, endpoint: own }, { dens: 1 }] }, builtin()]),
+      [`POST ${ENGINES}/docker`]: () => json(200, { ...running, endpoint: own }),
+    })
+    const note = await within(await screen.findByRole('article', { name: 'Docker' })).findByTestId('engine-others')
+    expect(note.textContent).toContain('2 dens are in another engine. Its last endpoint was:' + own)
+    expect(note.textContent).toContain('1 den is in another engine. Knoll does not know its endpoint.')
+    fireEvent.click(within(note).getByRole('button', { name: 'Use this endpoint' }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ action: 'refresh', endpoint: own }))
+  })
+
+  it('tells a user of another node to ask its operator', async () => {
+    renderPicker({ [`GET ${ENGINES}`]: () => json(200, [docker({ status: 'running', other_engines: [{ dens: 2 }] }), builtin()]) }, { remote: true })
+    const note = await screen.findByTestId('engine-others')
+    expect(note.textContent).toContain('2 dens are in another engine. Ask the operator of the node to select that engine.')
+    expect(within(note).queryByRole('button')).toBeNull()
   })
 
   it('runs Use Built-in from the Docker card on the builtin engine', async () => {

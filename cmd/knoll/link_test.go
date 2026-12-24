@@ -266,8 +266,9 @@ func TestLostLinksWithoutServer(t *testing.T) {
 	r = must(t, runCLI(t, home, "", "link", "rm", "gone", "--yes"))
 	wantText(t, r.stderr, []string{"next `knoll serve` deletes the dens"}, nil)
 	r = must(t, runCLI(t, home, "", "link", "ls"))
-	wantText(t, r.stdout, []string{"removed: the next start"}, []string{"Knoll keeps the dens"})
-	if r := runCLI(t, home, "", "link", "rm", "gone", "--yes"); r.err == nil || !strings.Contains(r.err.Error(), "already removed") {
+	wantText(t, r.stdout, []string{"removed: the next start of `knoll serve` with the engine of the dens deletes them", "knoll den rm --forget"}, []string{"Knoll keeps the dens"})
+	if r := runCLI(t, home, "", "link", "rm", "gone", "--yes"); r.err == nil || !strings.Contains(r.err.Error(), "already removed") ||
+		!strings.Contains(r.err.Error(), "when the engine that has their containers is in use") || !strings.Contains(r.err.Error(), "knoll den rm --forget") {
 		t.Fatalf("a second rm = %v", r.err)
 	}
 	if r := runCLI(t, home, "", "link", "move-dens", "gone", "--local", "--yes"); r.err == nil || !strings.Contains(r.err.Error(), "Start `knoll serve`") {
@@ -344,7 +345,7 @@ func TestLostLinksOldServer(t *testing.T) {
 // has the proof of the removal, and it gives no cause, because it does not know one.
 func TestLinkRmSaysThatDensStay(t *testing.T) {
 	s := newSignOut(t)
-	const note = "The next start of `knoll serve` deletes them."
+	const note = "The next start of `knoll serve` deletes them, when the engine that has the containers is in use. If that engine is gone, run `knoll den rm --forget <den>`."
 	if r := must(t, s.run("", "link", "rm", "la1", "--yes")); r.stderr != "" {
 		t.Fatalf("no den stays, but rm says %q", r.stderr)
 	}

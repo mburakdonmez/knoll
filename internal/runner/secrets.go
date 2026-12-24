@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,7 +107,7 @@ func validateSecretRefs(refs []model.SecretRef) error {
 }
 
 // SetSecrets is PUT /api/v1/dens/{id}/secrets: it replaces the attached
-// secrets. They apply on the next start. An empty list detaches them all.
+// secrets. They apply on the next start. An empty list detaches them all. A den elsewhere allows only a detach.
 func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecretsRequest) (model.Den, error) {
 	if err := validateSecretRefs(req.Secrets); err != nil {
 		return model.Den{}, err
@@ -121,13 +122,22 @@ func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecrets
 	if err != nil {
 		return model.Den{}, err
 	}
+	attaches := slices.ContainsFunc(req.Secrets, func(ref model.SecretRef) bool { return !slices.Contains(rec.Secrets, ref) })
+	if rec.EngineOther && attaches {
+		return model.Den{}, engineOther(rec)
+	}
 	if len(req.Secrets) == 0 {
 		rec.Secrets, rec.SecretsGrant, rec.SecretsBy = nil, "", ""
 	} else {
 		rec.Secrets = append([]model.SecretRef(nil), req.Secrets...)
 		rec.SecretsGrant, rec.SecretsBy = grant, user
 	}
-	if err := r.store.Update(ctx, rec); err != nil {
+	saved, err := r.store.Get(ctx, id) // rec can have a state that is only for the caller (list)
+	if err != nil {
+		return model.Den{}, err
+	}
+	saved.Secrets, saved.SecretsGrant, saved.SecretsBy = rec.Secrets, rec.SecretsGrant, rec.SecretsBy
+	if err := r.store.Update(ctx, saved); err != nil {
 		return model.Den{}, err
 	}
 	r.log.Info("den secrets changed", "den", rec.ID, "secrets", len(rec.Secrets))
@@ -472,9 +482,9 @@ func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string
 	return false, nil
 }
 
-// reinjectEngine checks the dens of an engine that answers again after
-// it was down (the engine may have restarted). Callers hold engineMu.
-func (r *Runner) reinjectEngine(ctx context.Context, engine string, be backend.Backend) {
+// engineBack puts the secrets back into the dens of an engine that answers again after it was down or another one was
+// in use (it may have restarted), and deletes the secret files whose time is over. Callers hold engineMu.
+func (r *Runner) engineBack(ctx context.Context, engine, identity string, be backend.Backend) {
 	recs, err := r.store.List(ctx)
 	if err != nil {
 		r.log.Warn("list dens for secrets", "engine", engine, "err", err)
@@ -482,9 +492,10 @@ func (r *Runner) reinjectEngine(ctx context.Context, engine string, be backend.B
 	}
 	mine := recs[:0]
 	for _, rec := range recs {
-		if rec.Engine == engine {
+		if rec.Engine == engine && homeIdentity(rec) == identity {
 			mine = append(mine, rec)
 		}
 	}
 	r.scheduleReinject(be, mine)
+	r.scheduleSecretSweep(be, mine)
 }

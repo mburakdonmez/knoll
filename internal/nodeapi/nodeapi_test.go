@@ -104,6 +104,11 @@ func TestBadBodies(t *testing.T) {
 		}
 	}
 	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("DELETE", "/api/v1/dens/0123456789ab?forget=maybe", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("forget=maybe: status %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
 	big := strings.NewReader(`{"shell":"` + strings.Repeat("a", maxJSONBody) + `"}`)
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/dens/0123456789ab/exec", big))
 	if rec.Code != http.StatusRequestEntityTooLarge || errorBody(t, rec).Code != model.ErrBadRequest {

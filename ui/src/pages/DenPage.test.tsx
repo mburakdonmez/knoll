@@ -39,6 +39,12 @@ const running: Recording = {
   started_at: new Date().toISOString(),
 }
 
+it('tells what to do for a den whose container is in another engine', async () => {
+  renderPage(false, { state: 'stopped', error: 'The container of this den is in another engine.', engine_other: true })
+  const note = await screen.findByText('The container of this den is in another engine.')
+  expect(note.getAttribute('role')).toBe('status')
+})
+
 function renderPage(recording: boolean, over: Partial<Den> = {}) {
   const calls = mockFetch({
     [`GET ${B}`]: () => json(200, den({ recording, ...over })),

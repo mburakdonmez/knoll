@@ -48,9 +48,10 @@ type fakeBackend struct {
 	// loadDelay > 0: a load reads the whole stream, sends "loaded" to
 	// imageWaiting, then tags after the delay whatever its context says.
 	loadDelay time.Duration
-	// A build adds buildMakes (refs, or "sha256:" ids of untagged layers) and
-	// buildConts before it blocks, then fails with buildErr when set.
+	// A build adds buildMakes (refs, or "sha256:" ids of untagged layers) and buildConts before it blocks, names the
+	// layers and the containers in its output, then fails with buildErr when set. The containers go soon after its end.
 	buildMakes []string
+	children   map[string]string // image id -> the image built on it
 	buildConts []backend.Container
 	buildErr   error
 	untagged   map[string]time.Time // untagged image id -> created
@@ -89,6 +90,11 @@ type fakeBackend struct {
 	loadHook func(f *fakeBackend)
 	// loadGate runs outside mu when a load starts; the func it returns runs when the load ends.
 	loadGate func() func()
+	infos    int // Info calls
+	// newIdentity gives another identity at each Info call, as Podman does.
+	newIdentity bool
+	// listed, stopped and removed run outside mu at the end of a List, and of a Stop and a Remove that worked.
+	listed, stopped, removed func()
 }
 
 type fakeContainer struct {
@@ -118,13 +124,16 @@ type fakeCommit struct {
 	Pause, Running bool
 }
 
+// newFake is an engine with its own identity.
 func newFake() *fakeBackend {
 	return &fakeBackend{
-		info:       backend.EngineInfo{Engine: "fake", OS: "linux", Arch: "amd64", Runtimes: []string{"runc", "runsc"}, NCPU: 4, MemoryBytes: 8 << 30},
+		info: backend.EngineInfo{Engine: "fake", OS: "linux", Arch: "amd64", Runtimes: []string{"runc", "runsc"}, NCPU: 4, MemoryBytes: 8 << 30,
+			Identity: "engine-" + randomHex(4)},
 		images:     map[string]bool{},
 		conts:      map[string]*fakeContainer{},
 		volumes:    map[string]map[string]string{},
 		untagged:   map[string]time.Time{},
+		children:   map[string]string{},
 		created:    map[string]time.Time{},
 		imageFiles: map[string]fakeTree{},
 		imageArch:  map[string]string{},
@@ -137,10 +146,15 @@ func (f *fakeBackend) Name() string { return "fake" }
 func (f *fakeBackend) Info(context.Context) (backend.EngineInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.infos++
 	if f.infoErr != nil {
 		return backend.EngineInfo{}, f.infoErr
 	}
-	return f.info, nil
+	info := f.info
+	if f.newIdentity {
+		info.Identity = "engine-" + randomHex(4)
+	}
+	return info, nil
 }
 
 func (f *fakeBackend) ImageExists(_ context.Context, ref string) (bool, error) {
@@ -169,13 +183,17 @@ func (f *fakeBackend) AllImages(context.Context) ([]backend.Image, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []backend.Image
+	seen := map[string]bool{}
 	for ref, ok := range f.images {
-		if ok {
-			out = append(out, backend.Image{ID: f.idLocked(ref), Tags: []string{ref}, Size: fakeImageSize, Created: f.created[ref]})
+		if id := f.idLocked(ref); ok && !seen[id] {
+			seen[id] = true
+			out = append(out, backend.Image{ID: id, Tags: f.tagsLocked(id), Size: fakeImageSize, Created: f.created[ref]})
 		}
 	}
 	for id, at := range f.untagged {
-		out = append(out, backend.Image{ID: id, Created: at})
+		if !seen[id] {
+			out = append(out, backend.Image{ID: id, Created: at})
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -185,9 +203,24 @@ func (f *fakeBackend) idLocked(ref string) string {
 	return cmp.Or(f.ids[ref], "sha256:"+ref)
 }
 
+// tagsLocked are the tags of image id.
+func (f *fakeBackend) tagsLocked(id string) []string {
+	var out []string
+	for ref, ok := range f.images {
+		if ok && f.idLocked(ref) == id {
+			out = append(out, ref)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (f *fakeBackend) TagImage(_ context.Context, source, ref string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.images[source] {
+		source = f.idLocked(source)
+	}
 	if source == "sha256:"+ref {
 		delete(f.ids, ref)
 	} else {
@@ -219,34 +252,37 @@ func (f *fakeBackend) usedLocked(id, ref string) string {
 	return ""
 }
 
+// RemoveImageID refuses an image with more than one tag, with a container or with a child, as docker does without force.
 func (f *fakeBackend) RemoveImageID(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	ref, tagged := strings.CutPrefix(id, "sha256:")
-	tagged = tagged && f.images[ref]
-	if _, ok := f.untagged[id]; !ok && !tagged {
+	tags := f.tagsLocked(id)
+	if _, ok := f.untagged[id]; !ok && len(tags) == 0 {
 		return fmt.Errorf("%w: image %s", backend.ErrNotFound, id)
 	}
-	if !tagged {
-		ref = ""
+	if c := f.usedLocked(id, strings.Join(tags, " ")); c != "" || len(tags) > 1 {
+		return fmt.Errorf("%w: image %s has the tags %v and the container %q", backend.ErrConflict, id, tags, c)
 	}
-	if c := f.usedLocked(id, ref); c != "" {
-		return fmt.Errorf("%w: image %s is used by container %s", backend.ErrConflict, id, c)
+	if child := f.children[id]; child != "" && (len(f.tagsLocked(child)) > 0 || !f.untagged[child].IsZero()) {
+		return fmt.Errorf("%w: image %s has the child %s", backend.ErrConflict, id, child)
 	}
 	delete(f.untagged, id)
-	if tagged {
+	for _, ref := range tags {
 		delete(f.images, ref)
+		delete(f.ids, ref)
 	}
 	return nil
 }
 
+// RemoveImage removes only the tag of an image that has another one.
 func (f *fakeBackend) RemoveImage(_ context.Context, ref string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.images[ref] {
 		return fmt.Errorf("%w: image %s", backend.ErrNotFound, ref)
 	}
-	if c := f.usedLocked("sha256:"+ref, ref); c != "" {
+	id := f.idLocked(ref)
+	if c := f.usedLocked(id, ref); c != "" && len(f.tagsLocked(id)) == 1 {
 		return fmt.Errorf("%w: image %s is used by container %s", backend.ErrConflict, ref, c)
 	}
 	delete(f.images, ref)
@@ -293,19 +329,34 @@ func (f *fakeBackend) BuildImage(ctx context.Context, ref string, ctxTar io.Read
 		return err
 	}
 	f.mu.Lock()
-	lines := f.buildLines
+	lines := slices.Clone(f.buildLines)
+	parent := ""
 	for _, m := range f.buildMakes {
-		if strings.HasPrefix(m, "sha256:") {
+		id := m
+		if hex, ok := strings.CutPrefix(m, "sha256:"); ok {
 			f.untagged[m] = time.Now()
+			lines = append(lines, "---> "+hex[:12])
 		} else {
 			f.images[m] = true
+			id = f.idLocked(m)
 		}
+		f.children[parent] = id
+		parent = id
 	}
-	for _, c := range f.buildConts {
+	conts := f.buildConts
+	for _, c := range conts {
 		f.conts[c.ID] = &fakeContainer{Container: c}
+		lines = append(lines, "---> Running in "+c.ID[:12])
 	}
 	buildErr := f.buildErr
 	f.mu.Unlock()
+	defer time.AfterFunc(50*time.Millisecond, func() { // ForceRemove of dockerd, also after a cancel
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, c := range conts {
+			delete(f.conts, c.ID)
+		}
+	})
 	for _, l := range lines {
 		if progress != nil {
 			progress(backend.ImageProgress{Status: l})
@@ -328,7 +379,12 @@ func (f *fakeBackend) BuildImage(ctx context.Context, ref string, ctxTar io.Read
 // fake archive: the image ref on the first line, then any bytes. A blocked
 // load has tagged its image, like a load cut halfway; it stops when the
 // reader fails, as dockerd does when the upload breaks.
-func (f *fakeBackend) LoadImage(ctx context.Context, archive io.Reader, _ func(backend.ImageProgress)) error {
+func (f *fakeBackend) LoadImage(ctx context.Context, archive io.Reader, progress func(backend.ImageProgress)) error {
+	named := func(line string) {
+		if progress != nil {
+			progress(backend.ImageProgress{Status: line})
+		}
+	}
 	f.mu.Lock()
 	gate := f.loadGate
 	f.mu.Unlock()
@@ -385,7 +441,9 @@ func (f *fakeBackend) LoadImage(ctx context.Context, archive io.Reader, _ func(b
 		f.images[ref] = true
 		f.untagged["sha256:loadlayer"] = time.Now()
 		f.mu.Unlock()
+		named("Loaded image ID: sha256:loadlayer")
 	}
+	named("Loaded image: " + ref)
 	return nil
 }
 
@@ -413,7 +471,7 @@ func (f *fakeBackend) Create(_ context.Context, spec backend.Spec) (string, erro
 		vols = append(vols, v.Name)
 	}
 	f.conts[id] = &fakeContainer{
-		Container: backend.Container{ID: id, Name: spec.Name, Image: spec.Image, ImageID: "sha256:" + spec.Image, Labels: spec.Labels,
+		Container: backend.Container{ID: id, Name: spec.Name, Image: spec.Image, ImageID: f.idLocked(spec.Image), Labels: spec.Labels,
 			Env: spec.Env, Runtime: spec.Runtime, Status: "created", CreatedAt: time.Now(), Volumes: vols},
 		spec:    spec,
 		files:   files,
@@ -500,8 +558,12 @@ func (f *fakeBackend) Stop(ctx context.Context, id string, _ time.Duration) erro
 		return backend.ErrNotFound
 	}
 	c.Running, c.Status = false, "exited"
+	stopped := f.stopped
 	f.mu.Unlock()
 	f.killListeners(id)
+	if stopped != nil {
+		stopped()
+	}
 	return nil
 }
 
@@ -512,8 +574,12 @@ func (f *fakeBackend) Remove(_ context.Context, id string) error {
 		return backend.ErrNotFound
 	}
 	delete(f.conts, id)
+	removed := f.removed
 	f.mu.Unlock()
 	f.killListeners(id)
+	if removed != nil {
+		removed()
+	}
 	return nil
 }
 
@@ -539,6 +605,9 @@ func (f *fakeBackend) Inspect(_ context.Context, id string) (backend.Container, 
 
 func (f *fakeBackend) List(_ context.Context, labels map[string]string) ([]backend.Container, error) {
 	f.mu.Lock()
+	if f.listed != nil {
+		defer f.listed() // after the unlock
+	}
 	defer f.mu.Unlock()
 	f.lists++
 	var out []backend.Container
@@ -558,7 +627,10 @@ func (f *fakeBackend) List(_ context.Context, labels map[string]string) ([]backe
 	return out, nil
 }
 
-func (f *fakeBackend) RemoveVolumes(_ context.Context, labels map[string]string) error {
+func (f *fakeBackend) RemoveVolumes(ctx context.Context, labels map[string]string) error {
+	if err := ctx.Err(); err != nil {
+		return err // as the client of a real engine
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for name, l := range f.volumes {

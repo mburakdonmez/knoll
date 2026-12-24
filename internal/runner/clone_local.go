@@ -71,7 +71,7 @@ func (r *Runner) runCloneLocal(ctx context.Context, report func(*model.Progress)
 
 func (r *Runner) cloneLocalSteps(ctx context.Context, clone store.Record, p clonePlanned, run *cloneRun, d *cloneData, steps *cloneSteps) error {
 	dir := store.CloneLocal
-	_, dstBE, _, err := r.engineBackend(ctx, p.engine)
+	dstBE, err := r.cloneBackend(ctx, d, p.engine, d.TargetHome, clone.ID)
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func (r *Runner) snapshotSource(ctx context.Context, clone store.Record, run *cl
 	if src.ContainerID == "" {
 		return nil, conflict("den %s has no container", src.Name)
 	}
-	_, srcBE, _, err := r.engineBackend(ctx, d.SourceEngine)
+	srcBE, err := r.denBackend(ctx, src)
 	if err != nil {
 		return nil, err
 	}
@@ -252,6 +252,9 @@ func (r *Runner) snapshotSource(ctx context.Context, clone store.Record, run *cl
 	if err != nil {
 		return snap, err
 	}
+	if errors.Is(serr, errSourceWaits) {
+		return snap, serr // SourceStopped stays in the journal
+	}
 	if serr != nil {
 		r.log.Warn("the source of a clone did not start again", "den", src.ID, "err", serr)
 	}
@@ -271,6 +274,10 @@ func (r *Runner) stopForClone(ctx context.Context, be backend.Backend, rec store
 	return r.store.SetState(ctx, rec.ID, model.StateStopped, "")
 }
 
+// errSourceWaits: the source of a clone did not start, because its container is not proven to be gone where Knoll
+// looked. The recovery starts it in its own engine.
+var errSourceWaits = errors.New("the source of the clone waits for its engine")
+
 // startAfterClone starts a source that a clone stopped and waits until it
 // is ready. The caller holds the lock of the source.
 func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec store.Record) error {
@@ -283,6 +290,11 @@ func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec st
 	}
 	if err == nil {
 		err = r.waitReady(ctx, be, rec)
+	}
+	if errors.Is(err, backend.ErrNotFound) {
+		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
+			return errors.Join(errSourceWaits, gerr)
+		}
 	}
 	if err != nil {
 		_ = r.store.SetState(ctx, rec.ID, model.StateError, "the start after a clone failed: "+err.Error())
@@ -306,7 +318,7 @@ func (r *Runner) stageHome(ctx context.Context, snap *snapshot, cloneID string, 
 	if err := r.putPhase(ctx, cloneID, snap.src.ID, dir, d.phase, d); err != nil {
 		return err
 	}
-	labels := map[string]string{backend.LabelNode: r.nodeID, labelClone: cloneID}
+	labels := helperLabels(map[string]string{backend.LabelNode: r.nodeID, labelClone: cloneID})
 	id, err := snap.srcBE.Create(ctx, backend.Spec{
 		Name: "knoll-clone-" + cloneID + "-stage", Image: snap.image, Labels: labels, Helper: true,
 		Entrypoint: []string{"/bin/true"}, Cmd: []string{},
@@ -358,12 +370,7 @@ func (r *Runner) createCloneContainer(ctx context.Context, be backend.Backend, c
 	if home {
 		spec.Volumes = []backend.Volume{{Name: homeVolume(clone.ID), Target: knollHome, NoCopy: true}}
 	}
-	id, err := be.Create(ctx, spec)
-	if err != nil {
-		return fmt.Errorf("create the clone container: %w", err)
-	}
-	clone.ContainerID = id
-	return r.store.Update(ctx, *clone)
+	return r.createContainer(ctx, be, clone, spec)
 }
 
 // startClone starts the clone container and waits until it is ready: the
@@ -414,24 +421,25 @@ func (r *Runner) copyImage(ctx context.Context, from, to backend.Backend, ref st
 	if err != nil {
 		return err
 	}
+	var out jobOutput
 	err = func() error {
 		rc, err := from.SaveImage(ctx, ref)
 		if err != nil {
 			return fmt.Errorf("save %s: %w", ref, err)
 		}
 		defer rc.Close()
-		return loadStream(ctx, to, rc, ref, moved)
+		return loadStream(ctx, to, rc, ref, &out, moved)
 	}()
 	if err != nil {
-		r.img.undo(to, before, ref)
+		r.img.undo(to, before, ref, &out)
 	}
 	return err
 }
 
 // loadStream loads a docker save archive and checks that ref is there. As
 // loadFile, a cancel stops the upload and the caller undoes the load.
-func loadStream(ctx context.Context, be backend.Backend, archive io.Reader, ref string, moved func(int64)) error {
-	if err := be.LoadImage(context.WithoutCancel(ctx), &countingReader{ctx: ctx, r: archive, moved: moved}, nil); err != nil {
+func loadStream(ctx context.Context, be backend.Backend, archive io.Reader, ref string, out *jobOutput, moved func(int64)) error {
+	if err := be.LoadImage(context.WithoutCancel(ctx), &countingReader{ctx: ctx, r: archive, moved: moved}, out.add); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

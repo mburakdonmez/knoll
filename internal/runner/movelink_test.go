@@ -256,7 +256,7 @@ func TestAdoptedDenHasItsLog(t *testing.T) {
 	if _, err := r.ActivityScope(next, a.ID); Code(err) != model.ErrNotFound {
 		t.Fatalf("the other team reads the log of a den that it does not have: %v", err)
 	}
-	if got := logTexts(t, r, old, a.ID); !slices.Equal(got, []string{"den.start"}) {
+	if got := logTexts(t, r, old, a.ID); !slices.Equal(got, []string{"den.start", "den.adopt"}) { // newest first
 		t.Fatalf("the old team reads %v", got)
 	}
 	if got := logTexts(t, r, ctx, a.ID); !slices.Contains(got, "den.move") {

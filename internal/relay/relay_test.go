@@ -286,6 +286,7 @@ type fakeNode struct {
 	next    int
 	lastHdr http.Header
 	calls   []string // "METHOD path" of den sub-resource calls
+	deletes []string // request URIs of the deletes of a den
 	reports []activityCall
 	rfb     []*rfbSession
 	app     string                          // TCP address the port tunnels reach; "": echo
@@ -411,6 +412,7 @@ func (f *fakeNode) handler() http.Handler {
 		if _, ok := den(w, r); ok {
 			f.mu.Lock()
 			delete(f.dens, r.PathValue("id"))
+			f.deletes = append(f.deletes, r.URL.RequestURI())
 			f.mu.Unlock()
 			w.WriteHeader(204)
 		}

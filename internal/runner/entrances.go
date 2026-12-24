@@ -83,6 +83,7 @@ type entrance struct {
 	conns                  map[io.Closer]struct{}
 	active                 int       // TCP connections in flight
 	retryAt                time.Time // a dead listener starts again after this
+	kicks                  int       // kickEntrances calls for this entrance
 	gone                   bool
 
 	bytesIn, bytesOut atomic.Int64
@@ -130,6 +131,7 @@ func (r *Runner) kickEntrances(id string) {
 	for _, e := range r.ents.byID {
 		if id == "" || e.ListenDen == id || e.TargetDen == id {
 			e.retryAt = time.Time{}
+			e.kicks++
 		}
 	}
 	r.ents.mu.Unlock()
@@ -519,7 +521,7 @@ func (r *Runner) listenEntrance(ctx context.Context, e *entrance) (waiting strin
 	if rec.State != model.StateRunning {
 		return fmt.Sprintf("Den %s is %s", rec.Name, rec.State), nil
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return "", err
 	}
@@ -814,10 +816,16 @@ func (r *Runner) CreateEntrance(ctx context.Context, listenID string, req model.
 	if err != nil {
 		return model.Entrance{}, err
 	}
+	if err := r.notElsewhere(ctx, listen); err != nil {
+		return model.Entrance{}, err
+	}
 	targetName := ""
 	if req.Node == "" {
 		target, err := r.visibleRec(ctx, req.Den)
 		if err != nil {
+			return model.Entrance{}, err
+		}
+		if err := r.notElsewhere(ctx, target); err != nil {
 			return model.Entrance{}, err
 		}
 		if target.LinkID != listen.LinkID {
@@ -960,6 +968,11 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 	e, listen, err := r.findEntrance(ctx, listenID, eid)
 	if err != nil {
 		return model.Entrance{}, err
+	}
+	if p.Running == nil || *p.Running { // a stop needs no engine
+		if err := r.notElsewhere(ctx, listen); err != nil {
+			return model.Entrance{}, err
+		}
 	}
 	e.op.Lock()
 	defer e.op.Unlock()
@@ -1294,6 +1307,7 @@ func (r *Runner) syncEntrance(e *entrance) {
 	case time.Now().After(e.retryAt):
 		start = true
 	}
+	kicks := e.kicks
 	r.unlockEntrances()
 	closeAll(closers)
 	if !start {
@@ -1302,6 +1316,12 @@ func (r *Runner) syncEntrance(e *entrance) {
 	waiting, err := r.listenEntrance(ctx, e)
 	r.ents.mu.Lock()
 	switch {
+	case isEngineOther(err):
+		// Only a change of the engine helps, and that calls kickEntrances.
+		if e.kicks == kicks {
+			e.retryAt = time.Now().AddDate(100, 0, 0)
+		}
+		r.setStateLocked(node, e, model.ForwardWaiting, fmt.Sprintf("Den %s is in another engine", listen.Name))
 	case err != nil:
 		e.retryAt = time.Now().Add(entranceTick)
 		r.setStateLocked(node, e, model.ForwardError, err.Error())

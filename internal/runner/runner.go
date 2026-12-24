@@ -102,6 +102,7 @@ type Runner struct {
 	gone      map[string]goneDen   // dens deleted when they stopped, for goneKeep (see deleteStopped)
 	now       func() time.Time
 	vnc       map[string]int // den -> open VNC connections (see openVNC)
+	sessions  sessions       // open terminals and VNC connections of each den (see closeSessions)
 	metrics   *metrics
 	act       *activity.Log
 
@@ -119,6 +120,8 @@ type Runner struct {
 	dockerEndpoint string                 // persisted custom Docker endpoint
 	docker         dockerProbe
 	dockerPin      string            // while a gVisor job restarts Docker: the only endpoint that the Docker probe tries
+	wanted         wantedEndpoint    // the Docker endpoint that Knoll goes back to when it answers again (wantLocked)
+	wantedAt       time.Time         // the last try of wanted
 	isolation      map[string]string // persisted default isolation per engine (runc, runsc)
 	gv             gvisorCache       // gVisor driver of the Docker engine
 
@@ -189,14 +192,14 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		jobs:    cfg.Jobs,
 		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, now: time.Now,
 		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{},
-		vnc: map[string]int{}, metrics: newMetrics(),
+		vnc: map[string]int{}, sessions: sessions{}, metrics: newMetrics(),
 	}
 	r.initEntrances()
 	if r.jobs == nil {
 		r.jobs, r.ownJobs = jobs.New(nodeID), true
 	}
 	for _, id := range engineIDs {
-		r.conns[id] = &engineConn{id: id, live: &liveBackend{}, reconciled: map[string]bool{}}
+		r.conns[id] = &engineConn{id: id, reconciled: map[string]bool{}}
 	}
 	r.img = newImageManager(r)
 	if err := r.loadEngineChoice(); err != nil {
@@ -308,11 +311,12 @@ func (r *Runner) Close() error {
 	}
 	r.wg.Wait()
 	r.closePortConns("", 0, "", "", ReasonStopped)
-	errs := []error{r.store.Close(), r.act.Close()}
+	r.engineMu.Lock()
 	for _, c := range r.conns {
-		errs = append(errs, c.live.Close())
+		c.use(nil)
 	}
-	return errors.Join(errs...)
+	r.engineMu.Unlock()
+	return errors.Join(r.store.Close(), r.act.Close())
 }
 
 // cancelJobs cancels the active jobs in ids. An auto image update that did
@@ -382,10 +386,11 @@ func (r *Runner) Info(ctx context.Context) (model.NodeInfo, error) {
 	if r.cfg.Updater != nil {
 		ni.Update = r.cfg.Updater.NodeUpdate()
 	}
-	counts, err := r.engineCounts(ctx)
+	recs, err := r.list(ctx)
 	if err != nil {
 		return ni, err
 	}
+	counts := engineCounts(ctx, recs)
 	ready := r.readyEngines(ctx)
 	r.engineMu.Lock()
 	ni.DefaultEngine = r.defaultEngineLocked(ctx)

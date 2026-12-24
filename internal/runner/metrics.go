@@ -74,11 +74,11 @@ func (r *Runner) attachedEngines(ctx context.Context) []liveEngine {
 	var out []liveEngine
 	for _, id := range engineIDs {
 		c := r.conns[id]
-		if !c.live.attached() {
+		if c.be == nil {
 			continue
 		}
 		if info, err := r.infoLocked(ctx, c); err == nil {
-			out = append(out, liveEngine{id: id, be: c.live, info: info, endpoint: c.host})
+			out = append(out, liveEngine{id: id, be: c.be, info: info, endpoint: c.host})
 		}
 	}
 	return out
@@ -167,7 +167,7 @@ func (r *Runner) collect(ctx context.Context) {
 		}
 		// A den that started after the last list.
 		for _, rec := range recs {
-			if rec.Engine == e.id && rec.State == model.StateRunning && rec.ContainerID != "" && !running[e.id][rec.ContainerID] {
+			if rec.Engine == e.id && rec.HomeEngine == e.info.Identity && rec.State == model.StateRunning && rec.ContainerID != "" && !running[e.id][rec.ContainerID] {
 				running[e.id][rec.ContainerID] = true
 				jobs = append(jobs, &statsJob{be: e.be, cid: rec.ContainerID})
 			}
@@ -252,7 +252,7 @@ func (r *Runner) denContainers(ctx context.Context, e liveEngine, now time.Time)
 	if !at.IsZero() && now.Sub(at) < metricsListEvery && now.Sub(at) >= 0 {
 		return conts, true
 	}
-	conts, err := e.be.List(ctx, r.nodeLabels())
+	conts, err := listDens(ctx, e.be, r.nodeLabels())
 	if err != nil {
 		r.log.Debug("metrics: list containers", "engine", e.id, "err", err)
 		return nil, false
@@ -468,10 +468,12 @@ func (c *vncConn) Close() error {
 // openVNC wraps a VNC connection of den id: each write is a use of the
 // den, and the connection counts in vncClients until it closes.
 func (r *Runner) openVNC(id string, conn net.Conn) net.Conn {
+	end := r.addSession(id, conn)
 	r.mu.Lock()
 	r.vnc[id]++
 	r.mu.Unlock()
 	return &vncConn{activeConn: activeConn{Conn: conn, touch: func() { r.touch(id) }}, done: func() {
+		end()
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.vnc[id]--; r.vnc[id] <= 0 {

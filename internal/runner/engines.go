@@ -15,6 +15,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/engine"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
 	"github.com/mburakdonmez/knoll/internal/update"
 )
 
@@ -88,12 +89,31 @@ func knownEngine(id string) bool { return slices.Contains(engineIDs, id) }
 // usable at the same time.
 type engineConn struct {
 	id         string
-	live       *liveBackend // stable for the life of the runner; swapped on reconnect
-	host       string       // endpoint of the attached backend
+	be         backend.Backend // the connection in use, nil without one; see use
+	host       string          // endpoint of the connection in use, or of the last one
 	info       *backend.EngineInfo
 	infoAt     time.Time
 	err        error           // why the engine is not ready
-	reconciled map[string]bool // endpoints already reconciled
+	identity   string          // of the engine that answered last; "": it has none
+	saved      [2]string       // the identity and endpoint in the store (engine_endpoints)
+	reconciled map[string]bool // engines already reconciled, by key
+}
+
+// use replaces the connection (nil: none) and closes the one before. A call that holds that one ends in its engine.
+func (c *engineConn) use(be backend.Backend) {
+	old := c.be
+	c.be = be
+	if old != nil && old != be {
+		old.Close()
+	}
+}
+
+// key names the engine that answered last: its identity, or its endpoint when it has none.
+func (c *engineConn) key() string {
+	if c.identity != "" {
+		return "identity " + c.identity
+	}
+	return "endpoint " + c.host
 }
 
 // dockerProbe is the last result of looking for a Docker engine.
@@ -104,7 +124,14 @@ type dockerProbe struct {
 	source     string
 	isolations []string
 	detail     string
-	denied     bool // a socket exists but the user may not use it
+	denied     bool             // a socket exists but the user may not use it
+	missed     docker.Candidate // the first selected endpoint that did not answer
+}
+
+// wantedEndpoint is a Docker endpoint that Knoll goes back to. host "" is none.
+type wantedEndpoint struct {
+	host  string
+	named bool // docker.Candidate.Named: Knoll goes there also when the engine in use has dens
 }
 
 func errNoRuntime() error { return errorf(model.ErrUnavailable, msgNoRuntime) }
@@ -160,7 +187,7 @@ func (r *Runner) loadEngineChoice() error {
 
 // probeDockerLocked looks for a Docker engine. It returns a backend when one
 // answers (the caller owns it). A failed probe is cached for dockerProbeTTL
-// unless force is set. Callers hold engineMu.
+// unless force is set. A probe whose ctx ended says nothing, so it is not cached. Callers hold engineMu.
 func (r *Runner) probeDockerLocked(ctx context.Context, force bool) (backend.Backend, error) {
 	if !force && !r.docker.at.IsZero() && time.Since(r.docker.at) < dockerProbeTTL && !r.docker.found {
 		return nil, errors.New(r.docker.detail)
@@ -171,9 +198,15 @@ func (r *Runner) probeDockerLocked(ctx context.Context, force bool) (backend.Bac
 	if r.dockerPin != "" {
 		cands = pinCandidates(cands, r.dockerPin)
 	}
+	miss := func(c docker.Candidate) {
+		if c.Selected && p.missed.Host == "" {
+			p.missed = c
+		}
+	}
 	for _, c := range cands {
 		be, err := r.deps.dial(c.Host)
 		if err != nil {
+			miss(c)
 			tried = append(tried, fmt.Sprintf("%s (%s): %v", c.Host, c.Source, err))
 			continue
 		}
@@ -186,6 +219,10 @@ func (r *Runner) probeDockerLocked(ctx context.Context, force bool) (backend.Bac
 			return be, nil
 		}
 		be.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		miss(c)
 		if strings.Contains(err.Error(), "permission denied") {
 			p.denied = true
 		}
@@ -198,6 +235,97 @@ func (r *Runner) probeDockerLocked(ctx context.Context, force bool) (backend.Bac
 	}
 	r.docker = p
 	return nil, errors.New(p.detail)
+}
+
+// wantedRetry is how often Knoll tries the wanted Docker endpoint again. Tests make it shorter.
+var wantedRetry = 30 * time.Second
+
+// wantLocked sets the endpoint that Knoll goes back to (mayGoBackLocked) after a probe: the selected endpoint that did
+// not answer, else lost, the one that was in use and stopped answering ("": none). Callers hold engineMu.
+func (r *Runner) wantLocked(lost string) {
+	switch host := r.docker.host; {
+	case r.docker.missed.Host != "":
+		r.wanted = wantedEndpoint{host: r.docker.missed.Host, named: r.docker.missed.Named}
+	case r.wanted.host == host:
+		r.wanted = wantedEndpoint{}
+	case lost != "" && lost != host:
+		r.wanted = wantedEndpoint{host: lost}
+	}
+}
+
+// mayGoBackLocked reports whether Knoll can go to the wanted endpoint now: a runtime job of Docker is for the engine in
+// use, and only an endpoint that the user named for Knoll takes it away from an engine with dens. Callers hold engineMu.
+func (r *Runner) mayGoBackLocked(c *engineConn) bool {
+	if r.wanted.host == "" || c.be == nil || r.dockerPin != "" {
+		return false
+	}
+	if _, busy := r.runtimeJob(model.EngineDocker); busy {
+		return false
+	}
+	return r.wanted.named || !r.hasDensLocked(c)
+}
+
+// hasDensLocked reports whether the engine in use is the home engine of a den, or can be it, or whether a creation
+// runs there. Callers hold engineMu.
+func (r *Runner) hasDensLocked(c *engineConn) bool {
+	recs, err := r.store.List(r.ctx)
+	if err != nil {
+		return true
+	}
+	creating := r.creatingDens()
+	return slices.ContainsFunc(recs, func(rec store.Record) bool {
+		switch home := homeIdentity(rec); {
+		case home != "":
+			return home == c.identity
+		case rec.Engine != c.id:
+			return false
+		}
+		return creating[rec.ID] || c.identity == "" && !neverCreated(rec)
+	})
+}
+
+// retryWantedLocked goes back to the wanted Docker endpoint when it answers again. The try runs without engineMu: an
+// endpoint that does not answer must not hold up other calls. Callers hold engineMu.
+func (r *Runner) retryWantedLocked(c *engineConn) {
+	if time.Since(r.wantedAt) < wantedRetry || !r.mayGoBackLocked(c) {
+		return
+	}
+	done, ok := r.track()
+	if !ok {
+		return
+	}
+	r.wantedAt = time.Now()
+	host := r.wanted.host
+	go func() {
+		defer done()
+		r.tryWanted(c, host)
+	}()
+}
+
+func (r *Runner) tryWanted(c *engineConn, host string) {
+	be, err := r.deps.dial(host)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, probeTimeout)
+	info, err := be.Info(ctx)
+	cancel()
+	if err != nil {
+		be.Close()
+		return
+	}
+	r.engineMu.Lock()
+	defer r.engineMu.Unlock()
+	if r.wanted.host != host || !r.mayGoBackLocked(c) {
+		be.Close() // something changed during the try
+		return
+	}
+	r.log.Info("the Docker endpoint from before answers again", "endpoint", host, "before", c.host)
+	r.docker = dockerProbe{at: time.Now(), found: true, host: host, source: "the endpoint from before", isolations: usableIsolations(info)}
+	r.gv = gvisorCache{}
+	r.wanted = wantedEndpoint{}
+	r.attachLocked(c, host, be)
+	_, _ = r.infoLocked(r.ctx, c) // reconciles now
 }
 
 // pinCandidates keeps only the candidate of host, the Docker engine that a gVisor job restarts:
@@ -215,13 +343,14 @@ func pinCandidates(cands []docker.Candidate, host string) []docker.Candidate {
 func (r *Runner) connectLocked(ctx context.Context, c *engineConn) error {
 	switch c.id {
 	case model.EngineDocker:
-		if c.live.attached() {
+		if c.be != nil {
 			return nil
 		}
 		be, err := r.probeDockerLocked(ctx, false)
 		if err != nil {
 			return err
 		}
+		r.wantLocked(c.host) // it had a connection before: that endpoint stopped answering
 		r.attachLocked(c, r.docker.host, be)
 		return nil
 	case model.EngineBuiltin:
@@ -232,7 +361,7 @@ func (r *Runner) connectLocked(ctx context.Context, c *engineConn) error {
 		if err != nil {
 			return fmt.Errorf("built-in engine: %w", err)
 		}
-		if c.host == host && c.live.attached() {
+		if c.host == host && c.be != nil {
 			return nil
 		}
 		be, err := r.dialBuiltin(host)
@@ -246,17 +375,17 @@ func (r *Runner) connectLocked(ctx context.Context, c *engineConn) error {
 }
 
 func (r *Runner) attachLocked(c *engineConn, host string, be backend.Backend) {
-	if c.host != host || !c.live.attached() {
+	if c.host != host || c.be == nil {
 		r.log.Info("engine attached", "engine", c.id, "endpoint", host)
 		r.engineConnected(c.id)
 	}
 	c.host, c.info = host, nil
-	c.live.set(be)
+	c.use(be)
 }
 
 // detachLocked drops the backend of c, for example after it stopped answering.
 func (r *Runner) detachLocked(c *engineConn) {
-	c.live.set(nil)
+	c.use(nil)
 	c.info = nil
 	if c.id == model.EngineDocker {
 		r.docker = dockerProbe{}
@@ -264,33 +393,82 @@ func (r *Runner) detachLocked(c *engineConn) {
 }
 
 // infoLocked returns the cached info of engine c, refreshed every
-// engineInfoTTL. The first answer per endpoint reconciles the store with it.
+// engineInfoTTL. The first answer of each engine reconciles the store with it. When the engine in use stopped
+// answering, it connects one more time: only when no engine answers then, the engine is down.
 func (r *Runner) infoLocked(ctx context.Context, c *engineConn) (backend.EngineInfo, error) {
-	if c.info != nil && c.live.attached() && time.Since(c.infoAt) < engineInfoTTL {
+	if c.info != nil && c.be != nil && time.Since(c.infoAt) < engineInfoTTL {
 		return *c.info, nil
 	}
-	if err := r.connectLocked(ctx, c); err != nil {
-		c.info, c.err = nil, err
-		return backend.EngineInfo{}, err
+	if c.id == model.EngineDocker {
+		r.retryWantedLocked(c)
 	}
-	info, err := c.live.Info(ctx)
-	if err != nil {
+	var info backend.EngineInfo
+	for try := 1; ; try++ {
+		err := r.connectLocked(ctx, c)
+		if err != nil && ctx.Err() != nil {
+			return backend.EngineInfo{}, ctx.Err()
+		}
+		if err != nil {
+			c.info, c.err = nil, err
+			return backend.EngineInfo{}, err
+		}
+		if info, err = stableInfo(ctx, c.be, c.identity); err == nil {
+			break
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return backend.EngineInfo{}, ctx.Err() // the caller went away: this says nothing about the engine
+		}
 		r.log.Warn("engine stopped answering", "engine", c.id, "endpoint", c.host, "err", err)
 		r.detachLocked(c)
 		c.err = err
-		return backend.EngineInfo{}, err
-	}
-	wasDown := c.err != nil
-	c.info, c.infoAt, c.err = &info, time.Now(), nil
-	if !c.reconciled[c.host] {
-		if err := r.reconcile(ctx, c.id, c.live); err != nil {
-			return info, fmt.Errorf("reconcile: %w", err)
+		if try > 1 || ctx.Err() != nil {
+			return backend.EngineInfo{}, err
 		}
-		c.reconciled[c.host] = true
-	} else if wasDown {
-		r.reinjectEngine(ctx, c.id, c.live)
+	}
+	wasDown, before := c.err != nil, c.identity
+	c.info, c.infoAt, c.err, c.identity = &info, time.Now(), nil, info.Identity
+	r.saveEndpointLocked(ctx, c)
+	switched := before != c.identity && len(c.reconciled) > 0
+	if switched {
+		r.log.Warn("another engine answers for this runtime: the dens of the engine before wait for it", "engine", c.id, "endpoint", c.host)
+	}
+	if !c.reconciled[c.key()] {
+		if err := r.reconcile(ctx, c.id, c.be, info.Identity); err != nil {
+			if errors.Is(err, errEngineChanged) {
+				c.info = nil
+			}
+			r.log.Warn("compare the dens with an engine", "engine", c.id, "endpoint", c.host, "err", err)
+			return info, &reconcileError{err}
+		}
+		c.reconciled[c.key()] = true
+	} else if wasDown || switched {
+		r.engineBack(ctx, c.id, c.identity, c.be)
+	}
+	if switched { // the dens and the clones that waited for this engine
+		r.kickEntrances("")
+		r.recoverClonesSoon()
 	}
 	return info, nil
+}
+
+// reconcileError: the engine answers, but Knoll could not compare its dens with it.
+type reconcileError struct{ err error }
+
+func (e *reconcileError) Error() string { return "reconcile: " + e.err.Error() }
+func (e *reconcileError) Unwrap() error { return e.err }
+
+// saveEndpointLocked keeps the endpoint of the Docker engine in use, so that Engines can tell where it was when
+// another one is in use. The user cannot select an endpoint of the built-in engine.
+func (r *Runner) saveEndpointLocked(ctx context.Context, c *engineConn) {
+	now := [2]string{c.identity, c.host}
+	if c.id != model.EngineDocker || c.identity == "" || c.saved == now {
+		return
+	}
+	if err := r.store.SetEngineEndpoint(ctx, c.identity, c.host); err != nil {
+		r.log.Warn("save the endpoint of an engine", "engine", c.id, "err", err)
+		return
+	}
+	c.saved = now
 }
 
 // defaultEngineLocked is the engine new dens use: the chosen default,
@@ -317,6 +495,8 @@ func (r *Runner) defaultEngine() string {
 // engineBackend returns the backend and info of a ready engine; id "" is the
 // default engine. It fails with not_found for an unknown id, 503 when the
 // node has no engine at all, and 409 engine_not_ready when id does not answer.
+// The backend is the connection in use now. A call or a job that holds it stays with that engine, also when Knoll
+// goes to another one before its end.
 func (r *Runner) engineBackend(ctx context.Context, id string) (string, backend.Backend, backend.EngineInfo, error) {
 	r.engineMu.Lock()
 	defer r.engineMu.Unlock()
@@ -334,9 +514,25 @@ func (r *Runner) engineBackend(ctx context.Context, id string) (string, backend.
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return id, nil, backend.EngineInfo{}, ctx.Err()
 		}
+		if re := (*reconcileError)(nil); errors.As(err, &re) {
+			return id, nil, backend.EngineInfo{}, &Error{Code: model.ErrConflict, Detail: model.DetailEngineNotReady, Engine: id, answers: true,
+				Message: fmt.Sprintf("The %s runtime answers, but Knoll could not read its dens. Try again.", engineName(id))}
+		}
 		return id, nil, backend.EngineInfo{}, engineNotReady(id, "The %s runtime is not running. Start it in Runtimes.", engineName(id))
 	}
-	return id, c.live, info, nil
+	return id, c.be, info, nil
+}
+
+// engineBackendNow is engineBackend for a delete: it does not use the saved result of a look that found no Docker
+// engine, because that engine can answer again.
+func (r *Runner) engineBackendNow(ctx context.Context, id string) (backend.Backend, error) {
+	r.engineMu.Lock()
+	if !r.docker.found {
+		r.docker.at = time.Time{}
+	}
+	r.engineMu.Unlock()
+	_, be, _, err := r.engineBackend(ctx, id)
+	return be, err
 }
 
 // readyEngines returns the info of every engine that answers, by id.
@@ -354,7 +550,12 @@ func (r *Runner) readyEngines(ctx context.Context) map[string]backend.EngineInfo
 
 // Engines lists the engine options of this node (GET /api/v1/engines).
 func (r *Runner) Engines(ctx context.Context) ([]model.Engine, error) {
-	counts, err := r.engineCounts(ctx)
+	recs, err := r.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts := engineCounts(ctx, recs)
+	others, err := r.otherEngines(ctx, recs)
 	if err != nil {
 		return nil, err
 	}
@@ -365,18 +566,14 @@ func (r *Runner) Engines(ctx context.Context) ([]model.Engine, error) {
 	}
 	es := r.enginesLocked(ctx)
 	for i := range es {
-		es[i].Dens = counts[es[i].ID]
+		es[i].Dens, es[i].OtherEngines = counts[es[i].ID], others[es[i].ID]
 	}
 	return es, nil
 }
 
-// engineCounts counts the visible dens per engine. Running counts only
-// dens whose engine answers.
-func (r *Runner) engineCounts(ctx context.Context) (map[string]model.DenCounts, error) {
-	recs, err := r.list(ctx)
-	if err != nil {
-		return nil, err
-	}
+// engineCounts counts the visible dens of recs (from list) per engine. Running
+// counts only dens whose engine answers.
+func engineCounts(ctx context.Context, recs []store.Record) map[string]model.DenCounts {
 	out := map[string]model.DenCounts{}
 	for _, rec := range recs {
 		if !visible(ctx, rec) {
@@ -389,13 +586,13 @@ func (r *Runner) engineCounts(ctx context.Context) (map[string]model.DenCounts, 
 		}
 		out[rec.Engine] = c
 	}
-	return out, nil
+	return out
 }
 
 func (r *Runner) enginesLocked(ctx context.Context) []model.Engine {
 	def := r.defaultEngineLocked(ctx)
 	dc := r.conns[model.EngineDocker]
-	if !dc.live.attached() {
+	if dc.be == nil {
 		if be, err := r.probeDockerLocked(ctx, false); err == nil {
 			be.Close()
 		}
@@ -444,7 +641,7 @@ func (r *Runner) enginesLocked(ctx context.Context) []model.Engine {
 		b.AutoUpdate = &model.EngineAutoUpdate{On: r.engineAutoUpdateOn(), Last: r.lastGVisorUpdate()}
 		b.Actions = append(slices.Clone(b.Actions), model.EngineActionSetAutoUpdate)
 	}
-	if bc := r.conns[model.EngineBuiltin]; b.Status == model.EngineRunning && bc.live.attached() && bc.info != nil {
+	if bc := r.conns[model.EngineBuiltin]; b.Status == model.EngineRunning && bc.be != nil && bc.info != nil {
 		b.DefaultIsolation = effectiveIsolation(r.isolationDefaultLocked(model.EngineBuiltin), *bc.info)
 		if len(usableIsolations(*bc.info)) > 1 {
 			b.Actions = append(slices.Clone(b.Actions), model.EngineActionSetIsolation)
@@ -454,7 +651,7 @@ func (r *Runner) enginesLocked(ctx context.Context) []model.Engine {
 	if r.docker.found {
 		d.Status, d.Endpoint, d.Isolations = model.EngineRunning, r.docker.host, r.docker.isolations
 		var info *backend.EngineInfo
-		if dc.live.attached() && dc.info != nil {
+		if dc.be != nil && dc.info != nil {
 			info = dc.info
 			d.Isolations = usableIsolations(*info)
 			d.DefaultIsolation = effectiveIsolation(r.isolationDefaultLocked(model.EngineDocker), *info)
@@ -595,6 +792,9 @@ func (r *Runner) dockerAction(ctx context.Context, req model.EngineActionRequest
 		if be != nil {
 			be.Close()
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if req.Action == model.EngineActionRefresh && req.Endpoint == "" {
 			r.detachLocked(r.conns[model.EngineDocker])
 			return nil // the status says not_found with the detail
@@ -616,8 +816,29 @@ func (r *Runner) dockerAction(ctx context.Context, req model.EngineActionRequest
 			return err
 		}
 	}
-	r.attachLocked(r.conns[model.EngineDocker], r.docker.host, be)
+	c := r.conns[model.EngineDocker]
+	if req.Endpoint != "" {
+		r.wanted = wantedEndpoint{} // the user selected an endpoint
+	} else {
+		lost := ""
+		if c.host != r.docker.host && !answers(ctx, c.be) {
+			lost = c.host
+		}
+		r.wantLocked(lost)
+	}
+	r.attachLocked(c, r.docker.host, be)
 	return nil
+}
+
+// answers reports whether the engine behind be answers. nil does not.
+func answers(ctx context.Context, be backend.Backend) bool {
+	if be == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	_, err := be.Info(ctx)
+	return err == nil
 }
 
 // setDefaultLocked persists the default engine. Dens of other engines are
@@ -706,18 +927,25 @@ func (r *Runner) cancelRuntimeJobs(ctx context.Context, id string) bool {
 	return found
 }
 
-// denBackend returns the backend of the engine a den runs on, or a
-// conflict that names the engine when it does not answer.
-func (r *Runner) denBackend(ctx context.Context, b model.Den) (backend.Backend, error) {
-	_, be, _, err := r.engineBackend(ctx, b.Engine)
+// denBackend returns the backend of the engine that has the container of a den. It
+// answers a conflict that names the engine when it does not answer, and 409
+// engine_other when the container is in another engine. Every call that uses a den takes its backend here.
+func (r *Runner) denBackend(ctx context.Context, rec store.Record) (backend.Backend, error) {
+	_, be, info, err := r.engineBackend(ctx, rec.Engine)
 	if err != nil {
 		if Code(err) == model.ErrNotFound || Code(err) == model.ErrUnavailable {
-			return nil, conflict("den %s runs on the unknown runtime %q", b.Name, b.Engine)
+			return nil, conflict("den %s runs on the unknown runtime %q", rec.Name, rec.Engine)
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, engineNotReady(b.Engine, "den %s runs on the %s runtime, which is not running. Start it in Runtimes.", b.Name, engineName(b.Engine))
+		if e := (*Error)(nil); errors.As(err, &e) && e.answers {
+			return nil, err
+		}
+		return nil, engineNotReady(rec.Engine, "den %s runs on the %s runtime, which is not running. Start it in Runtimes.", rec.Name, engineName(rec.Engine))
 	}
-	return be, nil
+	if r.isCreating(rec.ID) {
+		return be, nil // the caller sees the state creating
+	}
+	return be, r.checkHome(ctx, be, info.Identity, rec)
 }

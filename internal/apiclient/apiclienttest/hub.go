@@ -330,6 +330,23 @@ func (h *Hub) handler() http.Handler {
 		writeJSON(w, 200, b)
 	}))
 	mux.HandleFunc("DELETE /api/v1/nodes/{node}/api/v1/dens/{id}", h.denCall("delete", func(w http.ResponseWriter, r *http.Request, b *model.Den) {
+		// An older node ignores forget and deletes the den.
+		v, set := h.rec.versions[b.NodeID]
+		if !set || model.HasFeature(v, nil, model.FeatureDenForget) {
+			forget := r.URL.Query().Get("forget") == "true"
+			if forget {
+				h.denCalls[len(h.denCalls)-1] = "forget " + b.ID
+			}
+			if b.EngineOther && !forget {
+				writeErrorDetail(w, 409, model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineOther, Engine: b.Engine,
+					Message: "den " + b.Name + ": " + b.Error})
+				return
+			}
+			if forget && !b.EngineOther {
+				writeError(w, 409, model.ErrConflict, "den "+b.Name+" is not in another engine")
+				return
+			}
+		}
 		list := h.dens[b.NodeID]
 		for i := range list {
 			if list[i] == b {

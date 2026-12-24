@@ -788,6 +788,35 @@ func (l *Log) MarkDeleted(id string) {
 	}
 }
 
+// Deleted reports whether the den of a log is deleted (MarkDeleted).
+func (l *Log) Deleted(id string) bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	b := l.dens[id]
+	return b != nil && !b.deleted.IsZero()
+}
+
+// Restore takes back MarkDeleted for a den that is there again. The entries and the settings stay.
+func (l *Log) Restore(id string) {
+	if !l.Deleted(id) {
+		return
+	}
+	err := l.do(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE dens SET deleted_at = 0 WHERE id = ?`, id); err != nil {
+			return err
+		}
+		l.mu.Lock()
+		if b := l.dens[id]; b != nil {
+			b.deleted = time.Time{}
+		}
+		l.mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		l.log.Warn("cannot use the activity log of a den again", "den", id, "err", err)
+	}
+}
+
 // SetDefaults changes the node defaults.
 func (l *Log) SetDefaults(req model.ActivitySettingsRequest) (model.ActivitySettings, error) {
 	d, err := apply(l.Defaults(), req)

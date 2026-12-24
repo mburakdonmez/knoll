@@ -60,6 +60,7 @@ type fakeNode struct {
 	closed bool
 	home   string // its knoll.db has the dens that the API made
 	down   bool   // the engine does not answer: a delete fails
+	other  bool   // another engine is in use: a delete fails
 	// moveErr fails a move. onDelete runs in each delete of a den, before the den goes.
 	moveErr  error
 	onDelete func()
@@ -136,6 +137,11 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.down {
 			w.WriteHeader(409)
 			json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineNotReady}})
+			return
+		}
+		if f.other {
+			w.WriteHeader(409)
+			json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineOther}})
 			return
 		}
 		if f.onDelete != nil {

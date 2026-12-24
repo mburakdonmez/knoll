@@ -263,7 +263,7 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 				if err := server.RemoveLink(ctx, home, insecure || insecureEnv(), args[0]); err != nil {
 					return err
 				}
-				defer fmt.Fprintln(cmd.ErrOrStderr(), "The next `knoll serve` deletes the dens of this link.")
+				defer fmt.Fprintln(cmd.ErrOrStderr(), "The next `knoll serve` deletes the dens of this link, when the engine that has their containers is in use.")
 			}
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"removed": args[0]})
@@ -306,7 +306,8 @@ func noteWaitingDens(ctx context.Context, cmd *cobra.Command, hub *apiclient.Cli
 		id, them := visible(l.ID), pronoun(l.Dens)
 		next := fmt.Sprintf("Knoll keeps %s as a lost link. To delete %s, run `knoll link rm %s`.", them, them, id)
 		if l.Removed {
-			next = "The next start of `knoll serve` deletes " + them + "."
+			next = "The next start of `knoll serve` deletes " + them + ", when the engine that has the containers is in use. " +
+				"If that engine is gone, run `knoll den rm --forget <den>`."
 		}
 		fmt.Fprintln(cmd.ErrOrStderr(), densOfLink(l.Dens, "link "+id)+next)
 	}
@@ -329,7 +330,7 @@ func printLostLinks(w io.Writer, lost []model.LostLink) {
 	for _, l := range lost {
 		status := "lost: Knoll keeps the dens"
 		if l.Removed {
-			status = "removed: the next start of `knoll serve` deletes the dens"
+			status = "removed: the next start of `knoll serve` with the engine of the dens deletes them"
 		}
 		fmt.Fprintf(tw, "%s\t%d\t%s\n", visible(l.ID), l.Dens, status)
 	}
@@ -339,6 +340,7 @@ To keep the dens, restore the config.json that has the link, or move them:
   knoll link move-dens <lost id> --to <link id>
   knoll link move-dens <lost id> --local
 To delete the dens: knoll link rm <lost id>
+If the engine with their containers is gone: knoll den rm --forget <den>
 `)
 }
 

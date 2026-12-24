@@ -61,7 +61,7 @@ func (r *Runner) ExportDen(ctx context.Context, id string, live bool) (*DenExpor
 	if err != nil {
 		return nil, err
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -85,8 +85,12 @@ func (r *Runner) ExportDen(ctx context.Context, id string, live bool) (*DenExpor
 			"The export of %s needs about %d MB in the Knoll folder of this node; %d MB are free.", rec.Name, need>>20, free>>20)}
 	}
 	exportID := newID()
+	home, err := r.identityInUse(ctx, rec.Engine)
+	if err != nil {
+		return nil, err
+	}
 	d := cloneData{Name: rec.Name, SourceEngine: rec.Engine, TargetEngine: rec.Engine, LinkID: rec.LinkID,
-		Mode: "stop", RootFS: model.RootFSKeep, HomeVolume: src.HomeVolume}
+		Mode: "stop", RootFS: model.RootFSKeep, HomeVolume: src.HomeVolume, HomesKnown: true, SourceHome: home, TargetHome: home}
 	if live || rec.DeleteOnStop {
 		d.Mode = "live"
 	}

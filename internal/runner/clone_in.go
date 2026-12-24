@@ -121,6 +121,14 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 	if _, err := r.store.Get(ctx, m.CloneID); err == nil {
 		return model.Den{}, nil, conflict("a den with the id %s exists on this node", m.CloneID)
 	}
+	if forgotten, err := r.store.Forgotten(ctx, m.CloneID); err != nil {
+		return model.Den{}, nil, err
+	} else if forgotten {
+		return model.Den{}, nil, conflict("the id %s is the id of a den that was removed from Knoll only, and can come back", m.CloneID)
+	}
+	if r.act.Known(m.CloneID) {
+		return model.Den{}, nil, conflict("the id %s is the id of a deleted den whose activity log this node keeps", m.CloneID)
+	}
 	ports, err := checkCloneManifest(m)
 	if err != nil {
 		return model.Den{}, nil, err
@@ -170,7 +178,7 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 			Image: m.Den.Image, State: model.StateCreating, Resources: p.res, CreatedAt: time.Now().UTC(),
 			Labels: userLabels(labels), DeleteOnStop: m.Den.DeleteOnStop,
 		},
-		Env: m.Env, Managed: m.Managed,
+		Env: m.Env, Managed: m.Managed, HomeEngine: homeNone,
 	}
 	if m.RootFS == model.RootFSKeep {
 		rec.ContainerImage = cmp.Or(retag, m.ImageRef)
@@ -188,7 +196,8 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 		}
 	}
 	setLink(ctx, &rec)
-	d := cloneData{Name: rec.Name, TargetEngine: p.engine, LinkID: link, RootFS: m.RootFS, HomeVolume: m.HomeVolume, CommitRef: m.ImageRef}
+	d := cloneData{Name: rec.Name, TargetEngine: p.engine, LinkID: link, RootFS: m.RootFS, HomeVolume: m.HomeVolume, CommitRef: m.ImageRef,
+		HomesKnown: true, TargetHome: p.info.Identity}
 	raw, _ := json.Marshal(d)
 	row := store.Clone{ID: rec.ID, SourceID: m.Source, Direction: store.CloneIn, Phase: phasePrepared, Data: raw}
 	ictx, cancel := context.WithCancel(r.ctx)
@@ -349,7 +358,7 @@ func (r *Runner) receiveSection(ctx context.Context, in *cloneIn, id, name strin
 // receiveRaw stores the plain bytes src of section name. want (an import) is the size and SHA-256
 // that the bytes must have: the image loads only after that check, and a home that differs fails.
 func (r *Runner) receiveRaw(ctx context.Context, in *cloneIn, id, name string, src io.Reader, want *model.CloneSection) (model.CloneSection, error) {
-	_, be, _, err := r.engineBackend(ctx, in.d.TargetEngine)
+	be, err := r.cloneBackend(ctx, &in.d, in.d.TargetEngine, in.d.TargetHome, id)
 	if err != nil {
 		return model.CloneSection{}, err
 	}
@@ -399,10 +408,14 @@ func (r *Runner) receiveRaw(ctx context.Context, in *cloneIn, id, name string, s
 	return s, nil
 }
 
-// retagImage moves the loaded image of an import from the tag of its archive to the tag of the den.
-func retagImage(ctx context.Context, be backend.Backend, from, to string) error {
+// retagImage moves the loaded image of an import from the tag of its archive to the tag of the den, in the engine with
+// this identity.
+func retagImage(ctx context.Context, be backend.Backend, identity, from, to string) error {
 	if err := be.TagImage(ctx, from, to); err != nil {
 		return fmt.Errorf("tag %s: %w", to, err)
+	}
+	if err := stillEngine(ctx, be, identity); err != nil {
+		return err
 	}
 	if err := be.RemoveImage(ctx, from); err != nil && !errors.Is(err, backend.ErrNotFound) {
 		return fmt.Errorf("remove the tag %s: %w", from, err)
@@ -464,17 +477,18 @@ func (r *Runner) loadCloneImage(ctx context.Context, be backend.Backend, archive
 	if err != nil {
 		return err
 	}
-	err = loadStream(ctx, be, f, ref, func(int64) {})
+	var out jobOutput
+	err = loadStream(ctx, be, f, ref, &out, func(int64) {})
 	if err == nil {
-		err = r.restoreTags(ctx, be, tags, a, ref)
+		err = r.restoreTags(ctx, be, before.identity, tags, a, ref)
 	}
 	if err == nil && retag != "" {
-		if err = retagImage(ctx, be, ref, retag); err != nil {
+		if err = retagImage(ctx, be, before.identity, ref, retag); err != nil {
 			_ = be.RemoveImage(context.WithoutCancel(ctx), retag)
 		}
 	}
 	if err != nil {
-		r.img.undo(be, before, ref)
+		r.img.undo(be, before, ref, &out)
 		return err
 	}
 	return nil
@@ -607,7 +621,7 @@ func (r *Runner) compareSections(in *cloneIn, f model.CloneFinish) error {
 }
 
 func (r *Runner) startCloneIn(ctx context.Context, in *cloneIn, id string) (store.Record, error) {
-	_, be, _, err := r.engineBackend(ctx, in.d.TargetEngine)
+	be, err := r.cloneBackend(ctx, &in.d, in.d.TargetEngine, in.d.TargetHome, id)
 	if err != nil {
 		return store.Record{}, err
 	}
@@ -698,15 +712,17 @@ func (r *Runner) endCloneIn(id, reason string) {
 // recoverIn removes an incoming clone that did not finish.
 func (r *Runner) recoverIn(ctx context.Context, row store.Clone, d *cloneData) error {
 	if row.Phase != phaseFinished {
-		_, be, _, err := r.engineBackend(ctx, d.TargetEngine)
+		be, err := r.recoverBackend(ctx, d, d.TargetEngine, d.TargetHome, row.ID)
 		if err != nil {
 			return err
 		}
-		if err := r.removePartialClone(ctx, be, row.ID); err != nil {
-			return err
-		}
-		if d.CommitRef != "" {
-			removeImage(ctx, r, be, d.CommitRef)
+		if be != nil {
+			if err := r.removePartialClone(ctx, be, row.ID); err != nil {
+				return err
+			}
+			if d.CommitRef != "" {
+				removeImage(ctx, r, be, d.CommitRef)
+			}
 		}
 		removeFile(r, r.cloneArchivePath(row.ID))
 	}

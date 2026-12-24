@@ -17,7 +17,8 @@ type Error struct {
 	Message string
 	Detail  string        // a model.Detail* constant, or ""
 	Kind    model.DenKind // DetailImageMissing
-	Engine  string        // DetailImageMissing, DetailEngineNotReady
+	Engine  string        // DetailImageMissing, DetailEngineNotReady, DetailEngineOther
+	answers bool          // DetailEngineNotReady: the engine answers, but its dens are not known
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -40,6 +41,12 @@ func imageMissing(engine string, kind model.DenKind, format string, args ...any)
 // engineNotReady is 409 conflict with detail engine_not_ready.
 func engineNotReady(engine string, format string, args ...any) error {
 	return &Error{Code: model.ErrConflict, Message: fmt.Sprintf(format, args...), Detail: model.DetailEngineNotReady, Engine: engine}
+}
+
+// engineOther is 409 conflict with detail engine_other: the container of rec is in another engine.
+func engineOther(rec store.Record) error {
+	return &Error{Code: model.ErrConflict, Message: fmt.Sprintf("den %s: %s", rec.Name, engineOtherText(rec)),
+		Detail: model.DetailEngineOther, Engine: rec.Engine}
 }
 
 func errorf(code, format string, args ...any) error {

@@ -48,6 +48,54 @@ func TestCreateRmStopRestartSet(t *testing.T) {
 	}
 }
 
+// rm refuses a den whose container is in another engine, and --forget is only for such a den.
+func TestRmForget(t *testing.T) {
+	hub := newHub(t)
+	const text = "the container is in another engine: knoll den rm --forget"
+	for _, id := range []string{"aaaaaaaaaaaa", deskID} {
+		hub.UpdateDen("n1", id, func(b *model.Den) { b.State, b.Error, b.EngineOther = model.StateStopped, text, true })
+	}
+	hub.AddDen("n1", model.Den{ID: jobID, Name: "job", Kind: model.KindShell, State: model.StateRunning})
+	if r := run(t, hub, "", "ls"); strings.Count(r.stdout, "stopped: in another engine ") != 2 || strings.Contains(r.stdout, text) || strings.Count(r.stderr, text) != 1 {
+		t.Fatalf("ls: %+v", r)
+	}
+	if r := run(t, hub, "", "rm", "dev"); r.err == nil || !strings.Contains(r.stderr, text) {
+		t.Fatalf("rm: %+v", r)
+	}
+	// One den that Knoll can delete does not stop the others, and it stays.
+	r := run(t, hub, "", "rm", "--forget", "dev", "job", "desk")
+	if r.err == nil || !strings.Contains(r.err.Error(), "could not remove job") || !strings.Contains(r.stdout, "Removed dev (aaaaaaaaaaaa) from Knoll only") {
+		t.Fatalf("rm --forget: %+v", r)
+	}
+	wantCalls(t, hub, "delete aaaaaaaaaaaa", "forget aaaaaaaaaaaa", "forget "+jobID, "forget "+deskID)
+	if r = run(t, hub, "", "ls"); strings.Contains(r.stdout, "dev") || !strings.Contains(r.stdout, "job") {
+		t.Fatalf("ls: %s", r.stdout)
+	}
+
+	onTerminal(t)
+	r = run(t, hub, "n\n", "rm", "--forget", "job")
+	if questions(r) != 1 {
+		t.Fatalf("question: %+v", r)
+	}
+	for _, want := range []string{"from Knoll only", "not deleted", "secret values stay in the den",
+		"If its engine is used again, the den comes back as a den of this computer only, not in the team."} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("the question has no %q: %s", want, r.stderr)
+		}
+	}
+}
+
+// An old node ignores forget and would delete the den: the CLI sends nothing.
+func TestRmForgetOnAnOldNode(t *testing.T) {
+	hub := newHub(t)
+	hub.SetNodeVersion("n1", "0.3.1")
+	r := run(t, hub, "", "rm", "--forget", "dev")
+	if r.err == nil || !strings.Contains(r.stderr, "needs Knoll v"+model.NodeFeatureSince[model.FeatureDenForget]) {
+		t.Fatalf("rm --forget on an old node: %+v", r)
+	}
+	wantCalls(t, hub)
+}
+
 // An old node would keep the den: the CLI refuses --rm and creates nothing.
 func TestCreateRmOnAnOldNode(t *testing.T) {
 	hub := newHub(t)

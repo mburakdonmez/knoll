@@ -36,6 +36,10 @@ type Record struct {
 	// ContainerImage is the image the container runs when it is not Image:
 	// the commit image of a clone (knoll-clone/<id>:<tag>). Delete removes it.
 	ContainerImage string
+	// HomeEngine is the identity (backend.EngineInfo.Identity) of the engine that has the
+	// container; "" when it is not known, for example for a den of Knoll 0.3.1. The runner
+	// also saves words for a den without a container (internal/runner/home.go).
+	HomeEngine string
 }
 
 // Store is safe for concurrent use.
@@ -70,7 +74,8 @@ CREATE TABLE IF NOT EXISTS dens (
 	secrets_grant TEXT NOT NULL DEFAULT '',
 	secrets_by   TEXT NOT NULL DEFAULT '',
 	container_image TEXT NOT NULL DEFAULT '',
-	delete_on_stop INTEGER NOT NULL DEFAULT 0
+	delete_on_stop INTEGER NOT NULL DEFAULT 0,
+	home_engine  TEXT NOT NULL DEFAULT ''
 );`
 
 const addLinkColumn = `ALTER TABLE dens ADD COLUMN link_id TEXT NOT NULL DEFAULT ''`
@@ -85,6 +90,7 @@ var migrations = []struct{ column, ddl string }{
 	{"secrets_by", `ALTER TABLE dens ADD COLUMN secrets_by TEXT NOT NULL DEFAULT ''`},
 	{"container_image", `ALTER TABLE dens ADD COLUMN container_image TEXT NOT NULL DEFAULT ''`},
 	{"delete_on_stop", `ALTER TABLE dens ADD COLUMN delete_on_stop INTEGER NOT NULL DEFAULT 0`},
+	{"home_engine", `ALTER TABLE dens ADD COLUMN home_engine TEXT NOT NULL DEFAULT ''`},
 }
 
 // Open opens or creates the database at path.
@@ -95,7 +101,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + removedLinkSchema); err != nil {
+	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + removedLinkSchema + engineEndpointSchema + forgottenSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
@@ -139,7 +145,7 @@ func migrate(db *sql.DB) error {
 // columns ends with last_active_at: Update leaves it out.
 const columns = `id, name, kind, runtime, image, managed, state, error, cpus, memory_mb, display_w, display_h,
 	vnc_password, created_at, labels, env, container_id, engine, link_id, secrets, secrets_grant, secrets_by, container_image, delete_on_stop,
-	last_active_at`
+	home_engine, last_active_at`
 
 // execer is *sql.DB or *sql.Tx.
 type execer interface {
@@ -156,7 +162,7 @@ func insert(ctx context.Context, ex execer, r Record) error {
 	if err != nil {
 		return err
 	}
-	_, err = ex.ExecContext(ctx, `INSERT INTO dens (`+columns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+	_, err = ex.ExecContext(ctx, `INSERT INTO dens (`+columns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
 	if err != nil && isUnique(err, "dens.name") {
 		return fmt.Errorf("%w: %s", ErrNameTaken, r.Name)
 	}
@@ -174,7 +180,7 @@ func (s *Store) Update(ctx context.Context, r Record) error {
 	args = args[:len(args)-1] // last_active_at
 	res, err := s.db.ExecContext(ctx, `UPDATE dens SET id=?, name=?, kind=?, runtime=?, image=?, managed=?, state=?, error=?,
 		cpus=?, memory_mb=?, display_w=?, display_h=?, vnc_password=?, created_at=?, labels=?, env=?, container_id=?, engine=?, link_id=?,
-		secrets=?, secrets_grant=?, secrets_by=?, container_image=?, delete_on_stop=?
+		secrets=?, secrets_grant=?, secrets_by=?, container_image=?, delete_on_stop=?, home_engine=?
 		WHERE id=?`, append(args, r.ID)...)
 	if err != nil {
 		if isUnique(err, "dens.name") {
@@ -204,6 +210,12 @@ func (s *Store) SetState(ctx context.Context, id string, state model.DenState, m
 // holds no lock of the den, so a full Update with its older copy could undo another change.
 func (s *Store) SetContainer(ctx context.Context, id, containerID string, state model.DenState, msg string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE dens SET container_id=?, state=?, error=? WHERE id=?`, containerID, string(state), msg, id)
+	return err
+}
+
+// SetHomeEngine changes only the home engine of a den.
+func (s *Store) SetHomeEngine(ctx context.Context, id, identity string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE dens SET home_engine=? WHERE id=?`, identity, id)
 	return err
 }
 
@@ -273,6 +285,13 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := deleteDen(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteDen(ctx context.Context, tx *sql.Tx, id string) error {
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO metric_dens
 		(id, name, kind, engine, isolation, link_id, cpus, memory_mb, deleted_at)
 		SELECT id, name, kind, engine, runtime, link_id, cpus, memory_mb, ? FROM dens WHERE id=?`, time.Now().Unix(), id); err != nil {
@@ -285,7 +304,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) Get(ctx context.Context, id string) (Record, error) {
@@ -358,7 +377,7 @@ func values(r Record) ([]any, error) {
 	return []any{r.ID, r.Name, string(r.Kind), r.Isolation, r.Image, r.Managed, string(r.State), r.Error,
 		r.Resources.CPUs, r.Resources.MemoryMB, w, h, r.VNCPassword, r.CreatedAt.UTC().Format(time.RFC3339Nano),
 		string(labels), string(env), r.ContainerID, nonEmpty(r.Engine, model.EngineDocker), r.LinkID,
-		string(secrets), r.SecretsGrant, r.SecretsBy, r.ContainerImage, r.DeleteOnStop, formatTime(r.LastActiveAt)}, nil
+		string(secrets), r.SecretsGrant, r.SecretsBy, r.ContainerImage, r.DeleteOnStop, r.HomeEngine, formatTime(r.LastActiveAt)}, nil
 }
 
 func scan(rows *sql.Rows) ([]Record, error) {
@@ -370,7 +389,7 @@ func scan(rows *sql.Rows) ([]Record, error) {
 		var w, h int
 		if err := rows.Scan(&r.ID, &r.Name, &kind, &r.Isolation, &r.Image, &r.Managed, &state, &r.Error,
 			&r.Resources.CPUs, &r.Resources.MemoryMB, &w, &h, &r.VNCPassword, &created, &labels, &env, &r.ContainerID, &r.Engine, &r.LinkID,
-			&secrets, &r.SecretsGrant, &r.SecretsBy, &r.ContainerImage, &r.DeleteOnStop, &active); err != nil {
+			&secrets, &r.SecretsGrant, &r.SecretsBy, &r.ContainerImage, &r.DeleteOnStop, &r.HomeEngine, &active); err != nil {
 			return nil, err
 		}
 		r.Kind, r.State = model.DenKind(kind), model.DenState(state)

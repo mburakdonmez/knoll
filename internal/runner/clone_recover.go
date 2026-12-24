@@ -116,12 +116,14 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 	if row.Direction == store.CloneIn {
 		return r.recoverIn(ctx, row, &d)
 	}
-	_, srcBE, _, err := r.engineBackend(ctx, d.SourceEngine)
+	srcBE, err := r.recoverBackend(ctx, &d, d.SourceEngine, d.SourceHome, row.SourceID)
 	if err != nil {
 		return err
 	}
-	if d.SourceStopped && (row.Phase == phaseSourceStopped || row.Phase == phaseSnapshotted) {
-		if err := r.restartSource(ctx, srcBE, row.SourceID); err != nil {
+	if srcBE != nil && d.SourceStopped && (row.Phase == phaseSourceStopped || row.Phase == phaseSnapshotted) {
+		if err := r.restartSource(ctx, srcBE, row.SourceID); errors.Is(err, errSourceWaits) {
+			return err
+		} else if err != nil {
 			r.log.Warn("start the source of an interrupted clone", "den", row.SourceID, "err", err)
 		}
 	}
@@ -130,14 +132,18 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 	if !done {
 		switch row.Direction {
 		case store.CloneLocal:
-			_, dstBE, _, err := r.engineBackend(ctx, d.TargetEngine)
-			if err != nil {
-				return err
+			dstBE := srcBE
+			if !sameEngine || srcBE == nil {
+				if dstBE, err = r.recoverBackend(ctx, &d, d.TargetEngine, d.TargetHome, row.ID); err != nil {
+					return err
+				}
 			}
-			if err := r.removePartialClone(ctx, dstBE, row.ID); err != nil {
-				return err
+			if dstBE != nil {
+				if err := r.removePartialClone(ctx, dstBE, row.ID); err != nil {
+					return err
+				}
 			}
-			if d.CommitRef != "" && !sameEngine {
+			if dstBE != nil && d.CommitRef != "" && !sameEngine {
 				removeImage(ctx, r, dstBE, d.CommitRef)
 			}
 		case store.CloneOut:
@@ -148,12 +154,55 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 			}
 		}
 	}
-	r.removeStage(ctx, srcBE, row.ID, &d)
-	if d.CommitRef != "" && !(row.Direction == store.CloneLocal && sameEngine && done) {
-		removeImage(ctx, r, srcBE, d.CommitRef)
+	if srcBE != nil {
+		r.removeStage(ctx, srcBE, row.ID, &d)
+		if d.CommitRef != "" && !(row.Direction == store.CloneLocal && sameEngine && done) {
+			removeImage(ctx, r, srcBE, d.CommitRef)
+		}
 	}
 	r.log.Info("clone journal ended", "clone", row.ID, "direction", row.Direction, "phase", row.Phase)
 	return r.store.DeleteClone(ctx, row.ID)
+}
+
+// cloneBackend returns the backend of engine when it is the engine of den, one side of the clone of d. The record of
+// den tells its engine. home, the identity in d, counts only for a side that has no record or no container yet. A
+// row of Knoll 0.3.1 has no identity.
+func (r *Runner) cloneBackend(ctx context.Context, d *cloneData, engine, home, den string) (backend.Backend, error) {
+	id, be, info, err := r.engineBackend(ctx, engine)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := r.store.Get(ctx, den)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	hasHome := err == nil && rec.HomeEngine != homeNone
+	if hasHome || d.HomesKnown && home != "" { // not from the cache: what follows deletes
+		if info, err = be.Info(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if hasHome {
+		if err := r.checkHome(ctx, be, info.Identity, rec); err != nil {
+			return nil, err
+		}
+	} else if d.HomesKnown && info.Identity != home {
+		return nil, &Error{Code: model.ErrConflict, Detail: model.DetailEngineOther, Engine: id,
+			Message: fmt.Sprintf("the clone uses another engine than the one that the %s runtime uses now. It waits for its engine", engineName(id))}
+	}
+	return be, nil
+}
+
+// recoverBackend is cloneBackend for the recovery. While another engine is in use, the row waits (engine_other). It
+// does not wait when the user removed den from Knoll: then the backend is nil, and that side has nothing to do.
+func (r *Runner) recoverBackend(ctx context.Context, d *cloneData, engine, home, den string) (backend.Backend, error) {
+	be, err := r.cloneBackend(ctx, d, engine, home, den)
+	if isEngineOther(err) {
+		if _, gerr := r.store.Get(ctx, den); errors.Is(gerr, store.ErrNotFound) {
+			return nil, nil
+		}
+	}
+	return be, err
 }
 
 // restartSource starts a source that an interrupted clone stopped.
@@ -170,6 +219,11 @@ func (r *Runner) restartSource(ctx context.Context, be backend.Backend, id strin
 		return nil
 	}
 	c, err := be.Inspect(ctx, rec.ContainerID)
+	if errors.Is(err, backend.ErrNotFound) {
+		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
+			return errors.Join(errSourceWaits, gerr)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -183,9 +237,14 @@ func (r *Runner) restartSource(ctx context.Context, be backend.Backend, id strin
 // removePartialClone removes a clone that did not finish: its containers,
 // volumes, image and record.
 func (r *Runner) removePartialClone(ctx context.Context, be backend.Backend, id string) error {
-	conts, err := be.List(ctx, map[string]string{backend.LabelManaged: "true", backend.LabelNode: r.nodeID, backend.LabelDen: id})
+	conts, err := listDens(ctx, be, r.denLabels(id))
 	if err != nil {
 		return err
+	}
+	if rec, err := r.store.Get(ctx, id); err == nil && len(conts) == 0 && rec.HomeEngine != "" {
+		if err := r.provenGone(ctx, be, rec); err != nil {
+			return err
+		}
 	}
 	for _, c := range conts {
 		if err := be.Remove(ctx, c.ID); err != nil && !errors.Is(err, backend.ErrNotFound) {

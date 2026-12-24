@@ -106,7 +106,17 @@ func (b *Backend) Info(ctx context.Context) (backend.EngineInfo, error) {
 		NCPU:            info.NCPU,
 		MemoryBytes:     info.MemTotal,
 		RootDir:         info.DockerRootDir,
+		Identity:        identity(info.ID, info.Driver),
 	}, nil
+}
+
+// identity joins the ID of an engine and its storage driver: dockerd loads only the containers of the storage
+// driver in use, so another driver (for example the containerd image store) is another set of containers.
+func identity(id, driver string) string {
+	if id == "" {
+		return ""
+	}
+	return id + "/" + driver
 }
 
 func normalizeArch(a string) string {

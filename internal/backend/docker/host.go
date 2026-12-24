@@ -14,6 +14,10 @@ import (
 type Candidate struct {
 	Host   string // for example unix:///var/run/docker.sock
 	Source string // where it came from, for messages
+	// Selected: the user named this endpoint, or the docker CLI uses it. The others are only places to look at.
+	Selected bool
+	// Named: the user named this endpoint for Knoll (docker_endpoint or DOCKER_HOST).
+	Named bool
 }
 
 // WindowsPipe is the default Docker endpoint on Windows.
@@ -26,14 +30,14 @@ const WindowsPipe = "npipe:////./pipe/docker_engine"
 func Candidates(custom string) []Candidate {
 	var out []Candidate
 	seen := map[string]bool{}
-	add := func(host, source string) {
-		if host != "" && !seen[host] {
-			seen[host] = true
-			out = append(out, Candidate{Host: host, Source: source})
+	add := func(c Candidate) {
+		if c.Host != "" && !seen[c.Host] {
+			seen[c.Host] = true
+			out = append(out, c)
 		}
 	}
-	add(custom, "custom endpoint")
-	add(os.Getenv("DOCKER_HOST"), "DOCKER_HOST")
+	add(Candidate{Host: custom, Source: "custom endpoint", Selected: true, Named: true})
+	add(Candidate{Host: os.Getenv("DOCKER_HOST"), Source: "DOCKER_HOST", Selected: true, Named: true})
 	home, _ := os.UserHomeDir()
 	configDir := os.Getenv("DOCKER_CONFIG")
 	if configDir == "" && home != "" {
@@ -45,16 +49,16 @@ func Candidates(custom string) []Candidate {
 			name = currentContext(configDir)
 		}
 		if name != "" && name != "default" {
-			add(contextHost(configDir, name), "docker context "+name)
+			add(Candidate{Host: contextHost(configDir, name), Source: "docker context " + name, Selected: true})
 		}
 	}
 	if runtime.GOOS == "windows" {
-		add(WindowsPipe, "Docker Desktop pipe")
+		add(Candidate{Host: WindowsPipe, Source: "Docker Desktop pipe"})
 		return out
 	}
 	for _, p := range wellKnownSockets(home) {
 		if fi, err := os.Stat(p); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			add("unix://"+p, "socket "+p)
+			add(Candidate{Host: "unix://" + p, Source: "socket " + p})
 		}
 	}
 	return out

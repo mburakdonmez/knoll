@@ -140,8 +140,11 @@ func TestPermissionMatrixThroughTunnel(t *testing.T) {
 
 	// Deleting: members delete their own dens only (team default).
 	p.tr.want(403, model.ErrForbidden, req{method: "DELETE", path: b(ob, ""), token: p.mem.Token})
-	p.tr.want(403, model.ErrForbidden, req{method: "DELETE", path: b(mb, ""), token: p.viewer.Token})
-	p.tr.want(204, "", req{method: "DELETE", path: b(mb, ""), token: p.mem.Token})
+	p.tr.want(403, model.ErrForbidden, req{method: "DELETE", path: b(mb, "") + "?forget=true", token: p.viewer.Token})
+	p.tr.want(204, "", req{method: "DELETE", path: b(mb, "") + "?forget=true", token: p.mem.Token})
+	if want := []string{"/api/v1/dens/" + mb + "?forget=true"}; !slices.Equal(p.node.deletes, want) {
+		t.Errorf("deletes on the node %v, want %v", p.node.deletes, want)
+	}
 	p.tr.want(204, "", req{method: "DELETE", path: b(ob, ""), token: p.mgr.Token})
 	if p.tr.firstTeam(p.owner.Token).Usage.Dens != 1 {
 		t.Fatalf("usage after deletes = %+v", p.tr.firstTeam(p.owner.Token).Usage)

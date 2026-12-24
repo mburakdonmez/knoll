@@ -414,10 +414,25 @@ func (a *api) get(w http.ResponseWriter, req *http.Request) {
 
 func (a *api) delete(w http.ResponseWriter, req *http.Request) {
 	id := req.PathValue("id")
+	forget := false
+	if v := req.URL.Query().Get("forget"); v != "" {
+		var err error
+		if forget, err = strconv.ParseBool(v); err != nil {
+			writeError(w, http.StatusBadRequest, model.ErrBadRequest, "forget must be true or false")
+			return
+		}
+	}
 	_, name, _ := a.r.Activity().Scope(id)
-	err := a.r.Delete(req.Context(), id)
 	e := event(req, id, model.ActivityGroupLifecycle, "den.delete")
 	e.Target, e.Text = name, "Deleted the den "+name
+	var err error
+	if forget {
+		e.Text = "Removed the den " + name + " from Knoll only: nothing in its engine is deleted"
+		e.Details = map[string]any{"forget": true}
+		err = a.r.Forget(req.Context(), id)
+	} else {
+		err = a.r.Delete(req.Context(), id)
+	}
 	a.done(e, err)
 	if err != nil {
 		a.fail(w, req, err)

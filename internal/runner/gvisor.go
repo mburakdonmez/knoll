@@ -41,11 +41,12 @@ type gvisorRecord struct {
 
 // gvisorCache is the detected gVisor driver of the Docker engine and its last config read.
 type gvisorCache struct {
-	key string
-	at  time.Time
-	d   engine.GVisorDriver
-	cfg engine.GVisorConfig
-	err error
+	key  string
+	host string // the endpoint of the engine that d is for
+	at   time.Time
+	d    engine.GVisorDriver
+	cfg  engine.GVisorConfig
+	err  error
 }
 
 func gvisorAction(action string) bool {
@@ -70,7 +71,7 @@ func (r *Runner) gvisorDriverLocked(ctx context.Context, info *backend.EngineInf
 	if r.gv.key == key && time.Since(r.gv.at) < gvisorTTL {
 		return r.gv.d, r.gv.cfg, r.gv.err
 	}
-	c := gvisorCache{key: key, at: time.Now(), d: r.deps.detectGVisor(ctx, r.deps.gvisorEnv, f)}
+	c := gvisorCache{key: key, host: f.Host, at: time.Now(), d: r.deps.detectGVisor(ctx, r.deps.gvisorEnv, f)}
 	if c.d != nil {
 		c.cfg, c.err = engine.ReadGVisorConfig(ctx, c.d)
 	}
@@ -120,7 +121,7 @@ func (r *Runner) gvisorLocked(ctx context.Context, info *backend.EngineInfo) (*m
 	if cfg.Ours {
 		actions = append(actions, model.EngineActionRemoveGVisor)
 	}
-	if cs, err := r.conns[model.EngineDocker].live.List(ctx, nil); err == nil {
+	if cs, err := r.conns[model.EngineDocker].be.List(ctx, nil); err == nil {
 		for _, c := range cs {
 			if c.Running {
 				g.Running++
@@ -151,16 +152,17 @@ func (r *Runner) enqueueGVisor(ctx context.Context, action string) (string, erro
 		return "", conflict("the Docker runtime cannot %s now", strings.ReplaceAll(action, "_", " "))
 	}
 	r.engineMu.Lock()
-	d := r.gv.d
+	d, host, identity := r.gv.d, r.gv.host, r.conns[model.EngineDocker].identity
+	same := host == r.conns[model.EngineDocker].host
 	r.engineMu.Unlock()
-	if d == nil {
+	if d == nil || !same {
 		return "", conflict("Docker changed: check the Docker runtime again")
 	}
 	j, err := r.enqueue(jobs.Spec{
 		Kind: model.JobRuntime, Title: gvisorTitle(action), Engine: model.EngineDocker, Target: action, Heavy: true,
 		Key: "runtime/" + model.EngineDocker + "/" + action,
 		Run: r.jobRun(func(ctx context.Context, report func(*model.Progress)) error {
-			return r.runGVisor(ctx, d, action, report)
+			return r.runGVisor(ctx, d, host, identity, action, report)
 		}),
 	})
 	return j.ID, err
@@ -197,8 +199,8 @@ func gvisorSteps(env *engine.GVisorEnv, d engine.GVisorDriver, action string) []
 	return append(append(steps, restart...), engine.Step{ID: "verify", Label: "Test a gVisor container", Secs: 5})
 }
 
-// runGVisor runs a gVisor action with driver d. A failure after the config change puts the old config back and restarts Docker again.
-func (r *Runner) runGVisor(ctx context.Context, d engine.GVisorDriver, action string, report func(*model.Progress)) (err error) {
+// runGVisor runs a gVisor action with driver d, made for the engine at host with this identity. A failure after the config change puts the old config back and restarts Docker again.
+func (r *Runner) runGVisor(ctx context.Context, d engine.GVisorDriver, host, identity, action string, report func(*model.Progress)) (err error) {
 	env := r.deps.gvisorEnv
 	ctx = engine.AllowRoot(ctx)
 	defer r.dropGVisorCache()
@@ -221,13 +223,21 @@ func (r *Runner) runGVisor(ctx context.Context, d engine.GVisorDriver, action st
 	// Pin the Docker probe to the engine that restarts: the wait and the check must not attach
 	// to another engine that answers meanwhile.
 	r.engineMu.Lock()
-	host := r.conns[model.EngineDocker].host // the endpoint that the driver was detected for
-	if host == "" {
-		r.engineMu.Unlock()
-		return errors.New("Docker does not answer: check the Docker runtime again")
+	c := r.conns[model.EngineDocker]
+	c.info = nil // the engine that answers now, not the cache
+	_, err = r.infoLocked(ctx, c)
+	switch {
+	case err != nil:
+		err = fmt.Errorf("Docker does not answer: check the Docker runtime again: %w", err)
+	case c.host != host || c.identity != identity:
+		err = errors.New("Knoll uses another Docker engine now than the one of this job. Nothing changed. Check the Docker runtime, then start the action again")
+	default:
+		r.dockerPin = host
 	}
-	r.dockerPin = host
 	r.engineMu.Unlock()
+	if err != nil {
+		return err
+	}
 	defer func() {
 		r.engineMu.Lock()
 		r.dockerPin = ""
@@ -408,7 +418,7 @@ func (r *Runner) testRunsc(ctx context.Context, id string) error {
 		Name:       "knoll-gvisor-check-" + newID(),
 		Image:      image,
 		Entrypoint: []string{"sleep", "120"},
-		Labels:     map[string]string{labelGVisorCheck: r.nodeID},
+		Labels:     helperLabels(map[string]string{labelGVisorCheck: r.nodeID}),
 		Runtime:    model.RuntimeRunsc,
 		Helper:     true,
 	})

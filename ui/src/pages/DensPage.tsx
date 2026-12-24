@@ -3,6 +3,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 import type { Den, DenEntry, DenState, NodeSummary, User } from '../api/types'
 import { useApp } from '../app-context'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { DeleteDenDialog } from '../components/DeleteDenDialog'
 import { ErrorNote } from '../components/ErrorNote'
 import { BoxIcon, BuiltinIcon, ContainerIcon, CpuIcon, DesktopIcon, KindIcon, MemoryIcon, PlayIcon, ShieldIcon, StopIcon, TrashIcon } from '../components/Icons'
 import { StateBadge } from '../components/StateBadge'
@@ -28,6 +29,7 @@ import {
   capName,
   startable,
   stateLabel,
+  denStateLabel,
   type GroupBy,
 } from '../lib/dens'
 import { denResources, initials, isolationName, relativeTime, shortAge, shortMemory } from '../lib/format'
@@ -251,7 +253,7 @@ export function DenTable({ groups, onChanged, teams }: { groups: DenGroup[]; onC
     ...groups.flatMap((g) => [
       g.key,
       ...g.dens.map((e) =>
-        [e.node_name, e.den.name, e.den.state, e.den.isolation, e.den.ports?.length, e.den.tags?.join(), e.den.delete_on_stop].join(),
+        [e.node_name, e.den.name, denStateLabel(e.den), e.den.isolation, e.den.ports?.length, e.den.tags?.join(), e.den.delete_on_stop].join(),
       ),
     ]),
   ].join('|')
@@ -383,24 +385,17 @@ export function DenTable({ groups, onChanged, teams }: { groups: DenGroup[]; onC
           files in it are removed. You cannot undo this.
         </p>
       </ConfirmDialog>
-      <ConfirmDialog
+      <DeleteDenDialog
         open={deleting !== null}
-        title="Delete den"
-        confirmLabel="Delete den"
-        danger
+        nodeId={deleting?.node_ref ?? ''}
+        den={deleting?.den}
+        nodeName={deleting?.node_name}
         onClose={() => setDeleting(null)}
-        onConfirm={async () => {
-          const e = deleting!
-          await client.deleteDen(e.node_ref, e.den.id)
+        onDeleted={() => {
           onChanged()
           void reloadMe().catch(() => {})
         }}
-      >
-        <p>
-          Delete <strong>{deleting?.den.name}</strong> on {deleting?.node_name}? Its container and all files in it are removed. You
-          cannot undo this.
-        </p>
-      </ConfirmDialog>
+      />
     </HubUsageContext>
   )
 }
@@ -615,7 +610,7 @@ interface Pending {
 function PowerChip({
   b,
   mayUse,
-  iconOnly,
+  iconOnly: icons,
   onStart,
   onStop,
 }: {
@@ -629,7 +624,10 @@ function PowerChip({
   // Clear the optimistic label as soon as the den leaves the state of the click.
   if (pending && pending.from !== b.state) setPending(null)
 
-  const error = b.state === 'error' ? b.error : undefined
+  const error = b.state === 'error' || b.engine_other ? b.error : undefined
+  // Nothing else in the row tells it, so this text stays also where the other states are icons.
+  const iconOnly = icons && !b.engine_other
+  const state = denStateLabel(b)
   /** The tooltip text: the state name when the chip shows the icon only, then the other lines. */
   const tip = (label: string, ...lines: (string | undefined)[]) => [iconOnly ? label : '', ...lines].filter(Boolean).join('\n')
   if (pending || b.state === 'creating') {
@@ -641,8 +639,8 @@ function PowerChip({
 
   if (!mayUse) {
     return (
-      <Tip text={tip(stateLabel(b.state), error, notAllowed('use', 'den'))}>
-        <StateBadge state={b.state} iconOnly={iconOnly} />
+      <Tip text={tip(state, error, notAllowed('use', 'den'))}>
+        <StateBadge state={b.state} label={state} iconOnly={iconOnly} />
       </Tip>
     )
   }
@@ -652,7 +650,7 @@ function PowerChip({
     if (!(await fn())) setPending(null)
   }
   const badge = (
-    <StateBadge state={b.state} iconOnly={iconOnly}>
+    <StateBadge state={b.state} label={state} iconOnly={iconOnly}>
       {startable(b) && (
         <Tip text="Start" focusable={false} className="chip-action-tip">
           <button type="button" className="chip-action" aria-label={`Start ${b.name}`} onClick={() => void run('Starting', onStart)}>
@@ -669,7 +667,7 @@ function PowerChip({
       )}
     </StateBadge>
   )
-  const text = tip(stateLabel(b.state), error)
+  const text = tip(state, error)
   return text ? (
     <Tip text={text} focusable={false}>
       {badge}

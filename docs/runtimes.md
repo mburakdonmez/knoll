@@ -55,7 +55,7 @@ The setting **Image source** (`image_source`: `release` or `build`) selects the 
 Each long task of a node is a job: a runtime install or start, an image download, load or build, and an app update download. The jobs of a node run in order. One heavy job (runtime, load, build) runs per runtime at a time. Downloads run beside them.
 
 - Open the **Jobs** panel with the button in the header. It shows the jobs of every node: running, queued, and finished in the last hour.
-- **Cancel** stops a job and removes what it made: a canceled download deletes its partial file, and a canceled build removes its images and containers.
+- **Cancel** stops a job and removes what it made: a canceled download deletes its partial file, and a canceled build removes the image layers that it made. Knoll deletes only what the job can name as its own. Containers and images that you make during the job stay, and a layer that you use or tag stays too.
 - **Retry** queues a failed or canceled job again.
 - From the CLI: `knoll job ls`, `knoll job cancel <id>`, `knoll job retry <id>`.
 
@@ -112,6 +112,36 @@ Knoll looks for a Docker engine in this order:
 If nothing answers, the Docker card shows **Not running**, buttons that open the download pages of Docker Desktop, OrbStack, Colima and Rancher Desktop, and **Use Built-in**. The arrow next to **Not running** shows the raw error, with a copy button. To use another endpoint, select the gear icon, or run `knoll runtime default docker --endpoint ...`.
 
 Docker can run dens with `runsc` only when gVisor is in that engine. Knoll can add it for you: see [Add gVisor to Docker](#add-gvisor-to-docker). Without `--overlay2=none` in the `runsc` arguments of an engine that you set up yourself, changes outside `/home/knoll` are lost when a den stops.
+
+### Dens in another engine
+
+Knoll knows which engine has the container of each den. When another engine answers, for example because `config.json` lost the custom endpoint, the containers of the dens are not there. Knoll does not read this as "removed". It keeps these dens and deletes nothing:
+
+- The den shows **In another engine**, with a text that says that its container is not in the engine that Knoll uses now. Start, stop, commands, files, settings and delete answer with the same text. You can still take access away: disable or delete a port, stop or delete an entrance, and detach secrets.
+- The Docker card shows how many dens are in another engine, and the last endpoint of that engine. `knoll runtime ls` shows the same. The endpoint shows only on the computer of the node: a team member asks the operator of the node.
+- `knoll den ls` shows `stopped: in another engine`.
+
+What to do:
+
+1. If the engine still exists, use it again. Select **Use this endpoint** on the card, or run `knoll runtime refresh docker --endpoint <endpoint>`. The dens then have their true state again. A restart of Knoll is not necessary.
+2. If the engine was reset or removed, the containers are gone. Delete the den in the UI and select **Remove from Knoll only**, or run `knoll den rm --forget <den>...` for one or more dens.
+
+**Remove from Knoll only** deletes the entry of the den in Knoll, with its ports and entrances, and closes the connections to it. It deletes no files. Secret values stay in the den, so change them at their source when that engine still exists. If its engine is used again, the den comes back as a den of this computer only, not in the team, and without its ports, entrances and stored environment. Its activity log stays, with its entries and its settings. The same applies to a den that you delete while no engine answers. Knoll refuses **Remove from Knoll only** for a den that it can delete.
+
+When the engine in use stops and another engine answers, for example during a restart of the Docker app, Knoll uses that other engine. It tries the first engine again at most every 30 seconds. When the first engine answers, Knoll does this:
+
+- **No den is in the other engine:** Knoll goes back to the first engine. The dens then have their true state again.
+- **The other engine has a den, or a den is being created there:** Knoll stays there. The Docker card shows how many dens are in the first engine. Select **Use this endpoint** to go back.
+
+Knoll does the same when the engine of the current Docker context did not answer and another engine did. To your custom endpoint and to `DOCKER_HOST`, Knoll always goes back, also when the other engine has dens. If you select an endpoint, Knoll stays there. A change of the Docker context has no effect while the engine in use answers.
+
+Knoll keeps the engine that it goes back to in memory. After a restart of Knoll, it looks for an engine in the usual order: the custom endpoint, `DOCKER_HOST`, the Docker context, then the usual sockets. If it finds the wrong engine, select **Use this endpoint** on the Docker card. An image download or build, a clone and a gVisor setup end in the engine where they started.
+
+An engine stays the same engine after a restart, an update of Docker, the setup of gVisor and a change of the socket path. It is another engine after a factory reset, and after a change of its storage driver. For example, the switch of Docker Desktop to the containerd image store hides all containers. Switch back to see them again.
+
+Podman gives no fixed identity. When a container is missing there, Knoll cannot know if it was removed, so it always says that the container is not in the engine in use.
+
+Dens from Knoll 0.3.1 and older have no saved engine. Knoll saves it when it sees their containers. If the container of such a den was removed before the update, use **Remove from Knoll only**.
 
 ### Add gVisor to Docker
 

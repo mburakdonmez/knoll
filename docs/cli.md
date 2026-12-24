@@ -252,6 +252,7 @@ knoll den start dev desk
 knoll den restart dev desk
 knoll den rm dev desk                # asks once on a terminal, then removes both
 knoll den rm dev desk --yes          # does not ask
+knoll den rm --forget dev desk       # their engine is gone: removes them from Knoll only
 ```
 
 `start`, `stop`, `restart` and `rm` take one or more dens, each by name or id:
@@ -261,6 +262,8 @@ knoll den rm dev desk --yes          # does not ask
 - A failure does not stop the command. It prints `<name>: <error>` on stderr, goes on with the next den, and ends with `could not stop <names>` and a non-zero exit code. With one name, `start`, `stop` and `restart` print only the error.
 
 `rm` asks once on a terminal and names every den that it removes. `--yes` (`-y`) skips the question. Without a terminal, `rm` removes the dens without a question, also without `--yes`, so that scripts from before this option keep working.
+
+When the container of a den is in another engine than the one that Knoll uses now, `rm` refuses and deletes nothing. `knoll runtime ls` shows the last endpoint of that engine, and the command that selects it. If that engine was reset or removed, use `--forget`. It removes only the entry of the den in Knoll and deletes no files. Secret values stay in the den. If its engine is used again, the den comes back as a den of this computer only, not in the team. It refuses a den that Knoll can delete, and it needs Knoll 0.3.2 or newer on the node. See [Dens in another engine](runtimes.md#dens-in-another-engine).
 
 A script that a person starts in a terminal has that terminal as its input. Thus `rm` asks there too, and the script waits for the answer. The question goes to stderr, so a script that hides stderr waits with no text. Add `--yes` to `rm` in such a script.
 
@@ -694,7 +697,7 @@ When `knoll serve` runs, link changes apply at once. Else the next `knoll serve`
 - `add` with a profile renews the link of the same team at the same URL, and keeps its id and dens. If the node has a link to that team at another URL, `add` stops before it changes anything. The error gives the commands for the two solutions.
 - `add` with a pairing code cannot stop there, because the code names its team only after the registration. It makes a second link, and the first link cannot connect any more. To repair the first link, sign in at its URL and run `knoll link add` with that profile.
 - `set-url` and `add` refuse an `http://` URL that is not loopback, unless you set `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`. When `knoll serve` runs, its own setting decides, and the flag of the command is not sufficient. Start `knoll serve` with `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`.
-- `rm` deletes all dens of the link, with all files in them. It shows the number of dens and asks first. `--yes` skips the question. When no `knoll serve` runs, the next start deletes the dens. When dens are still there after the command, for example because their runtime is off, the command says so. It also says if the next start deletes them, or if they stay as a [lost link](#dens-without-a-link).
+- `rm` deletes all dens of the link, with all files in them. It shows the number of dens and asks first. `--yes` skips the question. When no `knoll serve` runs, the next start deletes the dens, when the engine that has their containers is in use. When dens are still there after the command, for example because their runtime is off, the command says so. It also says if the next start deletes them, or if they stay as a [lost link](#dens-without-a-link).
 
 Tags and names of nodes and dens are kept on the relay, per team:
 
@@ -748,11 +751,11 @@ You can use these dens on this machine, but their team cannot. A den with team s
 - `move-dens` needs a running `knoll serve`. It moves all dens of the lost link, or none.
 - After a move with `--to`, the members of the new team can use the dens, with all files and recordings in them. The command asks first. `--yes` skips the question.
 - Before a move with `--to`, stop all dens of the lost link. A den that runs can have secrets of its old team in memory. If a den runs, the command moves nothing and names the dens that run. A move with `--local` also moves dens that run.
-- A move with `--to` also needs the containers of all dens. If the runtime does not know the container of a den, the den can run in another Docker engine. Set the Docker endpoint again (`knoll runtime default docker --endpoint <url>`), move the dens with `--local`, or delete the den.
+- A move with `--to` also needs the containers of all dens. If the container of a den is in another Docker engine, the den can run there. Set the Docker endpoint again (`knoll runtime default docker --endpoint <url>`), move the dens with `--local`, or remove the den with `knoll den rm --forget` when that engine is gone.
 - Knoll detaches the team secrets, and removes the den entrances that team members made. Secret values in files and in environment variables stay in the dens. Before a move with `--to`, delete such files. If an environment variable has a secret value, change this value at its source, or delete the den.
 - The new team sees only the activity after the move, and it cannot delete the activity log or change its settings. You can do both on this machine.
 - A new link to the same team gives this machine a new node token. The relay refuses the token in an older `config.json`, so a restore of that file does not connect the link. Use `move-dens --to` with the new link.
-- A lost link with the status "removed" is a link that you removed, but some of its dens are still there. The next start of `knoll serve` deletes its dens. A move keeps them.
+- A lost link with the status "removed" is a link that you removed, but some of its dens are still there. The next start of `knoll serve` deletes its dens. If their containers are in another engine, the dens wait for a start with that engine. A move keeps them.
 
 CAUTION: Knoll v0.3.1 and older delete the dens of each lost link at their start. Before you go back to such a version, move these dens with `--local`, or delete them. If you moved dens with `--to`, delete their activity logs first, because v0.3.1 shows all entries to the new team.
 

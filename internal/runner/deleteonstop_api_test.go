@@ -2,12 +2,14 @@ package runner_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/runner"
 )
 
 // The Node API of delete_on_stop: PATCH turns it off and on, restart keeps
@@ -48,6 +50,29 @@ func TestDeleteOnStopAPI(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &e)
 	if rec.Code != 404 || !strings.Contains(e.Error.Message, "deleted when it stopped") {
 		t.Fatalf("get after stop: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The client of a delete goes away after the engine removed the container. The delete ends, and the log names the caller.
+func TestDeleteWhoseClientGoesAway(t *testing.T) {
+	a := newActHarness(t)
+	b := a.create(model.CreateDenRequest{Kind: model.KindShell, Name: "dev"})
+	p := "/api/v1/dens/" + b.ID
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runner.AfterRemove(a.r, cancel)
+	req := httptest.NewRequest("DELETE", p, nil).WithContext(ctx)
+	req.RemoteAddr = "127.0.0.1:5000"
+	req.Header.Set(model.HeaderClient, "cli")
+	a.h.ServeHTTP(httptest.NewRecorder(), req)
+	if ctx.Err() == nil {
+		t.Fatal("the engine removed no container")
+	}
+	if code := a.call("GET", p, nil, nil); code != 404 {
+		t.Errorf("get after the delete: %d", code)
+	}
+	if e := a.one(b.ID, "den.delete"); e.Result != model.ActivityOK || e.Actor.Label != "CLI (local)" {
+		t.Errorf("entry %+v", e)
 	}
 }
 

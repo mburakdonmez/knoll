@@ -30,6 +30,8 @@ export const FEATURE_SINCE: Record<string, string> = {
   delete_on_stop: '0.2.29',
   /** Den archives: GET dens/{id}/export and POST /api/v1/imports. */
   den_archive: '0.3.0',
+  /** DELETE of a den with ?forget=true, Den.engine_other and Engine.other_engines. An older node deletes the den. */
+  den_forget: '0.3.2',
 }
 
 /** First Knoll version of each relay feature. */

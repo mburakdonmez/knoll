@@ -27,6 +27,26 @@ func writeContext(t *testing.T, dir, name, host string, tls bool) {
 	}
 }
 
+// The user selects docker_endpoint, DOCKER_HOST and the context of the docker CLI, and names the first two for Knoll.
+// The other sockets are only places to look at.
+func TestCandidateSelected(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", dir)
+	t.Setenv("DOCKER_CONTEXT", "dev")
+	t.Setenv("DOCKER_HOST", "unix:///run/env.sock")
+	writeContext(t, dir, "dev", "unix:///run/context.sock", false)
+	c := Candidates("unix:///run/custom.sock")
+	want := []string{"unix:///run/custom.sock", "unix:///run/env.sock", "unix:///run/context.sock"}
+	if len(c) < len(want) {
+		t.Fatalf("candidates %+v", c)
+	}
+	for i, o := range c {
+		if selected := i < len(want); o.Selected != selected || selected && o.Host != want[i] || o.Named != (i < 2) {
+			t.Errorf("candidate %d: %+v", i, o)
+		}
+	}
+}
+
 func TestResolveHost(t *testing.T) {
 	dir, err := os.MkdirTemp("", "knoll-test-*")
 	if err != nil {

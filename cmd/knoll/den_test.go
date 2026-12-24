@@ -337,6 +337,53 @@ func TestRuntimeCommands(t *testing.T) {
 	}
 }
 
+func TestRuntimeLsShowsOtherEngines(t *testing.T) {
+	hub := newHub(t)
+	hub.SetEngines("n1", []model.Engine{{ID: model.EngineDocker, Name: "Docker", Status: model.EngineRunning, Endpoint: "unix:///var/run/docker.sock",
+		OtherEngines: []model.OtherEngine{{Dens: 2, Endpoint: "unix:///run/first/docker.sock"}, {Dens: 1}}}})
+	r := runRuntime(t, hub, "ls")
+	for _, want := range []string{"2 dens in another engine than the one in use. Its last endpoint was unix:///run/first/docker.sock",
+		"knoll runtime refresh docker --endpoint unix:///run/first/docker.sock", "1 den in another engine than the one in use. Its endpoint is not known",
+		"knoll den rm --forget <den>..."} {
+		if r.err != nil || !strings.Contains(r.stdout, want) {
+			t.Fatalf("ls has no %q: %+v", want, r)
+		}
+	}
+}
+
+// The command that a user copies acts on the node that it is about, and has nothing that a shell runs.
+func TestRuntimeLsCommandForAnotherEngine(t *testing.T) {
+	hub := newHub(t)
+	hub.AddNode(model.NodeSummary{ID: "n2", Name: "linux-box", Online: true})
+	ls := func(o model.OtherEngine) string {
+		t.Helper()
+		hub.SetEngines("n2", []model.Engine{{ID: model.EngineDocker, Name: "Docker", Status: model.EngineRunning, Endpoint: "unix:///var/run/docker.sock",
+			OtherEngines: []model.OtherEngine{o}}})
+		r := runRuntime(t, hub, "ls", "--node", "linux-box")
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		return r.stdout
+	}
+	if out := ls(model.OtherEngine{Dens: 1, Endpoint: "tcp://x:2375"}); !strings.Contains(out, "knoll runtime refresh docker --endpoint tcp://x:2375 --node n2\n") {
+		t.Errorf("command: %s", out)
+	}
+	// On Windows this endpoint has no safe form, so there is no command.
+	if out := ls(model.OtherEngine{Dens: 1, Endpoint: "tcp://x;echo$IFS$(id)"}); strings.Contains(out, "knoll runtime refresh") &&
+		!strings.Contains(out, "knoll runtime refresh docker --endpoint 'tcp://x;echo$IFS$(id)' --node n2\n") {
+		t.Errorf("command: %s", out)
+	}
+	for _, bad := range []string{"tcp://x\n\x1b[2Jrm", "tcp://x';id'"} {
+		if out := ls(model.OtherEngine{Dens: 1, Endpoint: bad}); strings.Contains(out, "to use that engine") || strings.Contains(out, "\x1b") {
+			t.Errorf("endpoint %q: %q", bad, out)
+		}
+	}
+	if out := ls(model.OtherEngine{Dens: 2}); !strings.Contains(out, "2 dens in another engine than the one in use. Ask the operator of the node to select that engine") ||
+		strings.Contains(out, "to use that engine") {
+		t.Errorf("without an endpoint: %s", out)
+	}
+}
+
 func TestRuntimeCtrlCCancels(t *testing.T) {
 	hub := newHub(t)
 	hub.SetEngines("n1", []model.Engine{

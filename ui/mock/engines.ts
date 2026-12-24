@@ -136,6 +136,11 @@ export class MockEngines {
   onRemove: ((id: string) => void) | null = null
   /** Dens on an engine, for the engine rows. */
   counts: (id: string) => DenCounts = () => ({ running: 0, total: 0 })
+  /** Dens of this node whose container is in another engine (Den.engine_other). */
+  elsewhere: (id: string) => number = () => 0
+  /** The endpoint of the engine that has those dens: a connect to it gives them back (onHome). */
+  homeEndpoint = ''
+  onHome: (() => void) | null = null
   /** The queued or running runtime job of an engine, for Engine.job_id. */
   jobOf: (id: string) => string | undefined = () => undefined
   private timer: Timer | undefined
@@ -241,6 +246,7 @@ export class MockEngines {
       default: this.defaultId === e.id,
       recommended: recommended || undefined,
       dens: this.counts(e.id),
+      other_engines: this.elsewhere(e.id) ? [{ dens: this.elsewhere(e.id), endpoint: this.homeEndpoint || undefined }] : undefined,
       job_id: job,
       default_isolation: this.defaultIsolation(e.id),
       gvisor: e.id === 'docker' && this.gvisor && e.status === 'running' ? { ...this.gvisor, running: this.dockerContainers } : undefined,
@@ -400,6 +406,7 @@ export class MockEngines {
       throw new HttpError(409, 'conflict', `no Docker engine answers at ${endpoint}`)
     }
     Object.assign(this.docker, { status: 'running', detail: undefined, help: undefined, isolations: ['runc'], endpoint })
+    if (endpoint === this.homeEndpoint) this.onHome?.()
   }
 
   private installSteps(): StepSpec[] {

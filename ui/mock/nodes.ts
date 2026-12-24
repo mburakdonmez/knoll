@@ -145,6 +145,10 @@ export function makeNode(
     const on = [...dens.values()].filter((b) => b.engine === id)
     return { running: on.filter((b) => b.state === 'running').length, total: on.length }
   }
+  engines.elsewhere = (id) => [...dens.values()].filter((b) => b.engine === id && b.engine_other).length
+  engines.onHome = () => {
+    for (const b of dens.values()) if (b.engine_other) Object.assign(b, { state: 'running', error: undefined, engine_other: undefined })
+  }
   engines.onRemove = (engine) => {
     for (const [id, b] of dens) {
       if (b.engine !== engine) continue
@@ -623,6 +627,12 @@ export async function nodeApi(
     n.jobs.cancel(b.clone.job_id)
     return send(204)
   }
+  // Like the server: nothing uses or deletes a den whose container is in another engine, and forget is only for such a den.
+  const forget = method === 'DELETE' && url.searchParams.get('forget') === 'true'
+  if (b.engine_other && !forget && !(method === 'GET' && !action)) {
+    throw new HttpError(409, 'conflict', `den ${b.name}: ${b.error}`, { detail: 'engine_other', engine: b.engine })
+  }
+  if (forget && !b.engine_other) throw new HttpError(409, 'conflict', `den ${b.name} is not in another engine`)
   switch (`${method} ${action}`) {
     case 'GET ':
       return send(200, scope.decorate(b))

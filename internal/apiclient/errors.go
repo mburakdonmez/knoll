@@ -18,7 +18,7 @@ type Error struct {
 	Message string
 	Detail  string        // a model.Detail* constant, or ""
 	Kind    model.DenKind // image_missing
-	Engine  string        // image_missing, engine_not_ready
+	Engine  string        // image_missing, engine_not_ready, engine_other
 	Command string        // manual_update: what to run on that machine
 	// NeedsToken (manual_update): a GitHub token of the node's own (Settings, Updates on that machine)
 	// lets it upgrade from here.

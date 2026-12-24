@@ -44,7 +44,7 @@ func (r *Runner) cloneOut(ctx context.Context, id string, cr model.CloneRequest,
 	if err != nil {
 		return model.CloneResponse{}, err
 	}
-	be, err := r.denBackend(ctx, rec.Den)
+	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return model.CloneResponse{}, err
 	}
@@ -72,13 +72,17 @@ func (r *Runner) cloneOut(ctx context.Context, id string, cr model.CloneRequest,
 	if _, err := r.store.Get(ctx, grant); err == nil {
 		return model.CloneResponse{}, conflict("a den with the id %s exists on this node", grant)
 	}
+	home, err := r.identityInUse(ctx, rec.Engine)
+	if err != nil {
+		return model.CloneResponse{}, err
+	}
 	name, auto := cr.Name, cr.Name == ""
 	if auto {
 		name = firstCloneName(rec.Name)
 	}
 	d := cloneData{
 		Request: cr, Name: name, SourceEngine: rec.Engine, TargetEngine: cr.Engine, TargetNode: cr.Node, LinkID: rec.LinkID,
-		Mode: "stop", RootFS: p.rootFS, HomeVolume: src.HomeVolume,
+		Mode: "stop", RootFS: p.rootFS, HomeVolume: src.HomeVolume, HomesKnown: true, SourceHome: home,
 	}
 	if cr.Live || rec.DeleteOnStop {
 		d.Mode = "live"
