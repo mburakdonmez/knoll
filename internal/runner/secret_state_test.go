@@ -14,9 +14,7 @@ import (
 // After an engine or node start, Knoll puts secrets back and deletes secret files in the background. A container
 // that ends or goes away during this work shows its true state at once, and the end of the work keeps that state.
 func TestSecretWorkDoesNotHideTheState(t *testing.T) {
-	old := deleteOnStopPoll
-	deleteOnStopPoll = time.Hour // the test sweeps itself
-	t.Cleanup(func() { deleteOnStopPoll = old })
+	noSweep(t)
 	ctx := context.Background()
 
 	// Each work starts, holds the lock of the den, closes in, and waits for block.

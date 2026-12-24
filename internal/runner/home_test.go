@@ -367,6 +367,7 @@ func TestWrongRemovedStateCorrectsItself(t *testing.T) {
 
 // What happens to one engine in normal use does not make it another engine.
 func TestSameEngineAfterNormalEvents(t *testing.T) {
+	noSweep(t)
 	ctx := context.Background()
 	events := map[string]func(t *testing.T, r *Runner, f *fakeBackend){
 		"restart": func(t *testing.T, r *Runner, f *fakeBackend) {
@@ -589,6 +590,7 @@ func TestEngineChangesDuringRestart(t *testing.T) {
 
 // Podman gives another ID at each call, so Knoll cannot know which engine it is. It never says "removed".
 func TestEngineWithoutIdentity(t *testing.T) {
+	noSweep(t)
 	ctx := context.Background()
 	f := seedImages(newFake())
 	f.newIdentity = true

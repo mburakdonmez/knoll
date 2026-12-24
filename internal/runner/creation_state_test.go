@@ -29,6 +29,7 @@ func holdCreation(t *testing.T) (saved chan struct{}, release func()) {
 // A creation saves the state of its den, and ends after some log lines. From the save on, the den shows what the
 // engine says.
 func TestEndOfACreationDoesNotHideTheState(t *testing.T) {
+	noSweep(t)
 	ctx := context.Background()
 	for _, removed := range []bool{true, false} {
 		for _, temporary := range []bool{false, true} {
@@ -115,6 +116,7 @@ func TestEndOfACreationElsewhere(t *testing.T) {
 
 // A failed creation of a temporary den deletes the den itself. A sweep and a list at the same time leave it alone.
 func TestFailedCreationDeletesItsTemporaryDenOnce(t *testing.T) {
+	noSweep(t)
 	ctx := context.Background()
 	saved, release := holdCreation(t)
 	defer release()
