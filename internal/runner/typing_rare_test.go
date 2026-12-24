@@ -19,7 +19,6 @@ func humanSleeps(t *testing.T, text string, minMS, maxMS, pauseMS int) []int {
 		t.Fatal(err)
 	}
 	sleeps, sum, wait := []int{}, 0, 0
-	held := 0 // ms of the keys that hold: the script takes them off the next sleep
 	for line := range strings.Lines(script) {
 		line = strings.TrimSpace(line)
 		if s, ok := strings.CutPrefix(line, "sleep "); ok {
@@ -29,11 +28,7 @@ func humanSleeps(t *testing.T, text string, minMS, maxMS, pauseMS int) []int {
 			}
 			wait += int(f*1000 + 0.5)
 		} else if line != "getmouselocation" {
-			sleeps, sum, wait = append(sleeps, wait), sum+wait+held, 0
-			held = 0
-			if strings.HasPrefix(line, "type ") {
-				held = int(typeHold / time.Millisecond)
-			}
+			sleeps, sum, wait = append(sleeps, wait), sum+wait, 0
 		}
 	}
 	if len(sleeps) != keys || wait != 0 || total != time.Duration(sum)*time.Millisecond {
@@ -43,9 +38,10 @@ func humanSleeps(t *testing.T, text string, minMS, maxMS, pauseMS int) []int {
 }
 
 // Letters, digits, common symbols, blanks and characters outside ASCII keep the waits of v0.3.1: the values are from
-// that version with the same random source.
+// that version with the same random source. Two of them are 12 ms longer than there, because the key before them (é, €)
+// does not take 12 ms of the wait any more.
 func TestTypingCommonUnchanged(t *testing.T) {
-	want := []int{0, 43, 117, 88, 101, 213, 243, 350, 115, 166, 239, 285, 207, 362, 100, 196, 239, 188, 326, 345, 128, 144, 288, 139}
+	want := []int{0, 43, 117, 88, 101, 213, 243, 350, 115, 166, 239, 285, 207, 362, 100, 196, 239, 188, 326, 345, 140, 156, 288, 139}
 	if got := humanSleeps(t, "aZ09\"-./:;'()[]{}, é€\n\tx", 40, 160, 250); !slices.Equal(got, want) {
 		t.Fatalf("sleeps\n got %v\nwant %v", got, want)
 	}
@@ -63,7 +59,7 @@ func TestTypingRareWaitIsBeforeTheKey(t *testing.T) {
 		{"&", []int{50}},
 		{"a", []int{0}},
 		{"^+|", []int{50, 150, 150}},
-		{"a\r\n~-€$", []int{0, 100, 150, 100, 100, 138}}, // € holds 12 ms
+		{"a\r\n~-€$", []int{0, 100, 150, 100, 100, 150}},
 	} {
 		if got := humanSleeps(t, tt.text, 100, 100, 0); !slices.Equal(got, tt.want) {
 			t.Errorf("%q: got %v, want %v", tt.text, got, tt.want)
@@ -109,13 +105,13 @@ func TestTypingRareWaitRange(t *testing.T) {
 	}
 }
 
-// The first sleep has no key before it, so no key cost comes off it. The later ones lose the cost and the hold.
+// The first sleep has no key before it, so no key cost comes off it. The later ones lose the cost.
 func TestTypingRareWaitAndKeyCost(t *testing.T) {
 	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: 100, MaxMS: 100, PauseMS: new(0)}
 	got, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: "&ü&"}, o, 25*time.Millisecond, seeded())
 	want := "sleep 0.050\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
-		"sleep 0.075\ntype --clearmodifiers --delay 24 -- ü\ngetmouselocation\n" +
-		"sleep 0.113\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n"
+		"sleep 0.075\ntype --clearmodifiers --delay 0 -- ü\ngetmouselocation\n" +
+		"sleep 0.125\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n"
 	if err != nil || got != want || keys != 3 || total != 300*time.Millisecond {
 		t.Fatalf("%d keys, %s, %v, script\n%s\nwant\n%s", keys, total, err, got, want)
 	}
@@ -127,11 +123,11 @@ func TestTypingRareWaitWithShortWaits(t *testing.T) {
 	got, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: "a&ü&b"}, o, 25*time.Millisecond, seeded())
 	want := "key --clearmodifiers --delay 0 a\ngetmouselocation\n" +
 		"sleep 0.005\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
-		"type --clearmodifiers --delay 24 -- ü\ngetmouselocation\n" +
+		"type --clearmodifiers --delay 0 -- ü\ngetmouselocation\n" +
 		"sleep 0.005\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
 		"key --clearmodifiers --delay 0 b\ngetmouselocation\n"
-	// The real time: a 25, & 5+25, ü 25+12, & 5+25 ms. b is the last key.
-	if err != nil || got != want || keys != 5 || total != 122*time.Millisecond {
+	// The real time: a 25, & 5+25, ü 25, & 5+25 ms. b is the last key.
+	if err != nil || got != want || keys != 5 || total != 110*time.Millisecond {
 		t.Fatalf("%d keys, %s, %v, script\n%s\nwant\n%s", keys, total, err, got, want)
 	}
 }

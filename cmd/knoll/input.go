@@ -64,6 +64,9 @@ and drag (for drag: to the start, then the drag itself). The click is always exa
 The estimated time of one action may be at most 5 minutes. The run can take longer.
 A key that takes longer than its wait counts with its real time (immediate counts
 12 ms per key). Split a text that is over the limit.
+Characters outside ASCII need python3 in the den. With more than 10 different
+ones in a text, an app that is busy for more than about 0.25 s can get a wrong
+character without an error. The clipboard is safer for such a text.
 Ctrl-C stops the typing or the move at once.`,
 		Example: `  knoll den input dev type "hello world"
   knoll den input dev type --file notes.txt --typing human

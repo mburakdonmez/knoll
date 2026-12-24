@@ -96,12 +96,13 @@ type Runner struct {
 	closed    bool                   // after Close: no new background work
 	locks     map[string]*sync.Mutex // per den, serializes lifecycle changes
 	creating  map[string]*createOp
-	jobIDs    map[string]string    // jobs this runner queued -> engine of an auto image update ("" otherwise)
-	portConns portConns            // open connections of forwarded ports
-	ents      entrances            // den entrances
-	touched   map[string]time.Time // den -> last LastActiveAt write (see touch)
-	started   map[string]time.Time // container -> last start (see startedBefore)
-	gone      map[string]goneDen   // dens deleted when they stopped, for goneKeep (see deleteStopped)
+	jobIDs    map[string]string     // jobs this runner queued -> engine of an auto image update ("" otherwise)
+	portConns portConns             // open connections of forwarded ports
+	ents      entrances             // den entrances
+	touched   map[string]time.Time  // den -> last LastActiveAt write (see touch)
+	inputs    map[string]*inputLock // see lockInput
+	started   map[string]time.Time  // container -> last start (see startedBefore)
+	gone      map[string]goneDen    // dens deleted when they stopped, for goneKeep (see deleteStopped)
 	now       func() time.Time
 	vnc       map[string]int // den -> open VNC connections (see openVNC)
 	sessions  sessions       // open terminals and VNC connections of each den (see closeSessions)
@@ -194,7 +195,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		jobs:    cfg.Jobs,
 		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, now: time.Now,
 		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{},
-		vnc: map[string]int{}, sessions: sessions{}, metrics: newMetrics(),
+		vnc: map[string]int{}, sessions: sessions{}, inputs: map[string]*inputLock{}, metrics: newMetrics(),
 	}
 	r.initEntrances()
 	if r.jobs == nil {

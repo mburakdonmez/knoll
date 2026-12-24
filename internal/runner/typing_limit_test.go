@@ -2,9 +2,11 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,7 +64,7 @@ func scriptTime(t *testing.T, script string, keyCost time.Duration) time.Duratio
 			last = keyCost
 			total += last
 		case strings.HasPrefix(line, "type "):
-			last = keyCost + 12*time.Millisecond
+			last = keyCost
 			total += last
 		}
 	}
@@ -73,8 +75,10 @@ func typeReq(text string, o *model.TypingOptions) model.InputRequest {
 	return model.InputRequest{Action: model.InputType, Text: text, Typing: o}
 }
 
-func keysReq(n int, o *model.TypingOptions) model.InputRequest {
-	return model.InputRequest{Action: model.InputKey, Keys: strings.TrimSpace(strings.Repeat("a ", n)), Typing: o}
+// keysReq presses "a" n times. The names in more replace the last keys.
+func keysReq(n int, o *model.TypingOptions, more ...string) model.InputRequest {
+	keys := append(slices.Repeat([]string{"a"}, n-len(more)), more...)
+	return model.InputRequest{Action: model.InputKey, Keys: strings.Join(keys, " "), Typing: o}
 }
 
 func fixedMS(ms int) *model.TypingOptions {
@@ -114,7 +118,15 @@ func TestInputTimeoutCoversKeyTime(t *testing.T) {
 				continue
 			}
 			e := (*execs)[0]
-			took := scriptTime(t, e.script, cost)
+			script := e.script
+			var job typeKeysJob
+			if json.Unmarshal([]byte(script), &job) == nil {
+				script = job.Parts[0].In
+			}
+			took := scriptTime(t, script, cost)
+			if len(job.Parts) > 0 {
+				took += keymapTime + keyCodesKeep
+			}
 			if want := 30*time.Second + took*3/2; e.opts.Timeout != want || want > 10*time.Minute {
 				t.Errorf("%s %s: timeout %s for a real time of %s, want %s", isolation, tt.name, e.opts.Timeout, took, want)
 			}
@@ -131,12 +143,12 @@ func TestInputImmediateTimeout(t *testing.T) {
 		took            time.Duration // the lowest time that the timeout must cover with its factor of 1.5
 	}{
 		{model.RuntimeRunsc, "ASCII", typeReq(strings.Repeat("a", n), nil), n * 25 * time.Millisecond},
-		{model.RuntimeRunsc, "not ASCII", typeReq(strings.Repeat("ü", n), nil), n * 37 * time.Millisecond},
+		{model.RuntimeRunsc, "not ASCII", typeReq(strings.Repeat("ü", n), nil), n * 25 * time.Millisecond},
 		// A new line starts two programs, so it counts as two keys.
 		{model.RuntimeRunsc, "lines", typeReq(strings.Repeat("a\n", n/2), nil), n / 2 * (25 + 2*25) * time.Millisecond},
 		{model.RuntimeRunsc, "keys", keysReq(n, nil), n * 25 * time.Millisecond},
 		{model.RuntimeRunc, "ASCII", typeReq(strings.Repeat("a", n), nil), n * 12 * time.Millisecond},
-		{model.RuntimeRunc, "not ASCII", typeReq(strings.Repeat("ü", n), nil), n * 19 * time.Millisecond},
+		{model.RuntimeRunc, "not ASCII", typeReq(strings.Repeat("ü", n), nil), n * 12 * time.Millisecond},
 		{model.RuntimeRunc, "lines", typeReq(strings.Repeat("a\n", n/2), nil), n / 2 * (12 + 2*12) * time.Millisecond},
 	} {
 		r, id, execs := typingDen(t, tt.isolation)
@@ -166,11 +178,11 @@ func TestInputTypingLimit(t *testing.T) {
 		ok, over   model.InputRequest
 	}{
 		{"default fixed", both, typeReq(letters(5001), &model.TypingOptions{Mode: "fixed"}), typeReq(letters(5002), &model.TypingOptions{Mode: "fixed"})},
-		{"default fixed not ASCII", both, typeReq(strings.Repeat("ü", 5001), &model.TypingOptions{Mode: "fixed"}), typeReq(strings.Repeat("ü", 5002), &model.TypingOptions{Mode: "fixed"})},
+		{"default fixed not ASCII", both, typeReq(strings.Repeat("ü", 4999), &model.TypingOptions{Mode: "fixed"}), typeReq(strings.Repeat("ü", 5000), &model.TypingOptions{Mode: "fixed"})},
 		{"default human", both, typeReq(letters(3001), &model.TypingOptions{Mode: "human"}), typeReq(letters(3002), &model.TypingOptions{Mode: "human"})},
-		{"default human not ASCII", both, typeReq(strings.Repeat("ü", 3001), &model.TypingOptions{Mode: "human"}), typeReq(strings.Repeat("ü", 3002), &model.TypingOptions{Mode: "human"})},
-		// 37 ms a key: 8108 gaps are 299.996 s.
-		{"fixed 10 not ASCII", gvisor, typeReq(strings.Repeat("ü", 8109), fixedMS(10)), typeReq(strings.Repeat("ü", 8110), fixedMS(10))},
+		{"default human not ASCII", both, typeReq(strings.Repeat("ü", 3000), &model.TypingOptions{Mode: "human"}), typeReq(strings.Repeat("ü", 3001), &model.TypingOptions{Mode: "human"})},
+		// 31 ms a wait and 0.1 s for the keymap: 9674 gaps are 299.994 s.
+		{"fixed 31 not ASCII", gvisor, typeReq(strings.Repeat("ü", 9675), fixedMS(31)), typeReq(strings.Repeat("ü", 9676), fixedMS(31))},
 		// 25 ms a key: 12000 gaps are exactly 5 minutes.
 		{"fixed 10 keys", gvisor, keysReq(12001, fixedMS(10)), keysReq(12002, fixedMS(10))},
 		// The mean of max(wait, 25 ms) for 1 to 49 ms is 25 + 300/49 = 31.122 ms, not 25 ms.
@@ -216,7 +228,7 @@ func TestInputTypingLimitAdvice(t *testing.T) {
 		req  model.InputRequest
 		end  string
 	}{
-		{"not ASCII", typeReq(strings.Repeat("ü", 8110), fixedMS(10)), advice + "; a key takes up to 37ms in this den, also with a shorter wait"},
+		{"not ASCII", keysReq(12001, human48, "udiaeresis"), advice},
 		{"keys just over the limit", keysReq(12002, human48), advice + "; a key takes up to 25ms in this den, also with a shorter wait"},
 		{"keys exactly at the limit", keysReq(12001, human48), advice},
 		{"some waits below the key time", typeReq(strings.Repeat("a", 9641), humanMS(1, 49, 0)), advice},

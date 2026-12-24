@@ -375,7 +375,11 @@ func (a *api) useSecret(w http.ResponseWriter, req *http.Request) {
 		ctx = runner.WithSecretUse(ctx, req.Header.Get(model.SecretUseHeader))
 	}
 	res, err := a.r.UseSecret(ctx, req.PathValue("id"), body)
-	a.done(secretUseEvent(req, req.PathValue("id"), body, res), err)
+	if e := secretUseEvent(req, req.PathValue("id"), body, res); res.Version > 0 {
+		a.r.LogEvent(e, err) // the node got the value: the den can have it, also after a cancel
+	} else {
+		a.done(e, err)
+	}
 	if err != nil {
 		a.fail(w, req, err)
 		return

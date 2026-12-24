@@ -295,6 +295,8 @@ When the API refuses a call, the tool error tells the agent what to do next:
 | `forbidden` for a node folder (`dir`, `save_on_node_dir`) | Lists the folders the node accepts. Use one of them, or leave the folder out. |
 | Needs a newer Knoll (`needs_upgrade`) | Names the Knoll version the node needs, and the upgrade command. Ask the user to upgrade the node. |
 | Typing takes too long (`bad_request`) | The estimated typing time is over 5 minutes. Split the text or the key sequence, or choose a faster mode. `immediate` accepts every text of up to 10,000 characters. A shorter wait does not help when the keys alone take more than 5 minutes. |
+| Typing needs `python3`, or the keymap has too few spare keys (`conflict`) | Nothing was typed. The text has characters outside ASCII, or a key name is not a standard key. Install `python3` in the den, or use the clipboard. See [Characters outside ASCII](#characters-outside-ascii). |
+| Another program changed the keymap during the typing (`conflict`) | A part of the text was typed, and the error gives the number of keys. Look at the app before you type the text again. |
 
 ## Typing speed
 
@@ -313,11 +315,12 @@ When the API refuses a call, the tool error tells the agent what to do next:
 - A field of another mode is an error, for example `delay_ms` with `human`.
 - In mode `human`, these symbols are rare: ``! # $ % & * + < = > ? @ \ ^ _ ` | ~``. With the defaults, the extra wait before a rare symbol is 20 to 80 ms. It does not depend on `pause_ms`. Letters, digits, the other ASCII symbols and all characters outside ASCII have no extra wait.
 - The call returns when the typing ends. The estimated time must be at most 5 minutes. A longer text fails before the first key.
-- In `fixed` and `human` mode, the node estimates the real time. It counts the mean wait after each key, with the pauses, and the mean extra waits. When a key takes longer than its wait, the node counts the time of the key: 25 ms in gVisor and 7 ms in `runc`, and 12 ms more for a character outside ASCII. The random waits of one run do not change the answer.
+- In `fixed` and `human` mode, the node estimates the real time. It counts the mean wait after each key, with the pauses, and the mean extra waits. When a key takes longer than its wait, the node counts the time of the key: 25 ms in gVisor and 7 ms in `runc`. The random waits of one run do not change the answer.
 - In `immediate` mode, the limit counts 12 ms for each key, so it never refuses a text of 10,000 characters, the most that one call takes. The real time can be longer: see the measured values below.
+- Characters outside ASCII can take more time, in all modes. The limit counts this time too. See [Characters outside ASCII](#characters-outside-ascii).
 - When the den does not answer, the typing stops with the error `unavailable`. This occurs after 30 s plus 1.5 times the real time, and after 10 minutes at the latest.
 - A cancel stops the typing at once. The node log gives the number of keys it sent.
-- The waits are random from a cryptographic source. Text in `fixed` and `human` mode can have letters, digits, blanks, tabs, new lines (typed as Return) and any Unicode character, but no other control character.
+- The waits are random from a cryptographic source. Text in `fixed` and `human` mode can have letters, digits, blanks, tabs, new lines (typed as Return) and any Unicode character, but no other control character. Text in `immediate` mode can also have the control characters for Backspace (U+0008), Escape (U+001B) and Delete (U+007F). A text with another control character fails before the first key.
 
 Measured wait between key presses, on one Linux node (linux-box, 31 Oct 2026), with 171 characters of mixed text (quotes, `$`, a backslash, a leading dash, `ü`, `€`, `中`, an emoji, a no-break space and new lines). Values are mean, standard deviation and range in ms. Each `fixed` and `human` run typed the text exactly.
 
@@ -331,9 +334,37 @@ Measured wait between key presses, on one Linux node (linux-box, 31 Oct 2026), w
 | `human` default, after a blank or a symbol | 202.4, sd 79.3, 54-377 | 209.7, sd 88.3, 47-407 |
 | `press_keys` `fixed` 200 | 204 | 203.5 |
 
-Knoll had no extra wait before a rare symbol at the time of this measurement. So the `human` values do not include it.
+Knoll had no extra wait before a rare symbol at the time of this measurement. So the `human` values do not include it. Knoll also typed the characters outside ASCII in another way at that time.
 
 gVisor adds more spread than `runc`. The node subtracts the measured cost of a key (25 ms in gVisor, 7 ms in `runc`) from each wait after a key, but not from the extra wait before a rare symbol, so the mean stays near the request. In every mode, `type_text` presses Return for a new line (`\n` or `\r\n`).
+
+### Characters outside ASCII
+
+The keymap of a den has the characters of its keyboard layout. For another character, for example `ü`, `€` or `中`, Knoll puts the character on a spare key before it types the first key. This needs `python3` in the den. The Knoll images have it. `press_keys` does the same, and also needs `python3`, for a key name that is not a standard key. Examples are `udiaeresis`, `F13`, `Hyper_L` and all `XF86...` names, also when the layout has them.
+
+What Knoll makes sure of:
+
+- The characters outside ASCII of a text with at most 10 different ones arrive complete, also when the app is busy for some seconds. A small and a capital letter count as one, so all Turkish letters are 7 characters. The app must read its keys in the 5 s after the last key. Some layout variants are an exception: see below.
+- When Knoll cannot type a character outside ASCII, the call fails before the first key: the den has no `python3`, its keymap has too few spare keys, or the key name does not exist.
+- When another program changes one of these characters in the keymap during the typing, for example `setxkbmap`, and does not change it back, the call fails and says how many keys it typed.
+- The `type_text` and `press_keys` calls of one den run one after the other, also with only ASCII characters. So the texts of two callers do not mix. After a crash of the node, the old text can go on, and the next one can mix with it. A person who types in the VNC view does not wait.
+- A call that ends in the middle, for example after a cancel or a timeout, leaves no key down. The next call starts after that.
+
+What Knoll cannot make sure of:
+
+- **A text with more than 10 different characters outside ASCII**, for example a Chinese text. Knoll uses the spare keys again and again. An app that does not read its keys for more than about 0.25 s can then get a wrong character, and the call does not fail. The clipboard is the safe way for such a text.
+- **An app that does not read its keys in the 5 s after the last key.** It can then lose characters outside ASCII or get wrong ones, and the call does not fail. This is also true for a typed secret.
+- **ASCII characters that the keyboard layout of the den does not have.** Examples: `de`, `es` and `ca` have no `^` and no `` ` ``, `pt`, `se` and `ch` also have no `~`, `be` has no `` ` `` and no `~`, and `ru` alone has no Latin letters. Knoll types these characters without this protection. An app can lose them, also when it is not busy, and the call does not fail. This is also true for a typed secret. The layout `us` has all ASCII characters.
+- **A change of the keymap that is taken back during the typing.** Knoll looks at the keymap before and after the text (a text with more than 10 different characters: also between its parts). When a program changes the layout and changes it back between two looks, characters can be lost or wrong, and the call does not fail.
+- **Characters that a layout variant types in a special way.** For example, with the variants `modern` and `apostrophe` of the layout `lv`, `Š` arrives as `"Š`. With the variant `unicode` of `hr`, `ǋ` can arrive as `ǌ`. The call does not fail. Of 98 layouts without a variant, none had this fault. Of 491 variants, 19 had it.
+- A person who types characters outside ASCII in the VNC view during a `type_text` or `press_keys` call can lose some of them. The VNC server causes this, also when Knoll types only ASCII.
+
+Time:
+
+- The limit of 5 minutes and the timeout count 0.1 s for such a call. In a text with more than 10 different characters outside ASCII, they also count at least 29 ms for most of these characters. Measured on one Mac (23 Dec 2026): 10,000 different characters took 4 min 46 s in gVisor and 4 min 41 s in `runc`.
+- Some layouts have fewer spare keys, for example `br` and `jp`. With them, such a text takes longer than the estimate. Measured with 1,000 different characters: up to 40 s with `br` and 34 s with `jp`, for an estimate of 29 s.
+- A call waits until the earlier `type_text` and `press_keys` calls in the den end. After a call with characters outside ASCII, a call that needs the same spare keys waits up to 5 s more before its first key. These waits are not in the estimate, and a cancel ends them.
+- Typing a secret with characters outside ASCII takes about 5 s longer. Then no character of the secret is in the keymap.
 
 ## Mouse motion
 

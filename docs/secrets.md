@@ -143,10 +143,11 @@ The MCP tool is `use_secret_in_den`. It answers with the path and the times, nev
 How it works:
 
 1. The relay checks `use` on the den and on the secret, like an attach. It makes a one-time grant for this call only and sends it to the node in `X-Knoll-Secret-Use`. A client copy of this header never gets through.
-2. The node asks the relay for the value with its node token and the grant (`POST /api/v1/nodes/{id}/secrets/use`). The relay checks again that you still have `use`, takes the current version and writes the audit entry `use_clipboard`, `use_file` or `use_type`.
+2. To type a secret, the node first waits until the other typing in the den ends, at most 30 s. After that time, the call fails with 409, and nothing is typed. The node then asks the relay for the value with its node token and the grant (`POST /api/v1/nodes/{id}/secrets/use`). The relay checks again that you still have `use`, takes the current version and writes the audit entry `use_clipboard`, `use_file` or `use_type`.
 3. The node sends the value on the standard input of a process in the den. The value is never a command argument, so `ps` does not show it.
 4. A process in the den does the delete or the clear later. It deletes the file only when it is still the same file, and clears the clipboard only when it still holds the value.
-5. The node also records each pending delete: the den, the path, the inode and the time, never the value. A stop deletes the pending files of the den first. A start and a node start delete the files whose time is over, and start a new timer for the others. So a file in `/tmp` does not stay on the disk of a stopped den. The stop waits at most 10 seconds for these deletes: if the den does not answer, a file can stay until the next start.
+5. A typed secret with characters outside ASCII needs spare keys in the keymap of the den, and `python3`. Knoll removes the characters from the keymap 5 s after the last key, and the call ends after that. After a cancel it does the same. An app that does not read its keys in these 5 s can get a wrong or incomplete secret, and the call does not fail. The same can occur with an ASCII character that the keyboard layout of the den does not have. See [Characters outside ASCII](agents-mcp.md#characters-outside-ascii). A secret that needs more spare keys than the keymap has is refused.
+6. The node also records each pending delete: the den, the path, the inode and the time, never the value. A stop deletes the pending files of the den first. A start and a node start delete the files whose time is over, and start a new timer for the others. So a file in `/tmp` does not stay on the disk of a stopped den. The stop waits at most 10 seconds for these deletes: if the den does not answer, a file can stay until the next start.
 
 Errors:
 
@@ -154,7 +155,7 @@ Errors:
 |---|---|
 | 403 | You may not use the den (for example, a viewer), you may not use the secret, or the secret is in another team |
 | 404 | The secret does not exist, or you may not see it |
-| 409 | The den is local (no relay), does not run, or has no display for the clipboard and typing. Or the secret is not text. |
+| 409 | The den is local (no relay), does not run, or has no display for the clipboard and typing. Or the secret is not text. Or, for typing, other typing in the den did not end in 30 s. |
 | 503 | The key store of the relay is locked or off |
 
 The node API is `POST /api/v1/dens/{id}/secrets/use` with `{secret, team, action, path, delete_after_sec, clear_after_sec, value}` (node feature `secret_use`). Only a call through a relay works.

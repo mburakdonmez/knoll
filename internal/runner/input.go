@@ -139,15 +139,34 @@ func inputCmd(req model.InputRequest, display *model.Display) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	if req.Action == model.InputType && strings.ContainsAny(req.Text, "\r\n") {
-		text := strings.ReplaceAll(strings.ReplaceAll(req.Text, "\r\n", "\n"), "\r", "\n")
-		return append([]string{"/bin/sh", "-c", immediateTypeScript, "sh"}, strings.Split(text, "\n")...), nil
+	if req.Action == model.InputType {
+		return immediateTypeCmd(req.Text), nil
 	}
 	return append([]string{"xdotool"}, args...), nil
 }
 
-// normalizeCombo validates one "+"-joined key combination and maps aliases.
+// immediateTypeCmd types a text, or a part of it.
+func immediateTypeCmd(text string) []string {
+	if strings.ContainsAny(text, "\r\n") {
+		text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+		return append([]string{"/bin/sh", "-c", immediateTypeScript, "sh"}, strings.Split(text, "\n")...)
+	}
+	return []string{"xdotool", "type", "--clearmodifiers", "--delay", "12", "--", text}
+}
+
+// immediateKeyCmd presses key combinations of normalizeCombo.
+func immediateKeyCmd(combos []string) []string {
+	return append([]string{"xdotool", "key", "--clearmodifiers", "--"}, combos...)
+}
+
+// maxComboKeys bounds the names in one key combination. With 10 names, xdotool 3.20160805 leaves a key down.
+const maxComboKeys = 9
+
+// normalizeCombo validates one "+"-joined key combination and maps aliases and symbols to key names.
 func normalizeCombo(combo string) (string, error) {
+	if strings.Count(combo, "+") >= maxComboKeys {
+		return "", badRequest("a key combination can have at most %d keys", maxComboKeys)
+	}
 	parts := strings.Split(combo, "+")
 	for i, p := range parts {
 		if p == "" {
@@ -163,6 +182,12 @@ func normalizeCombo(combo string) (string, error) {
 		}
 		if a, ok := keyAliases[strings.ToLower(p)]; ok && (len(p) > 1) {
 			parts[i] = a
+		} else if name, ok := asciiKeysyms[rune(p[0])]; ok && len(p) == 1 {
+			parts[i] = name
+		} else if len(p) > 1 && strings.Trim(p, "0123456789") == "" {
+			if code, err := strconv.Atoi(p); err != nil || code < 8 || code > 255 {
+				return "", badRequest("invalid key %q in %q: a key code is a number from 8 to 255", p, combo)
+			}
 		}
 	}
 	return strings.Join(parts, "+"), nil
