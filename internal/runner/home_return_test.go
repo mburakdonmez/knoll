@@ -894,10 +894,10 @@ func TestEntranceOfADenElsewhereWaits(t *testing.T) {
 	socket.set(other)
 	r = newEngineTestRunner(t, home, twoEngines(nil, socket), Config{})
 	events := len(actions(t, r, app.ID))
-	got := waitEntrance(t, r, app.ID, e.ID, model.ForwardWaiting)
-	if !strings.Contains(got.Message, "in another engine") {
-		t.Errorf("message %q", got.Message)
-	}
+	waitFor(t, "the entrance waits for the engine", func() bool { // before the first pass it also waits, with another text
+		got := waitEntrance(t, r, app.ID, e.ID, model.ForwardWaiting)
+		return strings.Contains(got.Message, "in another engine")
+	})
 	time.Sleep(5 * entranceTick) // the kick of the start is over
 	calls := func() int {
 		other.mu.Lock()
