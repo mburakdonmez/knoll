@@ -43,10 +43,10 @@ func secondEngine() *fakeBackend {
 }
 
 // fakeSocket is one endpoint: the engine behind it can change.
-type fakeSocket struct{ *liveBackend }
+type fakeSocket struct{ *switchBackend }
 
 func newSocket(f *fakeBackend) fakeSocket {
-	s := fakeSocket{&liveBackend{}}
+	s := fakeSocket{&switchBackend{}}
 	s.set(f)
 	return s
 }
@@ -67,10 +67,11 @@ func loseConfig(t *testing.T, home string) {
 	}
 }
 
-// expireInfo ends the cache of the engine info, as engineInfoTTL does.
+// expireInfo ends the cache of the engine info and of a probe that found no engine, as engineInfoTTL and dockerProbeTTL do.
 func expireInfo(r *Runner) {
 	r.engineMu.Lock()
 	defer r.engineMu.Unlock()
+	r.docker.at = r.docker.at.Add(-2 * dockerProbeTTL)
 	for _, c := range r.conns {
 		c.infoAt = c.infoAt.Add(-2 * engineInfoTTL)
 	}
@@ -108,8 +109,12 @@ func wantElsewhere(t *testing.T, r *Runner, before store.Record) {
 	t.Helper()
 	r.sweepDeleteOnStop(context.Background())
 	b := getDen(t, r, before.ID)
+	want := "not in the Docker engine that Knoll uses now"
+	if before.ContainerID == "" && homeIdentity(before) == "" {
+		want = "does not know if a container of the den exists"
+	}
 	if b.State != model.StateStopped || !b.EngineOther || strings.Contains(b.Error, "removed outside") ||
-		!strings.Contains(b.Error, "not in the Docker engine that Knoll uses now") || !strings.Contains(b.Error, "--forget") || strings.Contains(b.Error, "unix://") {
+		!strings.Contains(b.Error, want) || !strings.Contains(b.Error, "--forget") || strings.Contains(b.Error, "unix://") {
 		t.Fatalf("den %s shows %s %q (engine_other %v)", b.Name, b.State, b.Error, b.EngineOther)
 	}
 	now := stored(t, r, before.ID)
@@ -285,13 +290,15 @@ func TestCallsOnADenElsewhere(t *testing.T) {
 			_, err := r.SetPort(ctx, id, 9090, model.PortProtocolTCP, model.PortRequest{}, "u1")
 			return err
 		},
-		"delete port":  func() error { return r.DeletePort(ctx, id, 8080, model.PortProtocolTCP) },
 		"clone source": func() error { _, err := r.CloneSource(ctx, id); return err },
 		"clone":        func() error { _, err := r.Clone(ctx, id, model.CloneRequest{}); return err },
 		"export":       func() error { _, err := r.ExportDen(ctx, id, true); return err },
 		"settings":     func() error { _, _, err := r.Update(ctx, id, model.UpdateDenRequest{DeleteOnStop: &on}); return err },
-		"secrets":      func() error { _, err := r.SetSecrets(ctx, id, model.DenSecretsRequest{}); return err },
-		"recording":    func() error { _, err := r.StartRecording(ctx, id, model.RecordingRequest{}, "u1"); return err },
+		"secrets": func() error {
+			_, err := r.SetSecrets(WithSecretsGrant(ctx, testGrant, testUser), id, model.DenSecretsRequest{Secrets: []model.SecretRef{{Secret: "one", Env: "ONE"}}})
+			return err
+		},
+		"recording": func() error { _, err := r.StartRecording(ctx, id, model.RecordingRequest{}, "u1"); return err },
 		"entrance": func() error {
 			_, err := r.CreateEntrance(ctx, id, model.EntranceRequest{Den: id, RemotePort: 8080}, "be_0123456789ab")
 			return err

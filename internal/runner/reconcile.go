@@ -105,6 +105,13 @@ func applyUpdates(recs, updates []store.Record) []store.Record {
 	return out
 }
 
+// busyOr is busy plus the dens in creating.
+func (r *Runner) busyOr(creating map[string]bool) map[string]bool {
+	busy := r.busy()
+	maps.Copy(busy, creating)
+	return busy
+}
+
 // nodeLabels selects the containers of this node.
 func (r *Runner) nodeLabels() map[string]string {
 	return map[string]string{backend.LabelManaged: "true", backend.LabelNode: r.nodeID}
@@ -113,6 +120,7 @@ func (r *Runner) nodeLabels() map[string]string {
 // reconcile runs once per engine (engineConn.key), when it first answers. Only
 // dens of that engine take part, and dens elsewhere wait for their own. Callers hold engineMu.
 func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backend, identity string) error {
+	creating := r.creatingDens() // as in list
 	all, err := r.store.List(ctx)
 	if err != nil {
 		return err
@@ -132,7 +140,7 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 	if _, err := r.saveHomes(ctx, recs, engineView{identity: identity, conts: conts}); err != nil {
 		return err
 	}
-	recs, _ = splitElsewhere(recs, conts, identity, r.creatingDens())
+	recs, _ = splitElsewhere(recs, conts, identity, creating)
 	// Stopped dens with DeleteOnStop keep their record until the sweep
 	// (the next list, or deleteOnStopPoll) deletes them.
 	if doomed := stoppedEphemeral(recs, conts, r.sweepBusy(ctx)); len(doomed) > 0 {
@@ -142,7 +150,7 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 		}
 		recs = slices.DeleteFunc(recs, func(rec store.Record) bool { return skip[rec.ID] })
 	}
-	updates, adopt := syncPlan(recs, conts, r.busy(), true)
+	updates, adopt := syncPlan(recs, conts, r.busyOr(creating), true)
 	old := map[string]store.Record{}
 	for _, rec := range recs {
 		old[rec.ID] = rec
@@ -291,7 +299,8 @@ func parseDisplay(s string) *model.Display {
 // an error naming it, and dens elsewhere stopped with an error that tells what
 // to do (never stored). Creating dens carry the progress of their pull.
 func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
-	creating := r.creatingDens() // before the read: a creation that ends now has its container in the record
+	// Before the read: a creation that ends after it has an old record here.
+	creating := r.creatingDens()
 	recs, err := r.store.List(ctx)
 	if err != nil {
 		return nil, err
@@ -337,7 +346,7 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 			}
 			mine = slices.DeleteFunc(mine, func(rec store.Record) bool { return deleted[rec.ID] })
 		}
-		updates, _ := syncPlan(mine, conts, r.busy(), false)
+		updates, _ := syncPlan(mine, conts, r.busyOr(creating), false)
 		var restarted []store.Record
 		for _, u := range updates {
 			if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {
@@ -366,7 +375,7 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 			recs[i] = u
 		}
 		if other[rec.ID] {
-			recs[i].State, recs[i].Error, recs[i].EngineOther = model.StateStopped, engineOtherText(rec.Engine), true
+			recs[i].State, recs[i].Error, recs[i].EngineOther = model.StateStopped, engineOtherText(rec), true
 		}
 		if down[rec.Engine] {
 			recs[i].State = model.StateStopped

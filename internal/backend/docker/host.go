@@ -14,15 +14,9 @@ import (
 type Candidate struct {
 	Host   string // for example unix:///var/run/docker.sock
 	Source string // where it came from, for messages
+	// Selected: the user named this endpoint, or the docker CLI uses it. The others are only places to look at.
+	Selected bool
 }
-
-const (
-	sourceCustom = "custom endpoint"
-	sourceEnv    = "DOCKER_HOST"
-)
-
-// Chosen reports whether the user named this endpoint: the others are only places to look at.
-func (c Candidate) Chosen() bool { return c.Source == sourceCustom || c.Source == sourceEnv }
 
 // WindowsPipe is the default Docker endpoint on Windows.
 const WindowsPipe = "npipe:////./pipe/docker_engine"
@@ -34,14 +28,14 @@ const WindowsPipe = "npipe:////./pipe/docker_engine"
 func Candidates(custom string) []Candidate {
 	var out []Candidate
 	seen := map[string]bool{}
-	add := func(host, source string) {
+	add := func(host, source string, selected bool) {
 		if host != "" && !seen[host] {
 			seen[host] = true
-			out = append(out, Candidate{Host: host, Source: source})
+			out = append(out, Candidate{Host: host, Source: source, Selected: selected})
 		}
 	}
-	add(custom, sourceCustom)
-	add(os.Getenv("DOCKER_HOST"), sourceEnv)
+	add(custom, "custom endpoint", true)
+	add(os.Getenv("DOCKER_HOST"), "DOCKER_HOST", true)
 	home, _ := os.UserHomeDir()
 	configDir := os.Getenv("DOCKER_CONFIG")
 	if configDir == "" && home != "" {
@@ -53,16 +47,16 @@ func Candidates(custom string) []Candidate {
 			name = currentContext(configDir)
 		}
 		if name != "" && name != "default" {
-			add(contextHost(configDir, name), "docker context "+name)
+			add(contextHost(configDir, name), "docker context "+name, true)
 		}
 	}
 	if runtime.GOOS == "windows" {
-		add(WindowsPipe, "Docker Desktop pipe")
+		add(WindowsPipe, "Docker Desktop pipe", false)
 		return out
 	}
 	for _, p := range wellKnownSockets(home) {
 		if fi, err := os.Stat(p); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			add("unix://"+p, "socket "+p)
+			add("unix://"+p, "socket "+p, false)
 		}
 	}
 	return out

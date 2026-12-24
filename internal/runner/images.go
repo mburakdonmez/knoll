@@ -191,16 +191,12 @@ type imageUse struct {
 	other int             // dens the caller may not see
 }
 
-func (m *imageManager) usage(ctx context.Context, engine string, kind model.DenKind) (imageUse, error) {
-	_, _, info, err := m.r.engineBackend(ctx, engine)
-	if err != nil {
-		return imageUse{}, err
-	}
+func (m *imageManager) usage(ctx context.Context, engine, identity string, kind model.DenKind) (imageUse, error) {
 	recs, err := m.r.store.List(ctx)
 	if err != nil {
 		return imageUse{}, err
 	}
-	return usageOf(ctx, recs, engine, info.Identity, kind), nil
+	return usageOf(ctx, recs, engine, identity, kind), nil
 }
 
 // usageOf is who uses kind on engine. A den whose home engine is another one uses no image of the engine with this identity.
@@ -337,7 +333,7 @@ func (r *Runner) ImageAction(ctx context.Context, kind model.DenKind, req model.
 	case model.ImageActionCancel:
 		err = r.img.cancel(ctx, id, kind)
 	case model.ImageActionRemove:
-		err = r.img.remove(ctx, id, be, kind)
+		err = r.img.remove(ctx, id, be, info.Identity, kind)
 	case model.ImageActionDismiss:
 		r.img.dismiss(id, kind)
 	default:
@@ -346,7 +342,7 @@ func (r *Runner) ImageAction(ctx context.Context, kind model.DenKind, req model.
 	if err != nil {
 		return model.ImageStatus{}, err
 	}
-	use, err := r.img.usage(ctx, id, kind)
+	use, err := r.img.usage(ctx, id, info.Identity, kind)
 	if err != nil {
 		return model.ImageStatus{}, err
 	}
@@ -509,15 +505,15 @@ func (m *imageManager) cancel(ctx context.Context, engine string, kind model.Den
 }
 
 // cleanup removes the other versions of kind on the engine that no den
-// record uses. The engine refuses images that containers use.
-func (m *imageManager) cleanup(ctx context.Context, engine string, be backend.Backend, kind model.DenKind) {
+// record uses. The engine refuses images that containers use. identity: see stillEngine.
+func (m *imageManager) cleanup(ctx context.Context, engine string, be backend.Backend, identity string, kind model.DenKind) {
 	ref := images.Tag(string(kind))
 	imgs, err := be.ListImages(ctx, repository(kind))
 	if err != nil {
 		m.r.log.Warn("list old images", "kind", kind, "err", err)
 		return
 	}
-	use, err := m.usage(ctx, engine, kind)
+	use, err := m.usage(ctx, engine, identity, kind)
 	if err != nil {
 		m.r.log.Warn("list old images", "kind", kind, "err", err)
 		return
@@ -526,6 +522,10 @@ func (m *imageManager) cleanup(ctx context.Context, engine string, be backend.Ba
 		for _, t := range im.Tags {
 			if t == ref || use.tags[t] {
 				continue
+			}
+			if err := stillEngine(ctx, be, identity); err != nil {
+				m.r.log.Warn("remove old images", "engine", engine, "kind", kind, "err", err)
+				return
 			}
 			err := be.RemoveImage(ctx, t)
 			switch {
@@ -542,7 +542,7 @@ func (m *imageManager) cleanup(ctx context.Context, engine string, be backend.Ba
 // remove deletes every version of kind on the engine that no den uses.
 // It also dismisses the failed and canceled jobs of kind: a deliberate
 // remove ends the old prepare, so its Retry goes away.
-func (m *imageManager) remove(ctx context.Context, engine string, be backend.Backend, kind model.DenKind) error {
+func (m *imageManager) remove(ctx context.Context, engine string, be backend.Backend, identity string, kind model.DenKind) error {
 	if active := m.activeJobs(engine, kind); len(active) > 0 {
 		st, _ := jobStatus(active)
 		return conflict("The %s image is busy (%s): cancel it first", kind, st)
@@ -551,7 +551,7 @@ func (m *imageManager) remove(ctx context.Context, engine string, be backend.Bac
 	if err != nil {
 		return err
 	}
-	use, err := m.usage(ctx, engine, kind)
+	use, err := m.usage(ctx, engine, identity, kind)
 	if err != nil {
 		return err
 	}
@@ -561,6 +561,9 @@ func (m *imageManager) remove(ctx context.Context, engine string, be backend.Bac
 			if use.tags[t] {
 				kept++
 				continue
+			}
+			if err := stillEngine(ctx, be, identity); err != nil {
+				return err
 			}
 			err := be.RemoveImage(ctx, t)
 			switch {

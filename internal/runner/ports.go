@@ -325,7 +325,7 @@ func (r *Runner) Ports(ctx context.Context, id string) ([]model.Port, error) {
 }
 
 // SetPort adds or changes a port of a den. createdBy is recorded on a
-// new port. Disabling a port closes its open connections at once.
+// new port. Disabling a port closes its open connections at once, also for a den elsewhere.
 func (r *Runner) SetPort(ctx context.Context, id string, port int, protocol string, req model.PortRequest, createdBy string) (model.Port, error) {
 	if err := validPort(port); err != nil {
 		return model.Port{}, err
@@ -348,15 +348,15 @@ func (r *Runner) SetPort(ctx context.Context, id string, port int, protocol stri
 	if err != nil {
 		return model.Port{}, err
 	}
-	if rec.EngineOther {
-		return model.Port{}, engineOther(rec)
-	}
 	if err := r.notSnapshotting(rec.ID, true); err != nil {
 		return model.Port{}, err
 	}
 	unlock := r.lock(rec.ID)
 	defer unlock()
 	p, err := r.store.Port(ctx, rec.ID, port, protocol)
+	if disables := err == nil && req.Enabled != nil && !*req.Enabled; rec.EngineOther && !disables {
+		return model.Port{}, engineOther(rec)
+	}
 	if errors.Is(err, store.ErrPortNotFound) {
 		p = model.Port{Port: port, Protocol: protocol, Enabled: true, CreatedBy: createdBy, CreatedAt: time.Now().UTC()}
 	} else if err != nil {
@@ -388,7 +388,7 @@ func (r *Runner) SetPort(ctx context.Context, id string, port int, protocol stri
 	return p, nil
 }
 
-// DeletePort removes a port of a den and closes its connections.
+// DeletePort removes a port of a den and closes its connections, also for a den elsewhere.
 func (r *Runner) DeletePort(ctx context.Context, id string, port int, protocol string) error {
 	if err := validPort(port); err != nil {
 		return err
@@ -400,9 +400,6 @@ func (r *Runner) DeletePort(ctx context.Context, id string, port int, protocol s
 	rec, err := r.get(ctx, id)
 	if err != nil {
 		return err
-	}
-	if rec.EngineOther {
-		return engineOther(rec)
 	}
 	if err := r.notSnapshotting(rec.ID, true); err != nil {
 		return err

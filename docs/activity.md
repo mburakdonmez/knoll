@@ -65,7 +65,7 @@ The path (`via`) is `relay` (with the relay host, the source IP and the request 
 | Basic | 30 days | 50 MB | The oldest entries go first. |
 | Detailed | 7 days | 1 GB | Detailed logging pauses. It starts again when retention frees space, or when you increase the cap. |
 
-Change the values for each den (**Settings** on the Activity tab, or `knoll den activity mode --retention --max-size`), or the node defaults (`PUT /api/v1/activity/defaults`). A deleted den keeps its log for 7 days.
+Change the values for each den (**Settings** on the Activity tab, or `knoll den activity mode --retention --max-size`), or the node defaults (`PUT /api/v1/activity/defaults`). A deleted den keeps its log for 7 days. If the den comes back in that time (see [Dens in another engine](runtimes.md#dens-in-another-engine)), the log stays, with its entries and its settings.
 
 The node compresses each entry with zstd and a dictionary that is part of Knoll. Entries of a node before compression stay readable.
 

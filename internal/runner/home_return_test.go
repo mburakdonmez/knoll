@@ -299,16 +299,17 @@ func TestForgottenDenComesBackLocal(t *testing.T) {
 	}
 }
 
-// The log of a den that came back works. It has the old entries only when no other scope can read them now.
+// The log of a den that came back works, with its entries and its settings. A link that gets the den later reads only
+// what came after.
 func TestLogOfADenThatCameBack(t *testing.T) {
 	ctx := context.Background()
 	own, other := seedImages(newFake()), secondEngine()
 	socket := newSocket(own)
 	r := newEngineTestRunner(t, tempHome(t), twoEngines(nil, socket), Config{})
 	shellDen(t, r, "stay") // a list asks only the engines of dens
-	local, team := shellDen(t, r, "local"), linkDen(t, r, "team", model.CreateDenRequest{Name: "team"})
+	local, team, down := shellDen(t, r, "local"), linkDen(t, r, "team", model.CreateDenRequest{Name: "team"}), linkDen(t, r, "team", model.CreateDenRequest{Name: "down"})
 	mode := model.ActivityDetailed
-	for _, id := range []string{local.ID, team.ID} {
+	for _, id := range []string{local.ID, team.ID, down.ID} {
 		if _, err := r.act.SetSettings(id, model.ActivitySettingsRequest{Mode: &mode}, activity.Caller{Via: "local"}); err != nil {
 			t.Fatal(err)
 		}
@@ -316,6 +317,11 @@ func TestLogOfADenThatCameBack(t *testing.T) {
 		e.Text = "from before"
 		r.LogEvent(e, nil)
 	}
+	setDown(r, own, true)
+	if err := r.Delete(ctx, down.ID); err != nil {
+		t.Fatal(err)
+	}
+	setDown(r, own, false)
 	useEngine(t, r, socket, other)
 	for _, id := range []string{local.ID, team.ID} {
 		if err := r.Forget(ctx, id); err != nil {
@@ -323,24 +329,26 @@ func TestLogOfADenThatCameBack(t *testing.T) {
 		}
 	}
 	useEngine(t, r, socket, own)
-	for _, c := range []struct {
-		id   string
-		kept bool
-	}{{local.ID, true}, {team.ID, false}} {
-		b := getDen(t, r, c.id)
-		st, err := r.act.Status(c.id)
+	for _, id := range []string{local.ID, team.ID, down.ID} {
+		b := getDen(t, r, id)
+		st, err := r.act.Status(id)
 		if err != nil || st.DeletedAt != nil {
 			t.Fatalf("log of %s: deleted %v, %v", b.Name, st.DeletedAt, err)
 		}
-		if st.Capturing != c.kept {
-			t.Errorf("log of %s: detailed logging %v, want %v", b.Name, st.Capturing, c.kept)
+		if !st.Capturing {
+			t.Errorf("log of %s: detailed logging is off", b.Name)
 		}
-		got := logTexts(t, r, ctx, c.id)
-		if !slices.Contains(got, "den.adopt") || slices.Contains(got, "old.entry") != c.kept {
+		if got := logTexts(t, r, ctx, id); !slices.Contains(got, "den.adopt") || !slices.Contains(got, "old.entry") {
 			t.Errorf("log of %s: %v", b.Name, got)
 		}
-		if link, _, _ := r.act.Scope(c.id); link != "" {
-			t.Errorf("log of %s has the link %q", b.Name, link)
+		if _, err := r.ActivityScope(WithLink(ctx, "team"), id); Code(err) != model.ErrNotFound {
+			t.Errorf("the team reads the log of %s: %v", b.Name, err)
+		}
+		if err := r.act.SetLink(id, "team"); err != nil {
+			t.Fatal(err)
+		}
+		if got := logTexts(t, r, WithLink(ctx, "team"), id); slices.Contains(got, "old.entry") {
+			t.Errorf("the team reads the old entries of %s: %v", b.Name, got)
 		}
 	}
 }
@@ -454,12 +462,6 @@ func TestWayBackDeletesSecretFiles(t *testing.T) {
 	})
 }
 
-func shortChosenRetry(t *testing.T, d time.Duration) {
-	old := chosenRetry
-	chosenRetry = d
-	t.Cleanup(func() { chosenRetry = old })
-}
-
 func dockerHost(r *Runner) string {
 	r.engineMu.Lock()
 	defer r.engineMu.Unlock()
@@ -468,7 +470,7 @@ func dockerHost(r *Runner) string {
 
 // The engine that the user chose restarts, and another one answers meanwhile. Knoll goes back.
 func TestGoesBackToTheChosenEndpoint(t *testing.T) {
-	shortChosenRetry(t, time.Millisecond)
+	shortWantedRetry(t, time.Millisecond)
 	ctx := context.Background()
 	home := tempHome(t)
 	own, other := seedImages(newFake()), secondEngine()
@@ -550,7 +552,7 @@ func TestDeadChosenEndpointBlocksNothing(t *testing.T) {
 	r := newEngineTestRunner(t, tempHome(t), twoEngines(slow, other), Config{})
 	b := shellDen(t, r, "dev")
 	r.engineMu.Lock()
-	r.dockerEndpoint = chosenHost // it did not answer at the start, so the usual one is attached
+	r.wanted = chosenHost // it did not answer at the start, so the usual one is attached
 	r.engineMu.Unlock()
 	expireInfo(r)
 	start := time.Now()

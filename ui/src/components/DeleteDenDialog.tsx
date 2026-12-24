@@ -8,7 +8,7 @@ interface Props {
   open: boolean
   /** Node ref of the den. */
   nodeId: string
-  den: Pick<Den, 'id' | 'name' | 'engine_other'> | undefined
+  den: Pick<Den, 'id' | 'name' | 'error' | 'engine_other'> | undefined
   /** Set where dens of several nodes show. */
   nodeName?: string
   onClose: () => void
@@ -51,13 +51,11 @@ export function DeleteDenDialog({ open, nodeId, den, nodeName, onClose, onDelete
         <div className="stack">
           <p>
             Knoll cannot delete <strong>{den.name}</strong>
-            {nodeName && ` on ${nodeName}`}: its container is not in the engine that Knoll uses now. Its files stay in its
-            own engine.
+            {nodeName && ` on ${nodeName}`}. {den.engine_other && den.error}
           </p>
-          <p>To use or delete the den, select its engine in Runtimes on the node page.</p>
           <p>
-            If that engine was reset or removed, remove the den from Knoll only. This deletes no files, and secret values stay in
-            the den. If its engine is used again, the den comes back as a den of this computer only, not in the team.
+            <strong>Remove from Knoll only</strong> deletes no files, and secret values stay in the den. If its engine is used
+            again, the den comes back as a den of this computer only, not in the team.
           </p>
         </div>
       ) : (

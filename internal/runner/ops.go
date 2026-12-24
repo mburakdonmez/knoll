@@ -548,10 +548,6 @@ func (r *Runner) deleteDen(ctx context.Context, rec store.Record) error {
 // elsewhere stays as it is (engine_other). Callers hold the lock of the den.
 func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Record) error {
 	id := rec.ID
-	be, err := pinned(be)
-	if err != nil {
-		return err
-	}
 	conts, err := listDens(ctx, be, r.denLabels(id))
 	if err != nil {
 		return err

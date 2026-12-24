@@ -120,7 +120,8 @@ type Runner struct {
 	dockerEndpoint string                 // persisted custom Docker endpoint
 	docker         dockerProbe
 	dockerPin      string            // while a gVisor job restarts Docker: the only endpoint that the Docker probe tries
-	chosenAt       time.Time         // the last try of the chosen endpoint while another one is attached
+	wanted         string            // the Docker endpoint that Knoll goes back to when it answers again (wantLocked), or ""
+	wantedAt       time.Time         // the last try of wanted
 	isolation      map[string]string // persisted default isolation per engine (runc, runsc)
 	gv             gvisorCache       // gVisor driver of the Docker engine
 
@@ -198,7 +199,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		r.jobs, r.ownJobs = jobs.New(nodeID), true
 	}
 	for _, id := range engineIDs {
-		r.conns[id] = &engineConn{id: id, live: &liveBackend{}, reconciled: map[string]bool{}}
+		r.conns[id] = &engineConn{id: id, reconciled: map[string]bool{}}
 	}
 	r.img = newImageManager(r)
 	if err := r.loadEngineChoice(); err != nil {
@@ -310,11 +311,12 @@ func (r *Runner) Close() error {
 	}
 	r.wg.Wait()
 	r.closePortConns("", 0, "", "", ReasonStopped)
-	errs := []error{r.store.Close(), r.act.Close()}
+	r.engineMu.Lock()
 	for _, c := range r.conns {
-		errs = append(errs, c.live.Close())
+		c.use(nil)
 	}
-	return errors.Join(errs...)
+	r.engineMu.Unlock()
+	return errors.Join(r.store.Close(), r.act.Close())
 }
 
 // cancelJobs cancels the active jobs in ids. An auto image update that did

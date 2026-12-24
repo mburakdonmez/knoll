@@ -45,7 +45,7 @@ func engineNotReady(engine string, format string, args ...any) error {
 
 // engineOther is 409 conflict with detail engine_other: the container of rec is in another engine.
 func engineOther(rec store.Record) error {
-	return &Error{Code: model.ErrConflict, Message: fmt.Sprintf("den %s: %s", rec.Name, engineOtherText(rec.Engine)),
+	return &Error{Code: model.ErrConflict, Message: fmt.Sprintf("den %s: %s", rec.Name, engineOtherText(rec)),
 		Detail: model.DetailEngineOther, Engine: rec.Engine}
 }
 

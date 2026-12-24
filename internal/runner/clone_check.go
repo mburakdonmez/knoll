@@ -275,8 +275,9 @@ func imageTags(ctx context.Context, be backend.Backend) (map[string]string, erro
 	return out, nil
 }
 
-// restoreTags fails and undoes a load that tagged an image of the archive with a tag other than ref.
-func (r *Runner) restoreTags(ctx context.Context, be backend.Backend, before map[string]string, a imageArchive, ref string) error {
+// restoreTags fails and undoes a load that tagged an image of the archive with a tag other than ref, in the engine with
+// this identity.
+func (r *Runner) restoreTags(ctx context.Context, be backend.Backend, identity string, before map[string]string, a imageArchive, ref string) error {
 	want, err := reference.ParseNormalizedNamed(ref)
 	if err != nil {
 		return err
@@ -302,6 +303,9 @@ func (r *Runner) restoreTags(ctx context.Context, be backend.Backend, before map
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	for _, tag := range changed {
+		if err := stillEngine(cctx, be, identity); err != nil {
+			return err // these can be tags of another engine
+		}
 		var err error
 		if old, ok := before[tag]; ok {
 			err = be.TagImage(cctx, old, tag)

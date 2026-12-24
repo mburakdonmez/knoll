@@ -121,6 +121,11 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 	if _, err := r.store.Get(ctx, m.CloneID); err == nil {
 		return model.Den{}, nil, conflict("a den with the id %s exists on this node", m.CloneID)
 	}
+	if forgotten, err := r.store.Forgotten(ctx, m.CloneID); err != nil {
+		return model.Den{}, nil, err
+	} else if forgotten {
+		return model.Den{}, nil, conflict("the id %s is the id of a den that was removed from Knoll only, and can come back", m.CloneID)
+	}
 	ports, err := checkCloneManifest(m)
 	if err != nil {
 		return model.Den{}, nil, err
@@ -400,10 +405,14 @@ func (r *Runner) receiveRaw(ctx context.Context, in *cloneIn, id, name string, s
 	return s, nil
 }
 
-// retagImage moves the loaded image of an import from the tag of its archive to the tag of the den.
-func retagImage(ctx context.Context, be backend.Backend, from, to string) error {
+// retagImage moves the loaded image of an import from the tag of its archive to the tag of the den, in the engine with
+// this identity.
+func retagImage(ctx context.Context, be backend.Backend, identity, from, to string) error {
 	if err := be.TagImage(ctx, from, to); err != nil {
 		return fmt.Errorf("tag %s: %w", to, err)
+	}
+	if err := stillEngine(ctx, be, identity); err != nil {
+		return err
 	}
 	if err := be.RemoveImage(ctx, from); err != nil && !errors.Is(err, backend.ErrNotFound) {
 		return fmt.Errorf("remove the tag %s: %w", from, err)
@@ -467,10 +476,10 @@ func (r *Runner) loadCloneImage(ctx context.Context, be backend.Backend, archive
 	}
 	err = loadStream(ctx, be, f, ref, func(int64) {})
 	if err == nil {
-		err = r.restoreTags(ctx, be, tags, a, ref)
+		err = r.restoreTags(ctx, be, before.identity, tags, a, ref)
 	}
 	if err == nil && retag != "" {
-		if err = retagImage(ctx, be, ref, retag); err != nil {
+		if err = retagImage(ctx, be, before.identity, ref, retag); err != nil {
 			_ = be.RemoveImage(context.WithoutCancel(ctx), retag)
 		}
 	}

@@ -36,8 +36,12 @@ func homeIdentity(rec store.Record) string {
 var errEngineChanged = fmt.Errorf("%w: another engine answers at its endpoint now", backend.ErrUnavailable)
 
 // engineOtherText is the error of a den whose container is in another engine. Team members read it: no endpoint.
-func engineOtherText(engine string) string {
-	if engine == model.EngineBuiltin {
+func engineOtherText(rec store.Record) string {
+	if rec.ContainerID == "" && homeIdentity(rec) == "" { // for example a den of Knoll 0.3.1
+		return "The creation of this den was interrupted. Knoll does not know if a container of the den exists, so it cannot delete it. " +
+			"Remove the den from Knoll only (knoll den rm --forget), and create it again."
+	}
+	if rec.Engine == model.EngineBuiltin {
 		return "The container of this den is not in the Built-in runtime that Knoll uses now. " +
 			"If the Built-in runtime was removed and installed again, the files of this den are gone. " +
 			"Then remove the den from Knoll only (knoll den rm --forget)."
@@ -68,12 +72,17 @@ func stableInfo(ctx context.Context, be backend.Backend, known string) (backend.
 	return again, nil
 }
 
-// pinned is the backend that be uses now: a liveBackend can get another one between two calls.
-func pinned(be backend.Backend) (backend.Backend, error) {
-	if l, ok := be.(*liveBackend); ok {
-		return l.get()
+// stillEngine makes sure that be still leads to the engine with this identity: one socket path can lead to another
+// engine from one call to the next. "" proves nothing.
+func stillEngine(ctx context.Context, be backend.Backend, identity string) error {
+	if identity == "" {
+		return nil
 	}
-	return be, nil
+	info, err := be.Info(ctx)
+	if err == nil && info.Identity != identity {
+		return errEngineChanged
+	}
+	return err
 }
 
 // isHelper reports whether c is a container that Knoll made for a job: the stage of a clone, an encoder or a gVisor
@@ -107,10 +116,6 @@ func listDens(ctx context.Context, be backend.Backend, labels map[string]string)
 // connection that makes the container. So a stop of Knoll or a failed write never leaves a container that knoll.db
 // does not know about (homeNone).
 func (r *Runner) createContainer(ctx context.Context, be backend.Backend, rec *store.Record, spec backend.Spec) error {
-	be, err := pinned(be)
-	if err != nil {
-		return err
-	}
 	info, err := stableInfo(ctx, be, "")
 	if err != nil {
 		return err
@@ -135,28 +140,14 @@ func (r *Runner) createContainer(ctx context.Context, be backend.Backend, rec *s
 
 // provenList lists den containers and makes sure that the engine with this identity gave the list. "" proves nothing.
 func provenList(ctx context.Context, be backend.Backend, identity string, labels map[string]string) ([]backend.Container, error) {
-	be, err := pinned(be)
-	if err != nil {
-		return nil, err
-	}
-	check := func() error {
-		if identity == "" {
-			return nil
-		}
-		info, err := be.Info(ctx)
-		if err == nil && info.Identity != identity {
-			return errEngineChanged
-		}
-		return err
-	}
-	if err := check(); err != nil {
+	if err := stillEngine(ctx, be, identity); err != nil {
 		return nil, err
 	}
 	conts, err := listDens(ctx, be, labels)
 	if err != nil {
 		return nil, err
 	}
-	return conts, check()
+	return conts, stillEngine(ctx, be, identity)
 }
 
 // neverCreated reports whether rec has no container in any engine: its creation ended before that. Knoll 0.3.1

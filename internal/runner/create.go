@@ -217,9 +217,6 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 	if err != nil {
 		return model.Den{}, err
 	}
-	if be, err = pinned(be); err != nil { // the creation ends in the engine where it starts
-		return model.Den{}, err
-	}
 	v, err := r.validateCreate(ctx, req, info, r.isolationDefault(engine))
 	if err != nil {
 		return model.Den{}, err

@@ -969,8 +969,10 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 	if err != nil {
 		return model.Entrance{}, err
 	}
-	if err := r.notElsewhere(ctx, listen); err != nil {
-		return model.Entrance{}, err
+	if p.Running == nil || *p.Running { // a stop needs no engine
+		if err := r.notElsewhere(ctx, listen); err != nil {
+			return model.Entrance{}, err
+		}
 	}
 	e.op.Lock()
 	defer e.op.Unlock()
@@ -1092,11 +1094,8 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 
 // DeleteEntrance removes an entrance of den listenID and closes its connections.
 func (r *Runner) DeleteEntrance(ctx context.Context, listenID, eid string) error {
-	e, listen, err := r.findEntrance(ctx, listenID, eid)
+	e, _, err := r.findEntrance(ctx, listenID, eid)
 	if err != nil {
-		return err
-	}
-	if err := r.notElsewhere(ctx, listen); err != nil {
 		return err
 	}
 	e.op.Lock()

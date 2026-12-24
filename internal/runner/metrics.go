@@ -74,11 +74,11 @@ func (r *Runner) attachedEngines(ctx context.Context) []liveEngine {
 	var out []liveEngine
 	for _, id := range engineIDs {
 		c := r.conns[id]
-		if !c.live.attached() {
+		if c.be == nil {
 			continue
 		}
 		if info, err := r.infoLocked(ctx, c); err == nil {
-			out = append(out, liveEngine{id: id, be: c.live, info: info, endpoint: c.host})
+			out = append(out, liveEngine{id: id, be: c.be, info: info, endpoint: c.host})
 		}
 	}
 	return out

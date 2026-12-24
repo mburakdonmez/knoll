@@ -38,19 +38,19 @@ func (r *Runner) registerLogs(ctx context.Context) {
 	}
 }
 
-// registerLog gives a den a log. A log with another link follows the den: Knoll stopped during a move, or the den
-// came back with the old link of its container (adopt). A den that was deleted and came back keeps its log only with
-// the same link. With another link it starts a new one.
+// registerLog gives a den a log. A den that was deleted and came back keeps its log, with the entries and the settings.
+// A log with another link follows the den: Knoll stopped during a move, or the den came back (adopt). As after a move,
+// the callers of a link do not read the entries from before.
 func (r *Runner) registerLog(rec store.Record) {
 	link, _, ok := r.act.Scope(rec.ID)
-	switch {
-	case ok && link == rec.LinkID:
-		r.act.Restore(rec.ID)
-	case ok && !r.act.Deleted(rec.ID):
-		r.setLogLink(rec.ID, rec.LinkID)
-	default:
+	if !ok {
 		r.ensureLog(rec)
+		return
 	}
+	if link != rec.LinkID {
+		r.setLogLink(rec.ID, rec.LinkID)
+	}
+	r.act.Restore(rec.ID)
 }
 
 func (r *Runner) ensureLog(rec store.Record) {

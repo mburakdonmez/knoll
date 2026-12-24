@@ -165,7 +165,7 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 		return err
 	}
 	removeFile(m.r, dst)
-	m.cleanup(ctx, id, be, kind)
+	m.cleanup(ctx, id, be, before.identity, kind)
 	m.r.log.Info("image ready", "engine", id, "kind", kind, "source", model.ImageSourceRelease)
 	return nil
 }
@@ -264,19 +264,25 @@ func (m *imageManager) runBuild(ctx context.Context, id string, kind model.DenKi
 	bt := bp.finish()
 	mu.Unlock()
 	m.recordBuildTime(id, kind, bt)
-	m.cleanup(ctx, id, be, kind)
+	m.cleanup(ctx, id, be, before.identity, kind)
 	m.r.log.Info("image ready", "engine", id, "kind", kind, "source", model.ImageSourceBuild, "secs", bt.Secs)
 	return nil
 }
 
 // engineSnapshot is what an engine had before a build or load.
 type engineSnapshot struct {
+	identity   string          // of the engine, "" when it has none
 	images     map[string]bool // ids, untagged layers included
 	containers map[string]bool
 }
 
 func takeSnapshot(ctx context.Context, be backend.Backend) (engineSnapshot, error) {
 	s := engineSnapshot{images: map[string]bool{}, containers: map[string]bool{}}
+	info, err := stableInfo(ctx, be, "")
+	if err != nil {
+		return s, err
+	}
+	s.identity = info.Identity
 	imgs, err := be.AllImages(ctx)
 	if err != nil {
 		return s, fmt.Errorf("list images: %w", err)
@@ -291,7 +297,7 @@ func takeSnapshot(ctx context.Context, be backend.Backend) (engineSnapshot, erro
 	for _, c := range conts {
 		s.containers[c.ID] = true
 	}
-	return s, nil
+	return s, stillEngine(ctx, be, s.identity)
 }
 
 // imageIDRef matches a container image given as an id, as build steps use.
@@ -299,7 +305,9 @@ var imageIDRef = regexp.MustCompile(`^(sha256:)?[0-9a-f]{12,64}$`)
 
 // undo removes what a canceled or failed build or load made: the tag ref,
 // leftover build containers, and every new image (untagged layers and a
-// pulled base image included) that no container uses, newest first.
+// pulled base image included) that no container uses, newest first. In another engine than the one of before,
+// everything looks new: so undo reads the identity before each delete, and stops when it differs or cannot be read.
+// In an engine without an identity it removes only the tag ref.
 func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.r.ctx), cleanupTimeout)
 	defer cancel()
@@ -307,8 +315,21 @@ func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref strin
 	ignore := func(err error) bool {
 		return err == nil || errors.Is(err, backend.ErrNotFound) || errors.Is(err, backend.ErrConflict)
 	}
+	still := func() bool {
+		err := stillEngine(ctx, be, before.identity)
+		if err != nil {
+			log.Warn("an aborted image job leaves what it made: its engine does not answer", "image", ref, "err", err)
+		}
+		return err == nil
+	}
+	if !still() {
+		return
+	}
 	if err := be.RemoveImage(ctx, ref); !ignore(err) {
 		log.Warn("remove aborted image", "image", ref, "err", err)
+	}
+	if before.identity == "" {
+		return
 	}
 	imgs, err := be.AllImages(ctx)
 	if err != nil {
@@ -333,6 +354,9 @@ func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref strin
 		leftover := !before.containers[c.ID] && c.Labels[backend.LabelDen] == "" &&
 			(isNew[c.ImageID] || imageIDRef.MatchString(c.Image))
 		if leftover {
+			if !still() {
+				return
+			}
 			err := be.Remove(ctx, c.ID)
 			if ignore(err) {
 				continue
@@ -349,6 +373,9 @@ func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref strin
 		for _, im := range fresh {
 			if used[im.ID] {
 				continue
+			}
+			if !still() {
+				return
 			}
 			err := be.RemoveImageID(ctx, im.ID)
 			switch {

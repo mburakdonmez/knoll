@@ -27,17 +27,21 @@ func writeContext(t *testing.T, dir, name, host string, tls bool) {
 	}
 }
 
-func TestCandidateChosen(t *testing.T) {
-	t.Setenv("DOCKER_CONFIG", t.TempDir())
-	t.Setenv("DOCKER_CONTEXT", "")
+// The user selects docker_endpoint, DOCKER_HOST and the context of the docker CLI. The other sockets are only places to look at.
+func TestCandidateSelected(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", dir)
+	t.Setenv("DOCKER_CONTEXT", "dev")
 	t.Setenv("DOCKER_HOST", "unix:///run/env.sock")
+	writeContext(t, dir, "dev", "unix:///run/context.sock", false)
 	c := Candidates("unix:///run/custom.sock")
-	if len(c) < 2 || c[0].Host != "unix:///run/custom.sock" || !c[0].Chosen() || c[1].Host != "unix:///run/env.sock" || !c[1].Chosen() {
+	want := []string{"unix:///run/custom.sock", "unix:///run/env.sock", "unix:///run/context.sock"}
+	if len(c) < len(want) {
 		t.Fatalf("candidates %+v", c)
 	}
-	for _, o := range c[2:] {
-		if o.Chosen() {
-			t.Errorf("%+v is not a choice of the user", o)
+	for i, o := range c {
+		if selected := i < len(want); o.Selected != selected || selected && o.Host != want[i] {
+			t.Errorf("candidate %d: %+v", i, o)
 		}
 	}
 }

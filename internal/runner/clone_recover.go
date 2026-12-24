@@ -172,9 +172,6 @@ func (r *Runner) cloneBackend(ctx context.Context, d *cloneData, engine, home, d
 	if err != nil {
 		return nil, err
 	}
-	if be, err = pinned(be); err != nil {
-		return nil, err
-	}
 	rec, err := r.store.Get(ctx, den)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
