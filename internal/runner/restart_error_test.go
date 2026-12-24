@@ -1138,6 +1138,9 @@ func TestCloseEndsTheWaitForTheRelay(t *testing.T) {
 					t.Fatal(err)
 				}
 				rec.State = model.StateRunning // as the work saw the den before
+				if err := r.store.PutSecretFile(context.Background(), store.SecretFile{DenID: b.ID, Path: "/tmp/x", DeleteAt: time.Now()}); err != nil {
+					t.Fatal(err) // a sweep without files does not wait for the lock
+				}
 				done := make(chan error, 1)
 				go func() {
 					_, err := call(r, linkedCtx(), b.ID)

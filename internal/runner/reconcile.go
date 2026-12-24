@@ -349,15 +349,15 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 		updates, _ := syncPlan(mine, conts, r.busyOr(creating), false)
 		var restarted []store.Record
 		for _, u := range updates {
+			changed[u.ID] = u
+			old := mine[slices.IndexFunc(mine, func(rec store.Record) bool { return rec.ID == u.ID })]
+			if u.DeleteOnStop && u.State != model.StateRunning && u.ContainerID == old.ContainerID {
+				continue // the next sweep deletes it, and tells why from the saved state (stoppedReason)
+			}
 			if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {
 				return nil, err
 			}
-			changed[u.ID] = u
-			for _, o := range mine {
-				if o.ID == u.ID {
-					r.logStateChange(o, u)
-				}
-			}
+			r.logStateChange(old, u)
 			if u.State == model.StateRunning {
 				restarted = append(restarted, u) // started outside knoll, for example by the engine
 			}

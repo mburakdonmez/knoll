@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/mburakdonmez/knoll/internal/activity"
@@ -115,21 +114,6 @@ func stoppedEphemeral(recs []store.Record, conts []backend.Container, busy map[s
 	return out
 }
 
-// tryLock takes the lock of a den when it is free.
-func (r *Runner) tryLock(id string) (func(), bool) {
-	r.mu.Lock()
-	l, ok := r.locks[id]
-	if !ok {
-		l = &sync.Mutex{}
-		r.locks[id] = l
-	}
-	r.mu.Unlock()
-	if !l.TryLock() {
-		return nil, false
-	}
-	return l.Unlock, true
-}
-
 // deleteStoppedAll deletes the dens of be in cands that still have
 // DeleteOnStop and a container that does not run. It returns the deleted ids.
 func (r *Runner) deleteStoppedAll(ctx context.Context, be backend.Backend, cands []store.Record) map[string]bool {
@@ -137,7 +121,7 @@ func (r *Runner) deleteStoppedAll(ctx context.Context, be backend.Backend, cands
 	for _, cand := range cands {
 		unlock, ok := r.tryLock(cand.ID)
 		if !ok {
-			continue // a lifecycle change runs: the next sweep looks again
+			continue // other work on the den runs: the next sweep looks again
 		}
 		if r.deleteIfStopped(ctx, be, cand.ID) {
 			deleted[cand.ID] = true

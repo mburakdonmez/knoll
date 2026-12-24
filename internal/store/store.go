@@ -209,6 +209,13 @@ func (s *Store) SetState(ctx context.Context, id string, state model.DenState, m
 	return nil
 }
 
+// SetRunningError changes only the error of a den, and only while its state is running. For work that does not
+// change the state: a newer state stays.
+func (s *Store) SetRunningError(ctx context.Context, id, msg string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE dens SET error=? WHERE id=? AND state=?`, msg, id, string(model.StateRunning))
+	return err
+}
+
 // SetContainer changes only the container, the state and the error of a den. The engine sync uses it: it
 // holds no lock of the den, so a full Update with its older copy could undo another change.
 func (s *Store) SetContainer(ctx context.Context, id, containerID string, state model.DenState, msg string) error {
