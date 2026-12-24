@@ -268,11 +268,11 @@ func (r *Runner) mayGoBackLocked(c *engineConn) bool {
 // hasDensLocked reports whether the engine in use is the home engine of a den, or can be it, or whether a creation
 // runs there. Callers hold engineMu.
 func (r *Runner) hasDensLocked(c *engineConn) bool {
+	creating := r.creatingDens() // before the read, see busyOf
 	recs, err := r.store.List(r.ctx)
 	if err != nil {
 		return true
 	}
-	creating := r.creatingDens()
 	return slices.ContainsFunc(recs, func(rec store.Record) bool {
 		switch home := homeIdentity(rec); {
 		case home != "":
@@ -944,7 +944,7 @@ func (r *Runner) denBackend(ctx context.Context, rec store.Record) (backend.Back
 		}
 		return nil, engineNotReady(rec.Engine, "den %s runs on the %s runtime, which is not running. Start it in Runtimes.", rec.Name, engineName(rec.Engine))
 	}
-	if r.isCreating(rec.ID) {
+	if rec.State == model.StateCreating && r.isCreating(rec.ID) {
 		return be, nil // the caller sees the state creating
 	}
 	return be, r.checkHome(ctx, be, info.Identity, rec)

@@ -537,9 +537,12 @@ func (r *Runner) Delete(ctx context.Context, id string) error {
 	}
 	err = r.deleteDen(ctx, rec)
 	if op != nil && err != nil {
-		// The den stays, but nothing creates it any more.
-		if serr := r.store.SetState(context.WithoutCancel(ctx), id, model.StateError, msgCreationCanceled); serr != nil {
-			r.log.Warn("store the end of a creation", "den", id, "err", serr)
+		// The den stays, but nothing creates it any more. A creation that ended before the cancel saved its state.
+		sctx := context.WithoutCancel(ctx)
+		if rec, gerr := r.store.Get(sctx, id); gerr == nil && rec.State == model.StateCreating {
+			if serr := r.store.SetState(sctx, id, model.StateError, msgCreationCanceled); serr != nil {
+				r.log.Warn("store the end of a creation", "den", id, "err", serr)
+			}
 		}
 	}
 	return err

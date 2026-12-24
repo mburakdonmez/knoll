@@ -392,14 +392,11 @@ func (r *Runner) lockQuiet(id string) func() {
 	return l.unlock
 }
 
-// busy reports dens with a lifecycle change in progress.
+// busy reports dens with a lifecycle change in progress, without the creations (busyOf).
 func (r *Runner) busy() map[string]bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := map[string]bool{}
-	for id := range r.creating {
-		out[id] = true
-	}
 	for id := range r.snapshotting {
 		out[id] = true
 	}

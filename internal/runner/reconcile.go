@@ -105,10 +105,25 @@ func applyUpdates(recs, updates []store.Record) []store.Record {
 	return out
 }
 
-// busyOr is busy plus the dens in creating.
-func (r *Runner) busyOr(creating map[string]bool) map[string]bool {
+// stillCreating reports the dens of recs that a creation of this process still makes. creating is creatingDens. A
+// creation saves the state of its den with its last write to the store, and stays in creating for a moment after it.
+// So only a record that says creating counts.
+func stillCreating(recs []store.Record, creating map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, rec := range recs {
+		if rec.State == model.StateCreating && creating[rec.ID] {
+			out[rec.ID] = true
+		}
+	}
+	return out
+}
+
+// busyOf is busy plus the creations among recs. creating is creatingDens from before the read of recs: a creation
+// that ended since then has an old record there.
+func (r *Runner) busyOf(recs []store.Record, creating map[string]bool) map[string]bool {
 	busy := r.busy()
-	maps.Copy(busy, creating)
+	maps.Copy(busy, stillCreating(recs, creating))
+	maps.Copy(busy, stillCreating(recs, r.creatingDens()))
 	return busy
 }
 
@@ -125,6 +140,7 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 	if err != nil {
 		return err
 	}
+	creating = stillCreating(all, creating)
 	var recs []store.Record
 	known := map[string]bool{}
 	for _, rec := range all {
@@ -150,7 +166,7 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 		}
 		recs = slices.DeleteFunc(recs, func(rec store.Record) bool { return skip[rec.ID] })
 	}
-	updates, adopt := syncPlan(recs, conts, r.busyOr(creating), true)
+	updates, adopt := syncPlan(recs, conts, r.busyOf(recs, creating), true)
 	old := map[string]store.Record{}
 	for _, rec := range recs {
 		old[rec.ID] = rec
@@ -305,6 +321,7 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 	if err != nil {
 		return nil, err
 	}
+	creating = stillCreating(recs, creating)
 	byEngine := map[string][]store.Record{}
 	for i := range recs {
 		recs[i].NodeID = r.nodeID
@@ -346,7 +363,7 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 			}
 			mine = slices.DeleteFunc(mine, func(rec store.Record) bool { return deleted[rec.ID] })
 		}
-		updates, _ := syncPlan(mine, conts, r.busyOr(creating), false)
+		updates, _ := syncPlan(mine, conts, r.busyOf(mine, creating), false)
 		var restarted []store.Record
 		for _, u := range updates {
 			changed[u.ID] = u

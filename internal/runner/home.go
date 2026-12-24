@@ -351,7 +351,11 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	}
 	unlock := r.lock(id)
 	defer unlock()
-	if r.isCreating(id) {
+	creating := r.isCreating(id)
+	if rec, err = r.deletable(ctx, id); err != nil { // after the look, see stillCreating
+		return err
+	}
+	if creating && rec.State == model.StateCreating {
 		return conflict("den %s is still being created. Delete it without forget (knoll den rm): this stops the creation", rec.Name)
 	}
 	be, err := r.engineBackendNow(ctx, rec.Engine)

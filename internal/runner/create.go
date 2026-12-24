@@ -280,6 +280,10 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 	return v.rec.Den, nil
 }
 
+// creationSaved is for tests: a creation saved the state of its den and did not end yet.
+var creationSaved = func(context.Context, string) {}
+
+// provision makes a den. The state is its last write to the store: from then on, a den list and a sweep change the den.
 func (r *Runner) provision(ctx context.Context, be backend.Backend, rec store.Record) {
 	start := time.Now()
 	err := r.provisionSteps(ctx, be, &rec)
@@ -300,15 +304,16 @@ func (r *Runner) provision(ctx context.Context, be backend.Backend, rec store.Re
 	}
 	if err != nil {
 		r.log.Warn("den creation failed", "den", rec.ID, "name", rec.Name, "err", err)
+		unlock := r.lock(rec.ID) // no sweep deletes a temporary den before the end
+		defer unlock()
 		if serr := r.store.SetState(r.ctx, rec.ID, model.StateError, err.Error()); serr != nil {
 			r.log.Error("store den error", "den", rec.ID, "err", serr)
 		}
+		creationSaved(ctx, rec.ID)
 		r.logProvision(rec, err, "")
 		if rec.DeleteOnStop {
 			// It never ran: delete it. Get tells why for goneKeep.
-			unlock := r.lock(rec.ID)
 			_ = r.deleteStopped(r.ctx, be, rec, "its creation failed: "+err.Error(), true)
-			unlock()
 		}
 		return
 	}
@@ -316,6 +321,7 @@ func (r *Runner) provision(ctx context.Context, be backend.Backend, rec store.Re
 		r.log.Error("store den state", "den", rec.ID, "err", err)
 		return
 	}
+	creationSaved(ctx, rec.ID)
 	r.log.Info("den running", "den", rec.ID, "name", rec.Name, "took", time.Since(start).Round(time.Millisecond))
 	r.logProvision(rec, nil, time.Since(start).Round(time.Second).String())
 }
