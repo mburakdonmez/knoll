@@ -77,6 +77,17 @@ func expireInfo(r *Runner) {
 	}
 }
 
+// waitStarted waits for the end of the engine calls that each start makes in the background (removeEncoders, with f
+// as the engine in use). They refresh the engine info: a test that makes the info old or counts calls must wait.
+func waitStarted(t *testing.T, f *fakeBackend) {
+	t.Helper()
+	waitFor(t, "the engine calls of the start", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.encoderLists > 0
+	})
+}
+
 func shellDen(t *testing.T, r *Runner, name string) model.Den {
 	t.Helper()
 	b, err := r.Create(context.Background(), model.CreateDenRequest{Kind: model.KindShell, Name: name, Env: map[string]string{"KEY": "value"}})
@@ -683,6 +694,7 @@ func TestNoExtraEngineCalls(t *testing.T) {
 	ctx := context.Background()
 	f := seedImages(newFake())
 	r := newTestRunner(t, tempHome(t), f, Config{})
+	waitStarted(t, f)
 	b := shellDen(t, r, "keep")
 	calls := func(what string, infos, lists int, fn func() error) {
 		t.Helper()
