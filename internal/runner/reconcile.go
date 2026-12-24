@@ -217,7 +217,7 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 			State: model.StateStopped, CreatedAt: full.CreatedAt, Labels: userLabels(full.Labels),
 		},
 		ContainerID: full.ID,
-		HomeEngine:  identity,
+		HomeEngine:  homeMark(identity),
 		LinkID:      full.Labels[backend.LabelLink],
 		Managed:     knollKind(full.Image, kind) || full.Labels[labelImage] == string(kind),
 	}

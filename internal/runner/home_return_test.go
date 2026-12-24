@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -673,43 +674,141 @@ func (failingCreate) Create(context.Context, backend.Spec) (string, error) {
 	return "", errors.New("refused")
 }
 
-// Between the create of a container and the save of its id, knoll.db never says that there is no container.
-func TestContainerWithoutASavedIDStaysElsewhere(t *testing.T) {
+// clientBackend ends each call of a creation with its context, as a real client does. create, when set, runs in the
+// create call, before the container exists.
+type clientBackend struct {
+	ctxBackend
+	create func(ctx context.Context) error
+}
+
+func (b clientBackend) Create(ctx context.Context, spec backend.Spec) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if b.create != nil {
+		if err := b.create(ctx); err != nil {
+			return "", err
+		}
+	}
+	return b.fakeBackend.Create(ctx, spec)
+}
+
+func (b clientBackend) List(ctx context.Context, labels map[string]string) ([]backend.Container, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return b.fakeBackend.List(ctx, labels)
+}
+
+// A delete that comes just before the create call: no engine can have a container, so the normal delete works, also
+// when the engine has no identity or another one is in use.
+func TestDeleteBeforeTheCreateCall(t *testing.T) {
 	ctx := context.Background()
 	for _, noIdentity := range []bool{false, true} {
-		own, other := seedImages(newFake()), secondEngine()
-		own.newIdentity = noIdentity
-		socket := &hookSocket{fakeSocket: newSocket(own)}
-		home := tempHome(t)
-		r := newEngineTestRunner(t, home, twoEngines(nil, socket), Config{})
-		var atCreate store.Record
-		socket.created = func(backend.Spec) {
-			recs, err := r.store.List(ctx)
-			if err != nil || len(recs) != 1 {
-				t.Errorf("records %v, %v", recs, err)
-				return
-			}
-			atCreate = recs[0]
-		}
-		b := shellDen(t, r, "dev")
-		if atCreate.ContainerID != "" || atCreate.State != model.StateCreating {
-			t.Fatalf("the record at the create: %+v", atCreate)
-		}
-		// Knoll stopped there, or the write of the id failed and the creation ended with an error.
-		for _, state := range []model.DenState{model.StateCreating, model.StateError} {
-			atCreate.State = state
-			if state == model.StateError {
-				atCreate.Error = "database is locked"
-			}
-			if err := r.store.Update(ctx, atCreate); err != nil {
+		t.Run(fmt.Sprintf("no identity %v", noIdentity), func(t *testing.T) {
+			saved := make(chan struct{})
+			old := homeSaved
+			t.Cleanup(func() { homeSaved = old }) // after the runner closed
+			homeSaved = func(ctx context.Context, _ string) { close(saved); <-ctx.Done() }
+			own, other := seedImages(newFake()), secondEngine()
+			own.newIdentity = noIdentity
+			r := newEngineTestRunner(t, tempHome(t), twoEngines(other, clientBackend{ctxBackend: ctxBackend{own}}), Config{})
+			b, err := r.Create(ctx, model.CreateDenRequest{Kind: model.KindShell, Name: "dev"})
+			if err != nil {
 				t.Fatal(err)
 			}
-			r.Close()
-			socket.set(other)
-			r = newEngineTestRunner(t, home, twoEngines(nil, socket), Config{})
-			wantElsewhere(t, r, atCreate)
-			wantDetail(t, "delete", r.Delete(ctx, b.ID), model.DetailEngineOther)
+			<-saved
+			if h := stored(t, r, b.ID).HomeEngine; h == homeNone || h == "" {
+				t.Fatalf("home engine %q before the create call", h)
+			}
+			if !noIdentity {
+				if _, err := r.EngineAction(ctx, model.EngineDocker, model.EngineActionRequest{Action: model.EngineActionRefresh, Endpoint: chosenHost}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.Delete(ctx, b.ID); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			if !isGone(r, b.ID) || own.count() != 0 {
+				t.Fatalf("record gone %v, %d containers", isGone(r, b.ID), own.count())
+			}
+		})
+	}
+}
+
+// A delete during the create call: the engine can still finish the call. Without an identity nothing proves that
+// there is no container, so the den stays until the user removes it from Knoll.
+func TestDeleteDuringTheCreateCall(t *testing.T) {
+	ctx := context.Background()
+	own, in := seedImages(newFake()), make(chan struct{})
+	own.newIdentity = true
+	be := clientBackend{ctxBackend{own}, func(ctx context.Context) error { close(in); <-ctx.Done(); return ctx.Err() }}
+	r := newEngineTestRunner(t, tempHome(t), twoEngines(nil, be), Config{})
+	b, err := r.Create(ctx, model.CreateDenRequest{Kind: model.KindShell, Name: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-in
+	wantDetail(t, "delete", r.Delete(ctx, b.ID), model.DetailEngineOther)
+	if h := stored(t, r, b.ID).HomeEngine; h != homeUnknown {
+		t.Fatalf("home engine %q", h)
+	}
+	if err := r.Forget(ctx, b.ID); err != nil {
+		t.Fatalf("forget: %v", err)
+	}
+}
+
+// Between the create of a container and the save of its id, knoll.db never says that there is no container.
+func TestContainerWithoutASavedIDStaysElsewhere(t *testing.T) {
+	for _, noIdentity := range []bool{false, true} {
+		for _, listed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("no identity %v, listed %v", noIdentity, listed), func(t *testing.T) {
+				testContainerWithoutASavedID(t, noIdentity, listed)
+			})
 		}
+	}
+}
+
+// listed: a den list sees the container before Knoll saves its id.
+func testContainerWithoutASavedID(t *testing.T, noIdentity, listed bool) {
+	ctx := context.Background()
+	own, other := seedImages(newFake()), secondEngine()
+	own.newIdentity = noIdentity
+	socket := &hookSocket{fakeSocket: newSocket(own)}
+	home := tempHome(t)
+	r := newEngineTestRunner(t, home, twoEngines(nil, socket), Config{})
+	var atCreate store.Record
+	socket.created = func(backend.Spec) {
+		if listed {
+			if _, err := r.List(ctx); err != nil {
+				t.Errorf("list: %v", err)
+			}
+		}
+		recs, err := r.store.List(ctx)
+		if err != nil || len(recs) != 1 {
+			t.Errorf("records %v, %v", recs, err)
+			return
+		}
+		atCreate = recs[0]
+	}
+	b := shellDen(t, r, "dev")
+	if atCreate.ContainerID != "" || atCreate.State != model.StateCreating {
+		t.Fatalf("the record at the create: %+v", atCreate)
+	}
+	// Knoll stopped there, or the write of the id failed and the creation ended with an error.
+	for _, state := range []model.DenState{model.StateCreating, model.StateError} {
+		atCreate.State = state
+		if state == model.StateError {
+			atCreate.Error = "database is locked"
+		}
+		if err := r.store.Update(ctx, atCreate); err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		socket.set(other)
+		r = newEngineTestRunner(t, home, twoEngines(nil, socket), Config{})
+		wantElsewhere(t, r, atCreate)
+		wantDetail(t, "delete", r.Delete(ctx, b.ID), model.DetailEngineOther)
 	}
 }
 

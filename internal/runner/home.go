@@ -17,12 +17,18 @@ import (
 // Another engine can answer at the same endpoint, or after a change of the endpoint. The containers are not there,
 // but nobody removed them. So Knoll reads a missing container as "removed" only in the home engine.
 
-// Values of Record.HomeEngine that are no identity. "" is not known: a den of Knoll 0.3.1, or an engine without an
-// identity that has the container.
+// Values of Record.HomeEngine that are no identity. "" is a den of Knoll 0.3.1 whose container no newer version saw:
+// Knoll never saves it.
 const (
 	homeNone    = "none"    // Knoll made no container for this den, in no engine
-	homeUnknown = "unknown" // an engine without an identity was asked for the container
+	homeUnknown = "unknown" // an engine without an identity was asked for the container, or showed it
 )
+
+// homeMark is the HomeEngine of a den whose container is in the engine with this identity.
+func homeMark(identity string) string { return cmp.Or(identity, homeUnknown) }
+
+// homeSaved is for tests: the home engine of a new den is saved, and the engine was not asked for a container yet.
+var homeSaved = func(context.Context, string) {}
 
 // homeIdentity is the identity of the home engine of rec, "" when it is not known.
 func homeIdentity(rec store.Record) string {
@@ -120,22 +126,34 @@ func (r *Runner) createContainer(ctx context.Context, be backend.Backend, rec *s
 	if err != nil {
 		return err
 	}
-	rec.HomeEngine = cmp.Or(info.Identity, homeUnknown)
-	if err := r.store.SetHomeEngine(ctx, rec.ID, rec.HomeEngine); err != nil {
+	rec.HomeEngine = homeMark(info.Identity)
+	// A canceled write can be saved and still give an error.
+	if err = r.store.SetHomeEngine(context.WithoutCancel(ctx), rec.ID, rec.HomeEngine); err == nil {
+		homeSaved(ctx, rec.ID)
+		err = ctx.Err()
+	}
+	if err != nil { // the engine got no create call, so it cannot have a container
+		r.saveNoHome(context.WithoutCancel(ctx), rec)
 		return err
 	}
 	id, err := be.Create(ctx, spec)
 	if err != nil {
-		if conts, lerr := provenList(ctx, be, info.Identity, r.denLabels(rec.ID)); lerr == nil && len(conts) == 0 {
-			rec.HomeEngine = homeNone
-			if serr := r.store.SetHomeEngine(ctx, rec.ID, homeNone); serr != nil {
-				r.log.Warn("store that a den has no container", "den", rec.ID, "err", serr)
-			}
+		// After a cancel, ctx ends this list too: the engine can still finish the call, so a list proves nothing.
+		if conts, lerr := provenList(ctx, be, info.Identity, r.denLabels(rec.ID)); lerr == nil && len(conts) == 0 && ctx.Err() == nil {
+			r.saveNoHome(ctx, rec)
 		}
 		return fmt.Errorf("create container: %w", err)
 	}
 	rec.ContainerID = id
 	return r.store.Update(ctx, *rec)
+}
+
+// saveNoHome stores that no engine has a container of rec.
+func (r *Runner) saveNoHome(ctx context.Context, rec *store.Record) {
+	rec.HomeEngine = homeNone
+	if err := r.store.SetHomeEngine(ctx, rec.ID, homeNone); err != nil {
+		r.log.Warn("store that a den has no container", "den", rec.ID, "err", err)
+	}
 }
 
 // provenList lists den containers and makes sure that the engine with this identity gave the list. "" proves nothing.
@@ -231,19 +249,19 @@ func (r *Runner) view(ctx context.Context, engine string, recs []store.Record) (
 	}
 }
 
-// saveHomes stores the identity of v as the home engine of each den of recs that has a container there, and sets
-// it in recs. Only this proof changes a home engine.
+// saveHomes stores the engine of v (homeMark) as the home engine of each den of recs that has a container there, and
+// sets it in recs. Only this proof changes a home engine.
 func (r *Runner) saveHomes(ctx context.Context, recs []store.Record, v engineView) (map[string]string, error) {
-	has, changed := containerDens(v.conts), map[string]string{}
+	has, changed, home := containerDens(v.conts), map[string]string{}, homeMark(v.identity)
 	for i := range recs {
-		if !has[recs[i].ID] || recs[i].HomeEngine == v.identity {
+		if !has[recs[i].ID] || recs[i].HomeEngine == home {
 			continue
 		}
-		if err := r.store.SetHomeEngine(ctx, recs[i].ID, v.identity); err != nil {
+		if err := r.store.SetHomeEngine(ctx, recs[i].ID, home); err != nil {
 			return changed, err
 		}
-		recs[i].HomeEngine = v.identity
-		changed[recs[i].ID] = v.identity
+		recs[i].HomeEngine = home
+		changed[recs[i].ID] = home
 	}
 	return changed, nil
 }

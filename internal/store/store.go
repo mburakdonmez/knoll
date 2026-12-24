@@ -37,8 +37,8 @@ type Record struct {
 	// the commit image of a clone (knoll-clone/<id>:<tag>). Delete removes it.
 	ContainerImage string
 	// HomeEngine is the identity (backend.EngineInfo.Identity) of the engine that has the
-	// container; "" when it is not known, for example for a den of Knoll 0.3.1. The runner
-	// also saves words for a den without a container (internal/runner/home.go).
+	// container; "" for a den of Knoll 0.3.1. The runner also saves words for a den without
+	// a container and for an engine without an identity (internal/runner/home.go).
 	HomeEngine string
 }
 

@@ -595,7 +595,7 @@ func TestEngineWithoutIdentity(t *testing.T) {
 	home := tempHome(t)
 	r := newTestRunner(t, home, f, Config{})
 	keep, gone, temp := shellDen(t, r, "keep"), shellDen(t, r, "gone"), createEphemeral(t, r, "temp")
-	if h := stored(t, r, keep.ID).HomeEngine; h != "" {
+	if h := stored(t, r, keep.ID).HomeEngine; h != homeUnknown {
 		t.Fatalf("home engine %q", h)
 	}
 	for _, id := range []string{gone.ID, temp.ID} {
@@ -614,13 +614,15 @@ func TestEngineWithoutIdentity(t *testing.T) {
 	temp = createEphemeral(t, r, "temp")
 	f.exit(temp.ID)
 	wantGone(t, r, f, temp.ID, "its main process ended")
-	// A creation that has no container yet, and one that failed, can be deleted.
+	// A creation whose container does not run yet, and one that failed, can be deleted. TestDeleteBeforeTheCreateCall
+	// has the creation without a container.
 	block := make(chan struct{})
-	f.startBlock = block
+	f.set(func() { f.startBlock = block })
 	b, err := r.Create(ctx, model.CreateDenRequest{Kind: model.KindShell})
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitFor(t, "the container", func() bool { return stored(t, r, b.ID).ContainerID != "" })
 	if got := getDen(t, r, b.ID); got.State != model.StateCreating {
 		t.Fatalf("a new den shows %s %q", got.State, got.Error)
 	}
@@ -628,7 +630,7 @@ func TestEngineWithoutIdentity(t *testing.T) {
 		t.Fatalf("delete of a creation: %v", err)
 	}
 	close(block)
-	f.startBlock = nil
+	f.set(func() { f.startBlock = nil })
 	if b, err = r.Create(ctx, model.CreateDenRequest{Kind: model.KindShell, Image: "example/missing:1"}); err != nil {
 		t.Fatal(err)
 	}
