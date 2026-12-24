@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -89,13 +90,18 @@ func runtimeLsCmd() *cobra.Command {
 				}
 				return printJSON(out, engines)
 			}
-			printEngines(out, engines)
+			node := ""
+			if !n.Local {
+				node = apiclient.NodeRef(n)
+			}
+			printEngines(out, engines, node)
 			return nil
 		},
 	}
 }
 
-func printEngines(out io.Writer, engines []model.Engine) {
+// printEngines shows the runtimes of node, "" for the local one.
+func printEngines(out io.Writer, engines []model.Engine, node string) {
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tDEFAULT\tISOLATIONS\tDENS\tACTIONS")
 	for _, e := range engines {
@@ -130,22 +136,30 @@ func printEngines(out io.Writer, engines []model.Engine) {
 		if unmet != "" {
 			fmt.Fprintf(out, "  needs: %s\n", unmet)
 		}
-		printOtherEngines(out, e)
+		printOtherEngines(out, e, node)
 		printEngineExtras(out, e)
 		printHelp(out, e.Help)
 	}
 }
 
-// printOtherEngines tells which dens wait for another engine than the one in use, and what to do.
-func printOtherEngines(out io.Writer, e model.Engine) {
+// printOtherEngines tells which dens wait for another engine than the one in use, and what to do. The values come
+// from the node, and a user copies the command into a shell: commandLine quotes them, and a value that it cannot
+// quote gives no command.
+func printOtherEngines(out io.Writer, e model.Engine, node string) {
 	for _, o := range e.OtherEngines {
 		where := "Its endpoint is not known"
 		if o.Endpoint != "" {
 			where = "Its last endpoint was " + visible(o.Endpoint)
+		} else if node != "" {
+			where = "Ask the operator of the node to select that engine"
 		}
 		fmt.Fprintf(out, "  %s in another engine than the one in use. %s\n", plural(o.Dens, "den"), where)
-		if o.Endpoint != "" && o.Endpoint != e.Endpoint {
-			fmt.Fprintf(out, "    to use that engine: knoll runtime refresh %s --endpoint %s\n", e.ID, visible(o.Endpoint))
+		if o.Endpoint == "" || o.Endpoint == e.Endpoint {
+			continue
+		}
+		cmd, missing := commandLine(runtime.GOOS, "knoll runtime refresh", [][2]string{{"", e.ID}, {"--endpoint", o.Endpoint}, {"--node", node}})
+		if cmd != "" && missing == "" {
+			fmt.Fprintf(out, "    to use that engine: %s\n", cmd)
 		}
 	}
 	if len(e.OtherEngines) > 0 {

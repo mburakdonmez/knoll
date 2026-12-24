@@ -613,7 +613,7 @@ export interface NodeLink {
 export interface LostLink {
   id: string
   dens: number
-  /** The user removed the link: the next start of Knoll deletes the dens. */
+  /** The user removed the link: the next start of Knoll with the engine of the dens deletes them. */
   removed?: boolean
 }
 
@@ -991,7 +991,7 @@ export interface Engine {
 
 export interface OtherEngine {
   dens: number
-  /** Its last known endpoint. */
+  /** Its last known endpoint. Only on the local hub. */
   endpoint?: string
 }
 

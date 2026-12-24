@@ -73,8 +73,15 @@ func TestRmForget(t *testing.T) {
 	}
 
 	onTerminal(t)
-	if r = run(t, hub, "n\n", "rm", "--forget", "job"); questions(r) != 1 || !strings.Contains(r.stderr, "from Knoll only") || !strings.Contains(r.stderr, "not deleted") {
+	r = run(t, hub, "n\n", "rm", "--forget", "job")
+	if questions(r) != 1 {
 		t.Fatalf("question: %+v", r)
+	}
+	for _, want := range []string{"from Knoll only", "not deleted", "secret values stay in the den",
+		"If its engine is used again, the den comes back as a den of this computer only, not in the team."} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("the question has no %q: %s", want, r.stderr)
+		}
 	}
 }
 

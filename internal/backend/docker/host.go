@@ -16,6 +16,14 @@ type Candidate struct {
 	Source string // where it came from, for messages
 }
 
+const (
+	sourceCustom = "custom endpoint"
+	sourceEnv    = "DOCKER_HOST"
+)
+
+// Chosen reports whether the user named this endpoint: the others are only places to look at.
+func (c Candidate) Chosen() bool { return c.Source == sourceCustom || c.Source == sourceEnv }
+
 // WindowsPipe is the default Docker endpoint on Windows.
 const WindowsPipe = "npipe:////./pipe/docker_engine"
 
@@ -32,8 +40,8 @@ func Candidates(custom string) []Candidate {
 			out = append(out, Candidate{Host: host, Source: source})
 		}
 	}
-	add(custom, "custom endpoint")
-	add(os.Getenv("DOCKER_HOST"), "DOCKER_HOST")
+	add(custom, sourceCustom)
+	add(os.Getenv("DOCKER_HOST"), sourceEnv)
 	home, _ := os.UserHomeDir()
 	configDir := os.Getenv("DOCKER_CONFIG")
 	if configDir == "" && home != "" {

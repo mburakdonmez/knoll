@@ -70,10 +70,12 @@ interface PickerProps {
   extra?: (e: Engine) => ReactNode
   /** The node has the feature engine_gvisor: default isolation and the gVisor actions. */
   gvisor?: boolean
+  /** The node is not this machine. */
+  remote?: boolean
 }
 
 /** One card per engine ("runtime" in the UI) of a node, with its allowed actions. */
-export function EnginePicker({ nodeId, onEngines, deniedReason, extra, gvisor = false }: PickerProps) {
+export function EnginePicker({ nodeId, onEngines, deniedReason, extra, gvisor = false, remote = false }: PickerProps) {
   const { client } = useApp()
   const jobs = useJobs()
   const [busy, setBusy] = useState(false)
@@ -148,6 +150,7 @@ export function EnginePicker({ nodeId, onEngines, deniedReason, extra, gvisor = 
             onUpdated={update}
             extra={extra?.(e)}
             gvisor={gvisor}
+            remote={remote}
           />
         ))}
       </div>
@@ -167,9 +170,10 @@ interface CardProps {
   onUpdated: (e: Engine) => void
   extra?: ReactNode
   gvisor: boolean
+  remote: boolean
 }
 
-function EngineCard({ nodeId, engine: e, recommended, deniedReason, pending, error, run, allowed, onUpdated, extra, gvisor }: CardProps) {
+function EngineCard({ nodeId, engine: e, recommended, deniedReason, pending, error, run, allowed, onUpdated, extra, gvisor, remote }: CardProps) {
   const { client } = useApp()
   const id = useId()
   const errorRef = useRef<HTMLDivElement>(null)
@@ -255,6 +259,7 @@ function EngineCard({ nodeId, engine: e, recommended, deniedReason, pending, err
 
       <OtherEngines
         engine={e}
+        remote={remote}
         disabled={busyHere || !!deniedReason}
         disabledReason={deniedReason}
         onConnect={(endpoint) => void run(e.id, e.id, { action: 'refresh', endpoint })}

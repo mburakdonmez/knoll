@@ -246,7 +246,8 @@ func register(s *sdk.Server, src ClientSource) {
 		Name: "delete_den",
 		Description: "Delete a den and everything in it. This cannot be undone. " +
 			"It refuses a den with engine_other true (its container is in another engine than the one in use) and deletes nothing. " +
-			"With forget true, it removes only such a den from Knoll and deletes no files: use it only when the user says that the engine of the den was reset or removed.",
+			"With forget true, it removes only such a den from Knoll and deletes no files: use it only when the user says that the engine of the den was reset or removed. " +
+			"Secret values stay in the den. If its engine is used again, the den comes back as a den of this computer only, not in the team.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, bind(src, deleteDen))
 

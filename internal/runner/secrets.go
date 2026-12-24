@@ -475,9 +475,9 @@ func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string
 	return false, nil
 }
 
-// reinjectEngine checks the dens of an engine that answers again after
-// it was down (the engine may have restarted). Callers hold engineMu.
-func (r *Runner) reinjectEngine(ctx context.Context, engine string, be backend.Backend) {
+// engineBack puts the secrets back into the dens of an engine that answers again after it was down or another one was
+// in use (it may have restarted), and deletes the secret files whose time is over. Callers hold engineMu.
+func (r *Runner) engineBack(ctx context.Context, engine, identity string, be backend.Backend) {
 	recs, err := r.store.List(ctx)
 	if err != nil {
 		r.log.Warn("list dens for secrets", "engine", engine, "err", err)
@@ -485,9 +485,10 @@ func (r *Runner) reinjectEngine(ctx context.Context, engine string, be backend.B
 	}
 	mine := recs[:0]
 	for _, rec := range recs {
-		if rec.Engine == engine {
+		if rec.Engine == engine && homeIdentity(rec) == identity {
 			mine = append(mine, rec)
 		}
 	}
 	r.scheduleReinject(be, mine)
+	r.scheduleSecretSweep(be, mine)
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/activity"
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
@@ -21,12 +22,17 @@ const (
 
 // syncPlan compares the store with the engine. recs has no den elsewhere. startup is
 // true once per engine: then a den left in "creating" was interrupted, and containers
-// unknown to the store are returned for adoption. Busy dens are skipped.
+// unknown to the store are returned for adoption. Busy dens are skipped. Of several containers with the labels of a
+// den, the one with the saved id is its container, else one that runs.
 func syncPlan(recs []store.Record, conts []backend.Container, busy map[string]bool, startup bool) (updates []store.Record, adopt []backend.Container) {
+	saved := map[string]string{}
+	for _, rec := range recs {
+		saved[rec.ID] = rec.ContainerID
+	}
 	byDen := map[string]backend.Container{}
 	for _, c := range conts {
 		id := c.Labels[backend.LabelDen]
-		if prev, ok := byDen[id]; ok && prev.Running && !c.Running {
+		if prev, ok := byDen[id]; ok && c.ID != saved[id] && (prev.ID == saved[id] || prev.Running && !c.Running) {
 			continue
 		}
 		byDen[id] = c
@@ -166,7 +172,8 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 }
 
 // adopt adds a container of this node that the store does not know, for
-// example after knoll.db was deleted.
+// example after knoll.db was deleted. A den that a user removed from Knoll only
+// comes back as a local den: its container still has the label of its link.
 func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Container, engine, identity string) error {
 	id := c.Labels[backend.LabelDen]
 	if !ValidID(id) {
@@ -206,6 +213,11 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 		LinkID:      full.Labels[backend.LabelLink],
 		Managed:     knollKind(full.Image, kind) || full.Labels[labelImage] == string(kind),
 	}
+	if forgotten, err := r.store.Forgotten(ctx, id); err != nil {
+		return err
+	} else if forgotten {
+		rec.LinkID = ""
+	}
 	// The restart policy follows every change of delete_on_stop; the label
 	// only tells the value at create.
 	switch full.RestartPolicy {
@@ -233,10 +245,17 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 		rec.VNCPassword = full.Env[envVNCPassword]
 		rec.Display = parseDisplay(full.Env[envDisplay])
 	}
-	if err := r.store.Insert(ctx, rec); err != nil {
+	if err := r.store.Adopt(ctx, rec); err != nil {
 		return err
 	}
 	r.registerLog(rec)
+	e := activity.NodeCaller().Event(id, model.ActivityGroupLifecycle, "den.adopt")
+	e.Text = "Knoll found the container of this den: the den came back"
+	if rec.LinkID == "" && full.Labels[backend.LabelLink] != "" {
+		e.Text += " as a den of this computer only"
+	}
+	e.Details = map[string]any{"state": rec.State}
+	r.LogEvent(e, nil)
 	r.log.Info("adopted container", "den", id, "name", name, "state", rec.State)
 	return nil
 }
@@ -272,7 +291,7 @@ func parseDisplay(s string) *model.Display {
 // an error naming it, and dens elsewhere stopped with an error that tells what
 // to do (never stored). Creating dens carry the progress of their pull.
 func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
-	creating := r.creatingDens() // before the read: a creation that ends now has a container
+	creating := r.creatingDens() // before the read: a creation that ends now has its container in the record
 	recs, err := r.store.List(ctx)
 	if err != nil {
 		return nil, err

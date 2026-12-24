@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/mburakdonmez/knoll/internal/backend"
@@ -15,6 +16,21 @@ import (
 // The home engine of a den is the engine that has its container (docs/ARCHITECTURE.md, "Home engine of a den").
 // Another engine can answer at the same endpoint, or after a change of the endpoint. The containers are not there,
 // but nobody removed them. So Knoll reads a missing container as "removed" only in the home engine.
+
+// Values of Record.HomeEngine that are no identity. "" is not known: a den of Knoll 0.3.1, or an engine without an
+// identity that has the container.
+const (
+	homeNone    = "none"    // Knoll made no container for this den, in no engine
+	homeUnknown = "unknown" // an engine without an identity was asked for the container
+)
+
+// homeIdentity is the identity of the home engine of rec, "" when it is not known.
+func homeIdentity(rec store.Record) string {
+	if rec.HomeEngine == homeNone || rec.HomeEngine == homeUnknown {
+		return ""
+	}
+	return rec.HomeEngine
+}
 
 // errEngineChanged: another engine than before answers at the endpoint. Nothing that it said counts.
 var errEngineChanged = fmt.Errorf("%w: another engine answers at its endpoint now", backend.ErrUnavailable)
@@ -60,7 +76,64 @@ func pinned(be backend.Backend) (backend.Backend, error) {
 	return be, nil
 }
 
-// provenList lists containers and makes sure that the engine with this identity gave the list. "" proves nothing.
+// isHelper reports whether c is a container that Knoll made for a job: the stage of a clone, an encoder or a gVisor
+// check. It is never the container of a den, also when its image has the labels of one. A clone made by Knoll 0.3.0
+// has the label of its commit image: its name tells that it is a den.
+func isHelper(c backend.Container) bool {
+	return c.Name != "knoll-"+c.Labels[backend.LabelDen] &&
+		slices.ContainsFunc(helperMarks, func(k string) bool { return c.Labels[k] != "" })
+}
+
+var helperMarks = []string{labelClone, labelRecorder, labelRecording, labelGVisorCheck}
+
+// helperLabels are the labels of a helper container: own, and an empty value for each other knoll.* label that the
+// container could take from its image.
+func helperLabels(own map[string]string) map[string]string {
+	out := map[string]string{backend.LabelManaged: "", backend.LabelNode: "", backend.LabelDen: ""}
+	for _, k := range imageLabelsCleared {
+		out[k] = ""
+	}
+	maps.Copy(out, own)
+	return out
+}
+
+// listDens lists den containers.
+func listDens(ctx context.Context, be backend.Backend, labels map[string]string) ([]backend.Container, error) {
+	conts, err := be.List(ctx, labels)
+	return slices.DeleteFunc(conts, isHelper), err
+}
+
+// createContainer makes the container of rec and saves its id. Before that it saves the home engine, read from the
+// connection that makes the container. So a stop of Knoll or a failed write never leaves a container that knoll.db
+// does not know about (homeNone).
+func (r *Runner) createContainer(ctx context.Context, be backend.Backend, rec *store.Record, spec backend.Spec) error {
+	be, err := pinned(be)
+	if err != nil {
+		return err
+	}
+	info, err := stableInfo(ctx, be, "")
+	if err != nil {
+		return err
+	}
+	rec.HomeEngine = cmp.Or(info.Identity, homeUnknown)
+	if err := r.store.SetHomeEngine(ctx, rec.ID, rec.HomeEngine); err != nil {
+		return err
+	}
+	id, err := be.Create(ctx, spec)
+	if err != nil {
+		if conts, lerr := provenList(ctx, be, info.Identity, r.denLabels(rec.ID)); lerr == nil && len(conts) == 0 {
+			rec.HomeEngine = homeNone
+			if serr := r.store.SetHomeEngine(ctx, rec.ID, homeNone); serr != nil {
+				r.log.Warn("store that a den has no container", "den", rec.ID, "err", serr)
+			}
+		}
+		return fmt.Errorf("create container: %w", err)
+	}
+	rec.ContainerID = id
+	return r.store.Update(ctx, *rec)
+}
+
+// provenList lists den containers and makes sure that the engine with this identity gave the list. "" proves nothing.
 func provenList(ctx context.Context, be backend.Backend, identity string, labels map[string]string) ([]backend.Container, error) {
 	be, err := pinned(be)
 	if err != nil {
@@ -79,25 +152,25 @@ func provenList(ctx context.Context, be backend.Backend, identity string, labels
 	if err := check(); err != nil {
 		return nil, err
 	}
-	conts, err := be.List(ctx, labels)
+	conts, err := listDens(ctx, be, labels)
 	if err != nil {
 		return nil, err
 	}
 	return conts, check()
 }
 
-// neverCreated reports whether rec, a den without a known home engine, has no container in any engine: its
-// creation failed before that, or still runs in this process (creating).
-func neverCreated(rec store.Record, creating bool) bool {
-	return rec.HomeEngine == "" && rec.ContainerID == "" &&
-		(rec.State == model.StateError && rec.Error != msgInterrupted || rec.State == model.StateCreating && creating)
+// neverCreated reports whether rec has no container in any engine: its creation ended before that. Knoll 0.3.1
+// saved no homeNone: there only the error of the creation tells it.
+func neverCreated(rec store.Record) bool {
+	return rec.ContainerID == "" && (rec.HomeEngine == homeNone ||
+		rec.HomeEngine == "" && rec.State == model.StateError && rec.Error != msgInterrupted)
 }
 
 // elsewhere reports whether the container of rec is in another engine than the one with this identity, or can be
-// there. has tells that the engine shows a container of rec.
+// there. has tells that the engine shows a container of rec. A creation of this process (creating) shows as one.
 func elsewhere(rec store.Record, has bool, identity string, creating bool) bool {
 	home := rec.HomeEngine != "" && rec.HomeEngine == identity
-	return !has && !home && !neverCreated(rec, creating)
+	return !has && !home && !creating && !neverCreated(rec)
 }
 
 func containerDens(conts []backend.Container) map[string]bool {
@@ -151,7 +224,7 @@ func (r *Runner) view(ctx context.Context, engine string, recs []store.Record) (
 			return v, true, err
 		}
 		v = engineView{be: be, identity: info.Identity}
-		if v.conts, err = be.List(ctx, r.nodeLabels()); err != nil {
+		if v.conts, err = listDens(ctx, be, r.nodeLabels()); err != nil {
 			return v, false, err
 		}
 		if !needsProof(recs, v.conts, v.identity) {
@@ -190,13 +263,13 @@ func (r *Runner) denLabels(id string) map[string]string {
 
 // locate asks the engine in use for the containers of rec. home: it is proven to be the home engine of rec.
 func (r *Runner) locate(ctx context.Context, be backend.Backend, rec store.Record) (conts []backend.Container, home bool, err error) {
-	if rec.HomeEngine != "" {
-		conts, err = provenList(ctx, be, rec.HomeEngine, r.denLabels(rec.ID))
+	if identity := homeIdentity(rec); identity != "" {
+		conts, err = provenList(ctx, be, identity, r.denLabels(rec.ID))
 		if !errors.Is(err, errEngineChanged) {
 			return conts, err == nil, err
 		}
 	}
-	conts, err = be.List(ctx, r.denLabels(rec.ID))
+	conts, err = listDens(ctx, be, r.denLabels(rec.ID))
 	return conts, false, err
 }
 
@@ -209,7 +282,7 @@ func (r *Runner) checkHome(ctx context.Context, be backend.Backend, identity str
 	if err != nil {
 		return err
 	}
-	if len(conts) > 0 || home || neverCreated(rec, r.isCreating(rec.ID)) {
+	if len(conts) > 0 || home || neverCreated(rec) {
 		return nil
 	}
 	return engineOther(rec)
@@ -224,7 +297,7 @@ func (r *Runner) provenGone(ctx context.Context, be backend.Backend, rec store.R
 		return err
 	case len(conts) > 0:
 		return conflict("the runtime shows the container of den %s again. Try again", rec.Name)
-	case home || neverCreated(rec, false):
+	case home || neverCreated(rec):
 		return nil
 	}
 	return engineOther(rec)
@@ -239,9 +312,9 @@ func (r *Runner) notElsewhere(ctx context.Context, rec store.Record) error {
 }
 
 // identityInUse is the identity of the engine that the runtime engine uses now, "" when it has none.
-func (r *Runner) identityInUse(ctx context.Context, engine string) string {
-	_, _, info, _ := r.engineBackend(ctx, engine)
-	return info.Identity
+func (r *Runner) identityInUse(ctx context.Context, engine string) (string, error) {
+	_, _, info, err := r.engineBackend(ctx, engine)
+	return info.Identity, err
 }
 
 func (r *Runner) isCreating(id string) bool {
@@ -270,58 +343,80 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	unlock := r.lock(id)
 	defer unlock()
 	if r.isCreating(id) {
-		return conflict("den %s is still being created", rec.Name)
+		return conflict("den %s is still being created. Delete it without forget (knoll den rm): this stops the creation", rec.Name)
 	}
 	_, be, _, err := r.engineBackend(ctx, rec.Engine)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		return r.forgetUnreachable(ctx, rec, err)
 	}
 	conts, home, err := r.locate(ctx, be, rec)
 	if err != nil {
 		return err
 	}
-	if len(conts) > 0 || home || neverCreated(rec, false) {
+	if len(conts) > 0 || home || neverCreated(rec) {
 		return conflict("den %s is not in another engine: the runtime that Knoll uses now is its engine. Delete the den without forget (knoll den rm)", rec.Name)
 	}
-	if err := r.forgetRecord(ctx, id); err != nil {
+	if err := r.forgetRecord(ctx, rec); err != nil {
 		return err
 	}
 	r.log.Info("removed a den of another engine from knoll only; its container stays there", "den", id, "name", rec.Name, "engine", rec.Engine)
-	// The other engine reconciles again when it answers: then its container comes back as a den. The runner can
-	// still take it for the engine in use, when another one answers at its endpoint since the last info.
-	r.engineMu.Lock()
-	c := r.conns[rec.Engine]
-	for key := range c.reconciled {
-		if key != c.key() || key == "identity "+rec.HomeEngine {
-			delete(c.reconciled, key)
-		}
-	}
-	r.engineMu.Unlock()
 	r.recoverClonesSoon() // a clone that waited for that engine
 	return nil
 }
 
-// forgetRecord deletes a den from knoll.db, with its ports and entrances, and nothing in an engine.
-func (r *Runner) forgetRecord(ctx context.Context, id string) error {
-	if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+// forgetUnreachable forgets a den when no engine answers (err is from engineBackend). An engine that answers can
+// have the container, so any other error changes nothing.
+func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error) error {
+	var e *Error
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.As(err, &e) && e.answers:
 		return err
 	}
+	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", err)
+	return r.forgetRecord(ctx, rec)
+}
+
+// forgetRecord deletes a den from knoll.db, with its ports and entrances, closes everything that is open to it, and
+// deletes nothing in an engine. When its engine answers again, the container comes back as a local den (adopt).
+func (r *Runner) forgetRecord(ctx context.Context, rec store.Record) error {
+	id := rec.ID
+	r.stopRecordings(id, model.StopDenStopped)
+	if err := r.store.Forget(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	r.closePortConns(id, 0, "", "", ReasonStopped)
+	r.closeSessions(id)
 	r.entrancesDenDeleted(id)
 	r.forget(id)
 	r.act.MarkDeleted(id)
+	// Its engine reconciles again at its next answer. An engine that is not known can be any of them.
+	r.engineMu.Lock()
+	defer r.engineMu.Unlock()
+	if c := r.conns[rec.Engine]; c != nil {
+		if identity := homeIdentity(rec); identity != "" {
+			delete(c.reconciled, "identity "+identity)
+		} else {
+			clear(c.reconciled)
+		}
+	}
 	return nil
 }
 
-// otherEngines counts the visible dens elsewhere for each engine option, by home engine.
+// otherEngines counts the visible dens elsewhere for each engine option, by home engine. The caller of a link gets
+// one count without the endpoints: these are for the operator of the node.
 func (r *Runner) otherEngines(ctx context.Context, recs []store.Record) (map[string][]model.OtherEngine, error) {
 	type key struct{ engine, home string }
+	_, scoped := LinkFromContext(ctx)
 	dens := map[key]int{}
 	for _, rec := range recs {
 		if rec.EngineOther && visible(ctx, rec) {
-			dens[key{rec.Engine, rec.HomeEngine}]++
+			k := key{rec.Engine, homeIdentity(rec)}
+			if scoped {
+				k.home = ""
+			}
+			dens[k]++
 		}
 	}
 	if len(dens) == 0 {

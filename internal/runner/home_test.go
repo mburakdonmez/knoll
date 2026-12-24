@@ -695,7 +695,7 @@ func TestNoExtraEngineCalls(t *testing.T) {
 	calls("exec", 0, 1, func() error { _, err := r.Exec(ctx, b.ID, model.ExecRequest{Shell: "true"}); return err })
 	expireInfo(r)
 	calls("list with an old info", 1, 1, func() error { _, err := r.List(ctx); return err })
-	calls("delete", 0, 1, func() error { return r.Delete(ctx, b.ID) })
+	calls("delete", 1, 1, func() error { return r.Delete(ctx, b.ID) }) // is it still the engine of the den?
 }
 
 // A creation that a stop of Knoll interrupted is decided by its own engine only.
@@ -807,8 +807,12 @@ func TestEnginesShowDensElsewhere(t *testing.T) {
 		if want == 0 && len(got) == 0 {
 			continue
 		}
-		if len(got) != 1 || got[0].Dens != want || got[0].Endpoint != chosenHost {
-			t.Errorf("link %q: other engines %+v, want %d dens at %s", link, got, want, chosenHost)
+		endpoint := chosenHost
+		if link != "" {
+			endpoint = "" // only the operator of the node gets it
+		}
+		if len(got) != 1 || got[0].Dens != want || got[0].Endpoint != endpoint {
+			t.Errorf("link %q: other engines %+v, want %d dens at %q", link, got, want, endpoint)
 		}
 	}
 }

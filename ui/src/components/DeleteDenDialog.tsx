@@ -56,8 +56,8 @@ export function DeleteDenDialog({ open, nodeId, den, nodeName, onClose, onDelete
           </p>
           <p>To use or delete the den, select its engine in Runtimes on the node page.</p>
           <p>
-            If that engine was reset or removed, remove the den from Knoll only. This deletes no files. If Knoll uses that
-            engine again, the den comes back.
+            If that engine was reset or removed, remove the den from Knoll only. This deletes no files, and secret values stay in
+            the den. If its engine is used again, the den comes back as a den of this computer only, not in the team.
           </p>
         </div>
       ) : (

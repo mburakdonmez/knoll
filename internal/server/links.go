@@ -86,7 +86,8 @@ func RemoveLink(ctx context.Context, home string, insecure bool, id string) erro
 		return err
 	}
 	if lost, err := findLostLink(ctx, home, id); err == nil && lost != nil && lost.Removed {
-		return hub.Conflict("link %s is already removed. The next start of `knoll serve` deletes its dens", id)
+		return hub.Conflict("link %s is already removed. The next start of `knoll serve` deletes its dens, when the engine that has their containers is in use. "+
+			"If that engine is gone, run `knoll den rm --forget <den>`", id)
 	}
 	noProof, err := removeLink(ctx, home, insecure, id)
 	return errors.Join(err, noProof)

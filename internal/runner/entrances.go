@@ -83,6 +83,7 @@ type entrance struct {
 	conns                  map[io.Closer]struct{}
 	active                 int       // TCP connections in flight
 	retryAt                time.Time // a dead listener starts again after this
+	kicks                  int       // kickEntrances calls for this entrance
 	gone                   bool
 
 	bytesIn, bytesOut atomic.Int64
@@ -130,6 +131,7 @@ func (r *Runner) kickEntrances(id string) {
 	for _, e := range r.ents.byID {
 		if id == "" || e.ListenDen == id || e.TargetDen == id {
 			e.retryAt = time.Time{}
+			e.kicks++
 		}
 	}
 	r.ents.mu.Unlock()
@@ -1306,6 +1308,7 @@ func (r *Runner) syncEntrance(e *entrance) {
 	case time.Now().After(e.retryAt):
 		start = true
 	}
+	kicks := e.kicks
 	r.unlockEntrances()
 	closeAll(closers)
 	if !start {
@@ -1314,6 +1317,12 @@ func (r *Runner) syncEntrance(e *entrance) {
 	waiting, err := r.listenEntrance(ctx, e)
 	r.ents.mu.Lock()
 	switch {
+	case isEngineOther(err):
+		// Only a change of the engine helps, and that calls kickEntrances.
+		if e.kicks == kicks {
+			e.retryAt = time.Now().AddDate(100, 0, 0)
+		}
+		r.setStateLocked(node, e, model.ForwardWaiting, fmt.Sprintf("Den %s is in another engine", listen.Name))
 	case err != nil:
 		e.retryAt = time.Now().Add(entranceTick)
 		r.setStateLocked(node, e, model.ForwardError, err.Error())

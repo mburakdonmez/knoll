@@ -22,7 +22,7 @@ knoll den rm dev --yes
 - `create` waits until the den runs. `--no-wait` returns at once.
 - `--prepare` gets a missing den image first. Without it, a missing image fails with `image_missing` and creates nothing.
 - `stop` ends the programs. The files stay. `rm` deletes the den and all its files. Ask the user before you remove a den that you did not create. On a terminal, `rm` asks first: `--yes` skips the question.
-- `rm --forget` is only for a den whose engine was reset or removed (`engine_other: true` in `den ls --json`). It removes the den from Knoll and deletes no files. Ask the user first.
+- `rm --forget` is only for a den whose engine was reset or removed (`engine_other: true` in `den ls --json`). It removes the den from Knoll and deletes no files. Secret values stay in the den. If its engine is used again, the den comes back as a den of this computer only, not in the team. Ask the user first.
 - `start`, `stop`, `restart` and `rm` take several dens: `knoll den stop dev desk`. They go on after a failure and exit with a non-zero code. With `--json` and two or more names, `start`, `stop` and `restart` print an array of the dens that succeeded.
 - `create --rm` makes a temporary den for a one-off task: any stop deletes it with its files, also the end of its main program. `restart` keeps it, but deletes it with its files if it does not start again. `stop` of such a den needs `--yes`. `set dev --rm=false` keeps it.
 

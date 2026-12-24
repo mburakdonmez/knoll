@@ -579,8 +579,8 @@ Without a terminal, the command removes the dens without a question, also withou
 When Knoll uses another engine than the one that has the container of a den, the command refuses and
 deletes nothing. Select that engine again (knoll runtime ls shows its last endpoint). If that engine was
 reset or removed, use --forget. It removes only the entry of the den in Knoll, with its ports and
-entrances, and it deletes no files. If that engine is used again, the den comes back. --forget refuses
-a den that Knoll can delete.`,
+entrances, and it deletes no files. Secret values stay in the den. If its engine is used again, the den
+comes back as a den of this computer only, not in the team. --forget refuses a den that Knoll can delete.`,
 		Example: `  knoll den rm dev
   knoll den rm dev desk --yes
   knoll den rm --forget dev desk`,
@@ -614,9 +614,11 @@ a den that Knoll can delete.`,
 
 func forgetQuestion(dens []*model.Den) string {
 	if len(dens) == 1 {
-		return fmt.Sprintf("Remove den %s from Knoll only? Its files are not deleted, and Knoll can no longer delete them.", denLabels(dens))
+		return fmt.Sprintf("Den %s: its files are not deleted, and secret values stay in the den. If its engine is used again, the den comes back "+
+			"as a den of this computer only, not in the team. Remove it from Knoll only?", denLabels(dens))
 	}
-	return fmt.Sprintf("Remove these %d dens from Knoll only: %s? Their files are not deleted, and Knoll can no longer delete them.", len(dens), denLabels(dens))
+	return fmt.Sprintf("Dens %s: their files are not deleted, and secret values stay in the dens. If their engine is used again, the dens come back "+
+		"as dens of this computer only, not in the team. Remove these %d dens from Knoll only?", denLabels(dens), len(dens))
 }
 
 func rmQuestion(dens []*model.Den) string {

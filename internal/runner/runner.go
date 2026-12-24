@@ -102,6 +102,7 @@ type Runner struct {
 	gone      map[string]goneDen   // dens deleted when they stopped, for goneKeep (see deleteStopped)
 	now       func() time.Time
 	vnc       map[string]int // den -> open VNC connections (see openVNC)
+	sessions  sessions       // open terminals and VNC connections of each den (see closeSessions)
 	metrics   *metrics
 	act       *activity.Log
 
@@ -119,6 +120,7 @@ type Runner struct {
 	dockerEndpoint string                 // persisted custom Docker endpoint
 	docker         dockerProbe
 	dockerPin      string            // while a gVisor job restarts Docker: the only endpoint that the Docker probe tries
+	chosenAt       time.Time         // the last try of the chosen endpoint while another one is attached
 	isolation      map[string]string // persisted default isolation per engine (runc, runsc)
 	gv             gvisorCache       // gVisor driver of the Docker engine
 
@@ -189,7 +191,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		jobs:    cfg.Jobs,
 		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, now: time.Now,
 		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{},
-		vnc: map[string]int{}, metrics: newMetrics(),
+		vnc: map[string]int{}, sessions: sessions{}, metrics: newMetrics(),
 	}
 	r.initEntrances()
 	if r.jobs == nil {

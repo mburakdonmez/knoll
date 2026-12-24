@@ -27,6 +27,21 @@ func writeContext(t *testing.T, dir, name, host string, tls bool) {
 	}
 }
 
+func TestCandidateChosen(t *testing.T) {
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	t.Setenv("DOCKER_CONTEXT", "")
+	t.Setenv("DOCKER_HOST", "unix:///run/env.sock")
+	c := Candidates("unix:///run/custom.sock")
+	if len(c) < 2 || c[0].Host != "unix:///run/custom.sock" || !c[0].Chosen() || c[1].Host != "unix:///run/env.sock" || !c[1].Chosen() {
+		t.Fatalf("candidates %+v", c)
+	}
+	for _, o := range c[2:] {
+		if o.Chosen() {
+			t.Errorf("%+v is not a choice of the user", o)
+		}
+	}
+}
+
 func TestResolveHost(t *testing.T) {
 	dir, err := os.MkdirTemp("", "knoll-test-*")
 	if err != nil {

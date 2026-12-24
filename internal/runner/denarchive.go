@@ -84,7 +84,11 @@ func (r *Runner) ExportDen(ctx context.Context, id string, live bool) (*DenExpor
 		return nil, &Error{Code: model.ErrConflict, Detail: model.CloneProblemDisk, Message: fmt.Sprintf(
 			"The export of %s needs about %d MB in the Knoll folder of this node; %d MB are free.", rec.Name, need>>20, free>>20)}
 	}
-	exportID, home := newID(), r.identityInUse(ctx, rec.Engine)
+	exportID := newID()
+	home, err := r.identityInUse(ctx, rec.Engine)
+	if err != nil {
+		return nil, err
+	}
 	d := cloneData{Name: rec.Name, SourceEngine: rec.Engine, TargetEngine: rec.Engine, LinkID: rec.LinkID,
 		Mode: "stop", RootFS: model.RootFSKeep, HomeVolume: src.HomeVolume, HomesKnown: true, SourceHome: home, TargetHome: home}
 	if live || rec.DeleteOnStop {

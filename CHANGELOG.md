@@ -14,7 +14,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - CLI: `knoll den rm` has `--yes` (`-y`) (#4).
 - `knoll den import --local` makes the den on this machine with no team.
 - Runtimes: the Docker card and `knoll runtime ls` show how many dens have their container in another engine than the one in use, and the last endpoint of that engine. **Use this endpoint** selects it (#65).
-- `knoll den rm --forget`, **Remove from Knoll only** in the delete dialog, and `forget` of the MCP tool `delete_den`: remove a den whose engine was reset or removed. No files are deleted, and the den comes back when its engine is used again. The node needs this version (#65).
+- `knoll den rm --forget`, **Remove from Knoll only** in the delete dialog, and `forget` of the MCP tool `delete_den`: remove a den whose engine was reset or removed. No files are deleted, and secret values stay in the den. If its engine is used again, the den comes back as a den of this computer only, not in the team. The node needs this version (#65).
 
 ### Changed
 
@@ -35,10 +35,13 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Fixed
 
-- With another Docker engine in use, Knoll no longer says that the containers of the dens were removed, and no longer deletes the entries of temporary dens. The dens show **Stopped** with a text that tells what to do, and they have their true state again when their engine is back, without a restart (#65).
+- With another Docker engine in use, Knoll no longer says that the containers of the dens were removed, and no longer deletes the entries of temporary dens. The dens show **In another engine** with a text that tells what to do, and they have their true state again when their engine is back, without a restart (#65).
 - A delete of a den while another engine is in use fails and deletes nothing. Before, it reported success, and the container and its files stayed in the first engine. The dens of a removed link wait for their engine (#65).
 - A den with the wrong error "the container was removed outside knoll" gets its true state when its container is there. Before, each den needed a `start` or a `stop` (#65).
 - An interrupted creation or clone waits for its own engine. Before, a start with another engine ended it there, and its parts stayed in the first engine (#65).
+- When the selected Docker endpoint (or `DOCKER_HOST`) stops and another engine answers, Knoll goes back to the selected one when it answers again. Before, it stayed on the other engine until a restart (#65).
+- A den that was deleted while no engine answered comes back in the same process when its container is found, as a den of this computer only, and its activity log works again. Before, it came back at the next start, in its team (#65).
+- A helper container of a clone no longer counts as a container of a den (#65).
 - A missing, empty, old or changed `config.json` does not delete dens any more. Before, the start of `knoll serve` deleted the dens of each link that was not in the file, with all files in them. Now Knoll deletes the dens of a link only after a removal by a user, and `knoll.db` keeps the proof of that removal. The start logs a warning for each lost link (#57).
 - The update from a version before node links gives the dens one link id, also when Knoll stops in the middle of it. Before, the next start could delete these dens. A `config.json` from before node links no longer moves dens again after the first migration (#57).
 - A `config.json` with a link without an id, or with two links that have one id, gives an error at the start and changes nothing. A `config.json` with only the word `null` counts as empty (#57).

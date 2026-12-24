@@ -570,7 +570,7 @@ type Engine struct {
 // OtherEngine is an engine that has containers of dens, but is not the engine in use.
 type OtherEngine struct {
 	Dens     int    `json:"dens"`
-	Endpoint string `json:"endpoint,omitempty"` // its last known endpoint
+	Endpoint string `json:"endpoint,omitempty"` // its last known endpoint; only for the local hub
 }
 
 // Setups of EngineGVisor: the kind of Docker engine.

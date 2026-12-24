@@ -252,6 +252,9 @@ func (r *Runner) snapshotSource(ctx context.Context, clone store.Record, run *cl
 	if err != nil {
 		return snap, err
 	}
+	if errors.Is(serr, errSourceWaits) {
+		return snap, serr // SourceStopped stays in the journal
+	}
 	if serr != nil {
 		r.log.Warn("the source of a clone did not start again", "den", src.ID, "err", serr)
 	}
@@ -271,6 +274,10 @@ func (r *Runner) stopForClone(ctx context.Context, be backend.Backend, rec store
 	return r.store.SetState(ctx, rec.ID, model.StateStopped, "")
 }
 
+// errSourceWaits: the source of a clone did not start, because its container is not proven to be gone where Knoll
+// looked. The recovery starts it in its own engine.
+var errSourceWaits = errors.New("the source of the clone waits for its engine")
+
 // startAfterClone starts a source that a clone stopped and waits until it
 // is ready. The caller holds the lock of the source.
 func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec store.Record) error {
@@ -286,7 +293,7 @@ func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec st
 	}
 	if errors.Is(err, backend.ErrNotFound) {
 		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
-			return gerr // another engine answers: the recovery starts the source in its own
+			return errors.Join(errSourceWaits, gerr)
 		}
 	}
 	if err != nil {
@@ -311,7 +318,7 @@ func (r *Runner) stageHome(ctx context.Context, snap *snapshot, cloneID string, 
 	if err := r.putPhase(ctx, cloneID, snap.src.ID, dir, d.phase, d); err != nil {
 		return err
 	}
-	labels := map[string]string{backend.LabelNode: r.nodeID, labelClone: cloneID}
+	labels := helperLabels(map[string]string{backend.LabelNode: r.nodeID, labelClone: cloneID})
 	id, err := snap.srcBE.Create(ctx, backend.Spec{
 		Name: "knoll-clone-" + cloneID + "-stage", Image: snap.image, Labels: labels, Helper: true,
 		Entrypoint: []string{"/bin/true"}, Cmd: []string{},
@@ -363,12 +370,7 @@ func (r *Runner) createCloneContainer(ctx context.Context, be backend.Backend, c
 	if home {
 		spec.Volumes = []backend.Volume{{Name: homeVolume(clone.ID), Target: knollHome, NoCopy: true}}
 	}
-	id, err := be.Create(ctx, spec)
-	if err != nil {
-		return fmt.Errorf("create the clone container: %w", err)
-	}
-	clone.ContainerID = id
-	return r.store.Update(ctx, *clone)
+	return r.createContainer(ctx, be, clone, spec)
 }
 
 // startClone starts the clone container and waits until it is ready: the

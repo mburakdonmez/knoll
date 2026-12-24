@@ -408,7 +408,7 @@ func (r *Runner) testRunsc(ctx context.Context, id string) error {
 		Name:       "knoll-gvisor-check-" + newID(),
 		Image:      image,
 		Entrypoint: []string{"sleep", "120"},
-		Labels:     map[string]string{labelGVisorCheck: r.nodeID},
+		Labels:     helperLabels(map[string]string{labelGVisorCheck: r.nodeID}),
 		Runtime:    model.RuntimeRunsc,
 		Helper:     true,
 	})

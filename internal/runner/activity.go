@@ -2,7 +2,11 @@ package runner
 
 import (
 	"errors"
+	"io"
+	"maps"
 	"net"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/mburakdonmez/knoll/internal/backend"
@@ -37,6 +41,44 @@ func (r *Runner) forget(id string) {
 	r.mu.Unlock()
 }
 
+// sessions are the open terminals and VNC connections of each den.
+type sessions map[string]map[io.Closer]bool
+
+// addSession keeps c until end runs.
+func (r *Runner) addSession(id string, c io.Closer) (end func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessions[id] == nil {
+		r.sessions[id] = map[io.Closer]bool{}
+	}
+	r.sessions[id][c] = true
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if delete(r.sessions[id], c); len(r.sessions[id]) == 0 {
+			delete(r.sessions, id)
+		}
+	}
+}
+
+// closeSessions closes the terminals, the VNC connections and the video streams of a den whose container stays.
+func (r *Runner) closeSessions(id string) {
+	r.mu.Lock()
+	open := slices.Collect(maps.Keys(r.sessions[id]))
+	r.mu.Unlock()
+	for _, c := range open {
+		_ = c.Close()
+	}
+	r.recMu.Lock()
+	defer r.recMu.Unlock()
+	for key, stop := range r.streams {
+		if strings.HasPrefix(key, id+"/") {
+			delete(r.streams, key)
+			close(stop)
+		}
+	}
+}
+
 // activeConn records a use on each write from the client (VNC input and
 // update requests: someone uses or watches the display).
 type activeConn struct {
@@ -52,7 +94,12 @@ func (c activeConn) Write(p []byte) (int, error) {
 // activePTY records a use on each keystroke written to a terminal.
 type activePTY struct {
 	backend.PTY
-	touch func()
+	touch, end func()
+}
+
+func (p activePTY) Close() error {
+	p.end()
+	return p.PTY.Close()
 }
 
 func (p activePTY) Write(b []byte) (int, error) {

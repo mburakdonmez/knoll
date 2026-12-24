@@ -117,15 +117,18 @@ Docker can run dens with `runsc` only when gVisor is in that engine. Knoll can a
 
 Knoll knows which engine has the container of each den. When another engine answers, for example because `config.json` lost the custom endpoint, the containers of the dens are not there. Knoll does not read this as "removed". It keeps these dens and deletes nothing:
 
-- The den shows **Stopped** with a text that says that its container is not in the engine that Knoll uses now. Start, stop, commands, files, ports, settings and delete answer with the same text.
-- The Docker card shows how many dens are in another engine, and the last endpoint of that engine. `knoll runtime ls` shows the same. `knoll den ls` shows `stopped: in another engine`.
+- The den shows **In another engine**, with a text that says that its container is not in the engine that Knoll uses now. Start, stop, commands, files, ports, settings and delete answer with the same text.
+- The Docker card shows how many dens are in another engine, and the last endpoint of that engine. `knoll runtime ls` shows the same. The endpoint shows only on the computer of the node: a team member asks the operator of the node.
+- `knoll den ls` shows `stopped: in another engine`.
 
 What to do:
 
 1. If the engine still exists, use it again. Select **Use this endpoint** on the card, or run `knoll runtime refresh docker --endpoint <endpoint>`. The dens then have their true state again. A restart of Knoll is not necessary.
 2. If the engine was reset or removed, the containers are gone. Delete the den in the UI and select **Remove from Knoll only**, or run `knoll den rm --forget <den>...` for one or more dens.
 
-**Remove from Knoll only** deletes the entry of the den in Knoll, with its ports and entrances. It deletes no files. If Knoll uses the engine again, the den comes back, without its ports, entrances and stored environment. Knoll refuses this for a den that it can delete.
+**Remove from Knoll only** deletes the entry of the den in Knoll, with its ports and entrances, and closes the connections to it. It deletes no files. Secret values stay in the den, so change them at their source when that engine still exists. If its engine is used again, the den comes back as a den of this computer only, not in the team, and without its ports, entrances and stored environment. The same applies to a den that you delete while no engine answers. Knoll refuses **Remove from Knoll only** for a den that it can delete.
+
+When the engine that you selected with an endpoint, or with `DOCKER_HOST`, stops and another engine answers, Knoll uses that other engine. It tries your engine again at most every 30 seconds, and goes back when it answers. The dens then have their true state again. During a gVisor setup of Docker, Knoll stays with the engine that it changes.
 
 An engine stays the same engine after a restart, an update of Docker, the setup of gVisor and a change of the socket path. It is another engine after a factory reset, and after a change of its storage driver. For example, the switch of Docker Desktop to the containerd image store hides all containers. Switch back to see them again.
 

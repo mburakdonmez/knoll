@@ -211,6 +211,65 @@ func (r *Runner) probeDockerLocked(ctx context.Context, force bool) (backend.Bac
 	return nil, errors.New(p.detail)
 }
 
+// chosenRetry is how often Knoll tries the chosen Docker endpoint again while another one is attached. Tests make it
+// shorter.
+var chosenRetry = 30 * time.Second
+
+// chosenHost is the Docker endpoint that the user chose: docker_endpoint, else DOCKER_HOST. "" when there is none.
+// Callers hold engineMu.
+func (r *Runner) chosenHost() string {
+	if cands := r.deps.candidates(r.dockerEndpoint); len(cands) > 0 && cands[0].Chosen() {
+		return cands[0].Host
+	}
+	return ""
+}
+
+// retryChosenLocked goes back to the chosen Docker endpoint when it answers again while another one is attached. The
+// try runs without engineMu: an endpoint that does not answer must not hold up other calls. Callers hold engineMu.
+func (r *Runner) retryChosenLocked(c *engineConn) {
+	if !c.live.attached() || r.dockerPin != "" || time.Since(r.chosenAt) < chosenRetry {
+		return
+	}
+	host := r.chosenHost()
+	if host == "" || host == c.host {
+		return
+	}
+	done, ok := r.track()
+	if !ok {
+		return
+	}
+	r.chosenAt = time.Now()
+	go func() {
+		defer done()
+		r.tryChosen(c, host)
+	}()
+}
+
+func (r *Runner) tryChosen(c *engineConn, host string) {
+	be, err := r.deps.dial(host)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, probeTimeout)
+	info, err := be.Info(ctx)
+	cancel()
+	if err != nil {
+		be.Close()
+		return
+	}
+	r.engineMu.Lock()
+	defer r.engineMu.Unlock()
+	if !c.live.attached() || r.dockerPin != "" || c.host == host || r.chosenHost() != host {
+		be.Close() // something changed during the try
+		return
+	}
+	r.log.Info("the chosen Docker endpoint answers again", "endpoint", host, "before", c.host)
+	r.docker = dockerProbe{at: time.Now(), found: true, host: host, source: "the chosen endpoint", isolations: usableIsolations(info)}
+	r.gv = gvisorCache{}
+	r.attachLocked(c, host, be)
+	_, _ = r.infoLocked(r.ctx, c) // reconciles now
+}
+
 // pinCandidates keeps only the candidate of host, the Docker engine that a gVisor job restarts:
 // another engine that answers during the restart (for example Docker Desktop) is not that engine.
 func pinCandidates(cands []docker.Candidate, host string) []docker.Candidate {
@@ -280,6 +339,9 @@ func (r *Runner) infoLocked(ctx context.Context, c *engineConn) (backend.EngineI
 	if c.info != nil && c.live.attached() && time.Since(c.infoAt) < engineInfoTTL {
 		return *c.info, nil
 	}
+	if c.id == model.EngineDocker {
+		r.retryChosenLocked(c)
+	}
 	if err := r.connectLocked(ctx, c); err != nil {
 		c.info, c.err = nil, err
 		return backend.EngineInfo{}, err
@@ -303,11 +365,12 @@ func (r *Runner) infoLocked(ctx context.Context, c *engineConn) (backend.EngineI
 			if errors.Is(err, errEngineChanged) {
 				c.info = nil
 			}
-			return info, fmt.Errorf("reconcile: %w", err)
+			r.log.Warn("compare the dens with an engine", "engine", c.id, "endpoint", c.host, "err", err)
+			return info, &reconcileError{err}
 		}
 		c.reconciled[c.key()] = true
 	} else if wasDown || switched {
-		r.reinjectEngine(ctx, c.id, c.live)
+		r.engineBack(ctx, c.id, c.identity, c.live)
 	}
 	if switched { // the dens and the clones that waited for this engine
 		r.kickEntrances("")
@@ -315,6 +378,12 @@ func (r *Runner) infoLocked(ctx context.Context, c *engineConn) (backend.EngineI
 	}
 	return info, nil
 }
+
+// reconcileError: the engine answers, but Knoll could not compare its dens with it.
+type reconcileError struct{ err error }
+
+func (e *reconcileError) Error() string { return "reconcile: " + e.err.Error() }
+func (e *reconcileError) Unwrap() error { return e.err }
 
 // saveEndpointLocked keeps the endpoint of the Docker engine in use, so that Engines can tell where it was when
 // another one is in use. The user cannot select an endpoint of the built-in engine.
@@ -370,6 +439,10 @@ func (r *Runner) engineBackend(ctx context.Context, id string) (string, backend.
 	if err != nil {
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return id, nil, backend.EngineInfo{}, ctx.Err()
+		}
+		if re := (*reconcileError)(nil); errors.As(err, &re) {
+			return id, nil, backend.EngineInfo{}, &Error{Code: model.ErrConflict, Detail: model.DetailEngineNotReady, Engine: id, answers: true,
+				Message: fmt.Sprintf("The %s runtime answers, but Knoll could not read its dens. Try again.", engineName(id))}
 		}
 		return id, nil, backend.EngineInfo{}, engineNotReady(id, "The %s runtime is not running. Start it in Runtimes.", engineName(id))
 	}
@@ -756,10 +829,17 @@ func (r *Runner) denBackend(ctx context.Context, rec store.Record) (backend.Back
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if e := (*Error)(nil); errors.As(err, &e) && e.answers {
+			return nil, err
+		}
 		return nil, engineNotReady(rec.Engine, "den %s runs on the %s runtime, which is not running. Start it in Runtimes.", rec.Name, engineName(rec.Engine))
 	}
-	if err := r.checkHome(ctx, be, info.Identity, rec); err != nil {
+	// The call stays on this connection, also when Knoll goes to another engine before its end.
+	if be, err = pinned(be); err != nil {
 		return nil, err
 	}
-	return be, nil
+	if r.isCreating(rec.ID) {
+		return be, nil // the caller sees the state creating
+	}
+	return be, r.checkHome(ctx, be, info.Identity, rec)
 }

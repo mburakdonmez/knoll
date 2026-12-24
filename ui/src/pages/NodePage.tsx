@@ -258,6 +258,7 @@ function RuntimesTab({ nodeRef, node, summary, onChanged }: { nodeRef: string; n
       <ErrorNote error={prep.error} />
       <EnginePicker
         nodeId={nodeRef}
+        remote={summary ? !summary.local : false}
         deniedReason={deniedReason}
         gvisor={hasFeature(node ?? summary, 'engine_gvisor')}
         extra={(e) => {

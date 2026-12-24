@@ -121,7 +121,9 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 		return err
 	}
 	if srcBE != nil && d.SourceStopped && (row.Phase == phaseSourceStopped || row.Phase == phaseSnapshotted) {
-		if err := r.restartSource(ctx, srcBE, row.SourceID); err != nil {
+		if err := r.restartSource(ctx, srcBE, row.SourceID); errors.Is(err, errSourceWaits) {
+			return err
+		} else if err != nil {
 			r.log.Warn("start the source of an interrupted clone", "den", row.SourceID, "err", err)
 		}
 	}
@@ -162,32 +164,36 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 	return r.store.DeleteClone(ctx, row.ID)
 }
 
-// cloneBackend returns the backend of engine when it is the engine that the clone of d uses. home is its identity
-// in d. A row of Knoll 0.3.1 has none: then the engine must show the container of den, as for a den.
+// cloneBackend returns the backend of engine when it is the engine of den, one side of the clone of d. The record of
+// den tells its engine. home, the identity in d, counts only for a side that has no record or no container yet. A
+// row of Knoll 0.3.1 has no identity.
 func (r *Runner) cloneBackend(ctx context.Context, d *cloneData, engine, home, den string) (backend.Backend, error) {
 	id, be, info, err := r.engineBackend(ctx, engine)
 	if err != nil {
 		return nil, err
 	}
-	if d.HomesKnown {
-		if home != "" { // not from the cache: what follows deletes
-			if info, err = be.Info(ctx); err != nil {
-				return nil, err
-			}
-		}
-		if info.Identity != home {
-			return nil, &Error{Code: model.ErrConflict, Detail: model.DetailEngineOther, Engine: id,
-				Message: fmt.Sprintf("the clone uses another engine than the one that the %s runtime uses now. It waits for its engine", engineName(id))}
-		}
-		return be, nil
-	}
-	rec, err := r.store.Get(ctx, den)
-	if errors.Is(err, store.ErrNotFound) {
-		return be, nil
-	} else if err != nil {
+	if be, err = pinned(be); err != nil {
 		return nil, err
 	}
-	return be, r.checkHome(ctx, be, info.Identity, rec)
+	rec, err := r.store.Get(ctx, den)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	hasHome := err == nil && rec.HomeEngine != homeNone
+	if hasHome || d.HomesKnown && home != "" { // not from the cache: what follows deletes
+		if info, err = be.Info(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if hasHome {
+		if err := r.checkHome(ctx, be, info.Identity, rec); err != nil {
+			return nil, err
+		}
+	} else if d.HomesKnown && info.Identity != home {
+		return nil, &Error{Code: model.ErrConflict, Detail: model.DetailEngineOther, Engine: id,
+			Message: fmt.Sprintf("the clone uses another engine than the one that the %s runtime uses now. It waits for its engine", engineName(id))}
+	}
+	return be, nil
 }
 
 // recoverBackend is cloneBackend for the recovery. While another engine is in use, the row waits (engine_other). It
@@ -216,6 +222,11 @@ func (r *Runner) restartSource(ctx context.Context, be backend.Backend, id strin
 		return nil
 	}
 	c, err := be.Inspect(ctx, rec.ContainerID)
+	if errors.Is(err, backend.ErrNotFound) {
+		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
+			return errors.Join(errSourceWaits, gerr)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -229,7 +240,7 @@ func (r *Runner) restartSource(ctx context.Context, be backend.Backend, id strin
 // removePartialClone removes a clone that did not finish: its containers,
 // volumes, image and record.
 func (r *Runner) removePartialClone(ctx context.Context, be backend.Backend, id string) error {
-	conts, err := be.List(ctx, map[string]string{backend.LabelManaged: "true", backend.LabelNode: r.nodeID, backend.LabelDen: id})
+	conts, err := listDens(ctx, be, r.denLabels(id))
 	if err != nil {
 		return err
 	}

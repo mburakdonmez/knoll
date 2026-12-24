@@ -170,7 +170,7 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 			Image: m.Den.Image, State: model.StateCreating, Resources: p.res, CreatedAt: time.Now().UTC(),
 			Labels: userLabels(labels), DeleteOnStop: m.Den.DeleteOnStop,
 		},
-		Env: m.Env, Managed: m.Managed, HomeEngine: p.info.Identity,
+		Env: m.Env, Managed: m.Managed, HomeEngine: homeNone,
 	}
 	if m.RootFS == model.RootFSKeep {
 		rec.ContainerImage = cmp.Or(retag, m.ImageRef)

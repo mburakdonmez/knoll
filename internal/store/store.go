@@ -37,7 +37,8 @@ type Record struct {
 	// the commit image of a clone (knoll-clone/<id>:<tag>). Delete removes it.
 	ContainerImage string
 	// HomeEngine is the identity (backend.EngineInfo.Identity) of the engine that has the
-	// container; "" when it is not known, for example for a den of Knoll 0.3.1.
+	// container; "" when it is not known, for example for a den of Knoll 0.3.1. The runner
+	// also saves words for a den without a container (internal/runner/home.go).
 	HomeEngine string
 }
 
@@ -100,7 +101,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + removedLinkSchema + engineEndpointSchema); err != nil {
+	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + removedLinkSchema + engineEndpointSchema + forgottenSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
@@ -284,6 +285,13 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := deleteDen(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteDen(ctx context.Context, tx *sql.Tx, id string) error {
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO metric_dens
 		(id, name, kind, engine, isolation, link_id, cpus, memory_mb, deleted_at)
 		SELECT id, name, kind, engine, runtime, link_id, cpus, memory_mb, ? FROM dens WHERE id=?`, time.Now().Unix(), id); err != nil {
@@ -296,7 +304,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) Get(ctx context.Context, id string) (Record, error) {

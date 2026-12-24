@@ -20,7 +20,7 @@ import { useNodeRelay } from '../hooks/useNodeRelay'
 import { useTabFocus } from '../hooks/useTabFocus'
 import { can, notAllowed, viewOnly } from '../lib/allowed'
 import { TagEditor } from '../components/TagEditor'
-import { denHref, startable } from '../lib/dens'
+import { denHref, denStateLabel, startable } from '../lib/dens'
 import { hasFeature } from '../lib/features'
 import { openJobsPanel, useJobs } from '../lib/jobs'
 import { openedByHistory } from '../lib/navigation'
@@ -206,7 +206,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
           <div className="page-head">
             <div className="den-head">
               <h1 className="with-icon">
-                <KindIcon kind={b.kind} size={22} /> {b.name} <StateBadge state={b.state} title={b.error} />
+                <KindIcon kind={b.kind} size={22} /> {b.name} <StateBadge state={b.state} label={denStateLabel(b)} title={b.error} />
                 <PublicBadge nodeId={nodeId} denId={b.id} />
                 <TemporaryBadge on={temporary} />
                 {recordings.running.length > 0 && <RecMark />}
@@ -641,7 +641,9 @@ function TabBody({ tab, den, active, focusRequest, nodeId, node, mayUse, mayMana
         <p className="muted">
           {den.state === 'creating'
             ? 'The den is starting. This view opens when it runs.'
-            : `${startable(den) ? 'Start' : 'Restart'} the den to use the ${TAB_LABELS[tab].toLowerCase()} view.`}
+            : den.engine_other
+              ? `The ${TAB_LABELS[tab].toLowerCase()} view needs the engine of this den.`
+              : `${startable(den) ? 'Start' : 'Restart'} the den to use the ${TAB_LABELS[tab].toLowerCase()} view.`}
         </p>
       </div>
     )

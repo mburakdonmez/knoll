@@ -592,11 +592,15 @@ func (r *Runner) Clone(ctx context.Context, id string, cr model.CloneRequest) (m
 	if len(p.plan.Blockers) > 0 {
 		return model.CloneResponse{}, problemError(p.plan.Blockers[0])
 	}
+	home, err := r.identityInUse(ctx, rec.Engine)
+	if err != nil {
+		return model.CloneResponse{}, err
+	}
 	clone := r.cloneRecord(ctx, rec, p, newID())
 	clone.DeleteOnStop = cr.DeleteOnStop // never the setting of the source
 	d := cloneData{
 		Request: cr, Name: clone.Name, SourceEngine: rec.Engine, TargetEngine: p.engine, LinkID: rec.LinkID,
-		Mode: "stop", RootFS: p.rootFS, HomeVolume: src.HomeVolume, HomesKnown: true, SourceHome: r.identityInUse(ctx, rec.Engine), TargetHome: p.info.Identity,
+		Mode: "stop", RootFS: p.rootFS, HomeVolume: src.HomeVolume, HomesKnown: true, SourceHome: home, TargetHome: p.info.Identity,
 	}
 	if cr.Live || rec.DeleteOnStop {
 		d.Mode = "live"
@@ -634,7 +638,7 @@ func (r *Runner) cloneRecord(ctx context.Context, rec store.Record, p clonePlann
 		Env:        maps.Clone(rec.Env),
 		Managed:    rec.Managed,
 		LinkID:     rec.LinkID,
-		HomeEngine: p.info.Identity,
+		HomeEngine: homeNone,
 	}
 	if p.rootFS == model.RootFSDrop {
 		c.Image = p.baseImage

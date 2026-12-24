@@ -133,7 +133,7 @@ func (r *Runner) Start(ctx context.Context, id string) (model.Den, error) {
 	case model.StateRunning:
 		return rec.Den, nil
 	}
-	runs, err := containerRuns(ctx, be, rec)
+	runs, err := r.containerRuns(ctx, be, rec)
 	if err != nil {
 		return rec.Den, err
 	}
@@ -155,14 +155,14 @@ func (r *Runner) Start(ctx context.Context, id string) (model.Den, error) {
 }
 
 // containerRuns asks the engine whether the container of a den runs. False
-// when it is gone, or when the den never had one.
-func containerRuns(ctx context.Context, be backend.Backend, rec store.Record) (bool, error) {
+// when it is proven to be gone, or when the den never had one.
+func (r *Runner) containerRuns(ctx context.Context, be backend.Backend, rec store.Record) (bool, error) {
 	if rec.ContainerID == "" {
 		return false, nil
 	}
 	c, err := be.Inspect(ctx, rec.ContainerID)
 	if errors.Is(err, backend.ErrNotFound) {
-		return false, nil
+		return false, r.provenGone(ctx, be, rec)
 	}
 	if err != nil {
 		return false, fmt.Errorf("inspect container: %w", err)
@@ -282,7 +282,7 @@ func (r *Runner) Stop(ctx context.Context, id string) (model.Den, error) {
 	}
 	runs := true
 	if rec.State == model.StateStopped { // a canceled start or restart can leave the container running
-		if runs, err = containerRuns(ctx, be, rec); err != nil {
+		if runs, err = r.containerRuns(ctx, be, rec); err != nil {
 			return rec.Den, err
 		}
 	}
@@ -348,7 +348,7 @@ func (r *Runner) Restart(ctx context.Context, id string) (model.Den, error) {
 	if rec.State == model.StateCreating {
 		return rec.Den, conflict("den %s is still being created", rec.Name)
 	}
-	runs, err := containerRuns(ctx, be, rec)
+	runs, err := r.containerRuns(ctx, be, rec)
 	if err != nil {
 		return rec.Den, r.closing(err)
 	}
@@ -471,7 +471,7 @@ func (r *Runner) Update(ctx context.Context, id string, req model.UpdateDenReque
 type reachableOnlyKey struct{}
 
 // WithReachableOnly makes Delete fail for a den whose engine does not answer. Without it, Delete then
-// forgets the den, and its container comes back as a den with the same link when the engine is back.
+// forgets the den, and its container comes back as a local den when the engine is back.
 func WithReachableOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, reachableOnlyKey{}, true)
 }
@@ -494,29 +494,14 @@ func (r *Runner) deletable(ctx context.Context, id string) (store.Record, error)
 	return rec, r.notSnapshotting(id, true)
 }
 
-// forgetUnreachable forgets a den whose engine is gone or down (err). If its container still
-// exists there, reconcile adopts it again when that engine is back.
-func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error) error {
-	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", err)
-	return r.forgetRecord(ctx, rec.ID)
-}
+const msgCreationCanceled = "the creation was canceled; delete this den and create it again"
 
-// Delete removes the container of a den (cancelling a creation in
-// progress) and forgets the den. A den elsewhere stays: 409 engine_other.
+// Delete removes the container of a den and forgets the den. It first cancels a creation in progress, in any
+// engine. A den elsewhere stays: 409 engine_other.
 func (r *Runner) Delete(ctx context.Context, id string) error {
 	rec, err := r.deletable(ctx, id)
 	if err != nil {
 		return err
-	}
-	_, be, info, err := r.engineBackend(ctx, rec.Engine)
-	if err != nil {
-		if ctx.Value(reachableOnlyKey{}) != nil {
-			return err
-		}
-		return r.forgetUnreachable(ctx, rec, err)
-	}
-	if err := r.checkHome(ctx, be, info.Identity, rec); err != nil {
-		return err // before it cancels a creation
 	}
 	r.mu.Lock()
 	op := r.creating[id]
@@ -528,21 +513,33 @@ func (r *Runner) Delete(ctx context.Context, id string) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		got, err := r.store.Get(ctx, id)
-		switch {
-		case errors.Is(err, store.ErrNotFound): // the end of a clone removed the den and its container
-			rec.HomeEngine, rec.ContainerID = "", ""
-		case err != nil:
-			return err
-		default:
-			rec = got
-		}
-		if rec.ContainerID == "" { // its creation ended here before it had a container (neverCreated)
-			rec.State, rec.Error = model.StateError, ""
+	}
+	err = r.deleteDen(ctx, rec)
+	if op != nil && err != nil {
+		// The den stays, but nothing creates it any more.
+		if serr := r.store.SetState(context.WithoutCancel(ctx), id, model.StateError, msgCreationCanceled); serr != nil {
+			r.log.Warn("store the end of a creation", "den", id, "err", serr)
 		}
 	}
-	unlock := r.lock(id)
+	return err
+}
+
+func (r *Runner) deleteDen(ctx context.Context, rec store.Record) error {
+	unlock := r.lock(rec.ID)
 	defer unlock()
+	_, be, _, eerr := r.engineBackend(ctx, rec.Engine)
+	// The end of a creation and the first look at an engine change the record.
+	rec, err := r.store.Get(ctx, rec.ID)
+	switch {
+	case errors.Is(err, store.ErrNotFound): // the end of the creation removed the den and its container
+		return nil
+	case err != nil:
+		return err
+	case eerr != nil && ctx.Value(reachableOnlyKey{}) != nil:
+		return eerr
+	case eerr != nil:
+		return r.forgetUnreachable(ctx, rec, eerr)
+	}
 	return r.remove(ctx, be, rec)
 }
 
@@ -555,7 +552,7 @@ func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Recor
 	if err != nil {
 		return err
 	}
-	conts, err := be.List(ctx, r.denLabels(id))
+	conts, err := listDens(ctx, be, r.denLabels(id))
 	if err != nil {
 		return err
 	}
@@ -581,6 +578,14 @@ func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Recor
 	}
 	if err := be.RemoveVolumes(ctx, map[string]string{backend.LabelNode: r.nodeID, backend.LabelDen: id}); err != nil {
 		return err
+	}
+	// Another engine at the same endpoint has no such volume and says nothing. Then the record stays for the next delete.
+	if identity := homeIdentity(rec); identity != "" {
+		if info, err := be.Info(ctx); err != nil {
+			return err
+		} else if info.Identity != identity {
+			return engineOther(rec)
+		}
 	}
 	if rec.ContainerImage != "" {
 		removeImage(ctx, r, be, rec.ContainerImage)
@@ -859,7 +864,7 @@ func (r *Runner) Terminal(ctx context.Context, id string, cols, rows int) (backe
 		return nil, err
 	}
 	r.touch(rec.ID)
-	return activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }}, nil
+	return activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }, end: r.addSession(rec.ID, pty)}, nil
 }
 
 // terminalCmd is the login shell of a terminal. Under gVisor the engine's

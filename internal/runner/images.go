@@ -212,7 +212,7 @@ func usageOf(ctx context.Context, recs []store.Record, engine, identity string, 
 		if (rec.Engine != engine && rec.Engine != "") || !strings.HasPrefix(rec.Image, prefix) {
 			continue
 		}
-		if rec.HomeEngine != "" && identity != "" && rec.HomeEngine != identity {
+		if home := homeIdentity(rec); home != "" && identity != "" && home != identity {
 			continue
 		}
 		u.tags[rec.Image] = true

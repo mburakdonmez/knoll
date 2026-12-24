@@ -388,12 +388,24 @@ describe('row actions', () => {
     })
     fireEvent.click(await screen.findByRole('button', { name: 'Delete dev' }))
     const dialog = await screen.findByRole('dialog', { name: 'Remove den from Knoll' })
-    expect(dialog.textContent).toContain('This deletes no files')
+    expect(dialog.textContent).toContain('This deletes no files, and secret values stay in the den.')
+    expect(dialog.textContent).toContain('If its engine is used again, the den comes back as a den of this computer only, not in the team.')
     expect(within(dialog).queryByRole('button', { name: 'Delete den' })).toBeNull()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove from Knoll only' }))
     await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1))
     // Only forgetDen asks the node for its features first (client.test.ts checks its query).
     expect(calls.some((c) => c.path === '/api/v1/nodes/n1/api/v1/node')).toBe(true)
+  })
+
+  it('shows the state of a den in another engine as text, and offers no Start', async () => {
+    app('/dens', {
+      'GET /api/v1/dens': () =>
+        json(200, list(den('aaaaaaaaaaaa', 'dev', { state: 'stopped', error: 'why', engine_other: true }), den('bbbbbbbbbbbb', 'off', { state: 'stopped' }))),
+    })
+    const chip = (await screen.findByText('In another engine')).closest('.badge') as HTMLElement
+    expect(chip.classList.contains('icon-only')).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Start dev' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Start off' })).toBeTruthy()
   })
 
   it('offers the removal from Knoll after the node refuses a delete with engine_other', async () => {

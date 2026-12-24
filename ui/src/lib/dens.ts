@@ -51,7 +51,10 @@ export const denHref = (nodeRef: string, id: string, tab?: string) =>
   `/dens/${encodeURIComponent(nodeRef)}/${encodeURIComponent(id)}${tab ? `/${tab}` : ''}`
 
 /** Start helps this den. Not a temporary den in error: a node of v0.3.1 deletes it on Start. */
-export const startable = (b: Den) => b.state === 'stopped' || (b.state === 'error' && !b.delete_on_stop)
+export const startable = (b: Den) => !b.engine_other && (b.state === 'stopped' || (b.state === 'error' && !b.delete_on_stop))
+
+/** The state text of a den: its container can be in another engine than the one in use. */
+export const denStateLabel = (b: Den) => (b.engine_other ? 'In another engine' : stateLabel(b.state))
 
 /** Where a node or den belongs: this machine, or a team seen through a profile. */
 export interface Place {
