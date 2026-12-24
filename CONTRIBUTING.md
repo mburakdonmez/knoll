@@ -59,7 +59,9 @@ Each role is a separate subagent. Nobody reviews, tests or verifies their own wo
    - **Skip**: the finding is wrong, or too small to matter. The manager records the reason in one line.
    - **Ask the maintainer**: the finding needs a substantial decision. Examples are product behavior, a breaking change, a security trade-off, a new dependency or a large increase in scope.
    - **File**: the finding is real and needs a fix, but it does not belong to this item or it needs its own issue. The manager opens a new GitHub issue and records its number. The new issue goes through its own loop, and it does not block this item.
-5. **Fix and repeat.** The same implementer fixes the selected findings. Then the loop starts again at step 2 on the new commit, with all three checks.
+5. **Fix and repeat.** The same implementer fixes the selected findings. Then the loop starts again at step 2 on the new commit. The manager decides for each new round which kind it is, and records the reason in one line:
+   - **Full round**: all three checks on the full change.
+   - **Light round**: one reviewer (code or security, the one that fits the fixes) and the tester check only the fixes and what they can break. This is possible only when every finding that was fixed is low. The verifier runs only when they find something. In doubt, the manager takes a full round.
 6. **Merge.** When a round leaves nothing to fix and nothing to ask, the manager merges the change.
 
 ### Rules of the loop
@@ -68,7 +70,7 @@ Each role is a separate subagent. Nobody reviews, tests or verifies their own wo
 - A question to the maintainer gives the options, their costs and a recommendation. One item that waits does not stop the other items.
 - Every change after a check needs a new round, also a small one. Merge only the commit that passed the last round, and only when its CI is green.
 - A rebase on `main` is not a change when its only conflicts are in `CHANGELOG.md` or the docs. Then only the tester and the CI run again.
-- Items run in parallel when they do not change the same code. Otherwise, run them one after the other.
+- Items run in parallel when they do not change the same code. Otherwise, run them one after the other. At most 4 loops run at the same time.
 - File only a finding that the verifier confirmed, and search the open issues for a duplicate first. A problem that this change causes is never filed: fix it or ask.
 - The repository is public. Do not file a security problem as a public issue. Use a private security advisory (see [SECURITY.md](SECURITY.md)) and tell the maintainer.
 - Every commit in the loop has the maintainer as author and committer, and a signature.
