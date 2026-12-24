@@ -92,13 +92,9 @@ func (h *Hub) handleProfileRelay(w http.ResponseWriter, r *http.Request) {
 		h.writeErr(w, err)
 		return
 	}
-	escaped := r.URL.EscapedPath()
-	i := strings.Index(escaped, "/relay/")
-	if i < 0 {
-		writeError(w, http.StatusNotFound, model.ErrNotFound, "no such endpoint")
-		return
-	}
-	rest := escaped[i+len("/relay"):]
+	// The name is one segment: a profile can have the name "relay".
+	_, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.EscapedPath(), "/api/v1/profiles/"), "/")
+	rest = strings.TrimPrefix(rest, "relay")
 	if !strings.HasPrefix(rest, "/api/v1/") {
 		writeError(w, http.StatusNotFound, model.ErrNotFound, "no such endpoint")
 		return

@@ -28,6 +28,8 @@ type Options struct {
 	Profile string // "" = the current profile
 	Team    string // team id or slug
 	NoLocal bool   // never use the local hub
+	// AllNodes lists every node of a local hub, also outside Profile and Team: the caller selects.
+	AllNodes bool
 }
 
 // Target is the resolved destination of a command.
@@ -78,14 +80,20 @@ func (t *Target) Refresh() error {
 // LocalHub reports whether the target is the local listener of `knoll
 // serve`, which can write local recordings. A --url target asks GET /me.
 func (t *Target) LocalHub(ctx context.Context) bool {
-	switch t.Kind {
-	case TargetLocal:
-		return true
-	case TargetURL:
-		me, err := t.Client.Me(ctx)
-		return err == nil && me.Context == "local"
+	local, err := t.IsLocalHub(ctx)
+	return err == nil && local
+}
+
+// IsLocalHub is LocalHub with the error of GET /me.
+func (t *Target) IsLocalHub(ctx context.Context) (bool, error) {
+	if t.Kind != TargetURL {
+		return t.Kind == TargetLocal, nil
 	}
-	return false
+	me, err := t.Client.Me(ctx)
+	if err != nil {
+		return false, err
+	}
+	return me.Context == "local", nil
 }
 
 // ErrNoTarget means no hub and no profile are available.
@@ -127,7 +135,9 @@ func Resolve(ctx context.Context, o Options) (*Target, error) {
 				if o.Token != "" {
 					c = New(c.BaseURL(), o.Token)
 				}
-				c.filter = t.localFilter(ctx)
+				if !o.AllNodes {
+					c.filter = t.localFilter(ctx)
+				}
 				t.Kind, t.Client = TargetLocal, c
 				return t, nil
 			}

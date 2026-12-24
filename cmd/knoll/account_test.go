@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +28,24 @@ func runCLI(t *testing.T, home, stdin string, args ...string) result {
 // runCLIAt is runCLI with a local hub at listen.
 func runCLIAt(t *testing.T, home, listen, stdin string, args ...string) result {
 	t.Helper()
-	for k, v := range map[string]string{"KNOLL_HOME": home, "KNOLL_TOKEN": "", "KNOLL_PROFILE": "", "KNOLL_PASSWORD": "", "KNOLL_LISTEN": listen} {
+	return runCLIEnv(t, home, listen, "", stdin, args...)
+}
+
+// runCLIEnv is runCLIAt with KNOLL_PROFILE.
+func runCLIEnv(t *testing.T, home, listen, profile, stdin string, args ...string) result {
+	t.Helper()
+	return runCLIInput(t, home, listen, profile, strings.NewReader(stdin), args...)
+}
+
+// runCLIInput is runCLIEnv with any reader as stdin.
+func runCLIInput(t *testing.T, home, listen, profile string, stdin io.Reader, args ...string) result {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if in, ok := stdin.(*interruptedInput); ok {
+		in.interrupt = cancel
+	}
+	for k, v := range map[string]string{"KNOLL_HOME": home, "KNOLL_TOKEN": "", "KNOLL_PROFILE": profile, "KNOLL_PASSWORD": "", "KNOLL_LISTEN": listen} {
 		t.Setenv(k, v)
 	}
 	cli = clientFlags{}
@@ -39,11 +58,25 @@ func runCLIAt(t *testing.T, home, listen, stdin string, args ...string) result {
 	var out, errOut bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&errOut)
-	root.SetIn(strings.NewReader(stdin))
+	root.SetIn(stdin)
 	root.SetArgs(args)
-	res.err = root.Execute()
+	res.err = root.ExecuteContext(ctx)
 	res.stdout, res.stderr = out.String(), errOut.String()
 	return res
+}
+
+// interruptedInput is a terminal where the user presses Ctrl-C at a question and types nothing: the
+// read blocks on. After 3 s it gives an answer, so that a command that waits for it does not hang the test.
+type interruptedInput struct {
+	interrupt context.CancelFunc
+	answered  atomic.Bool
+}
+
+func (in *interruptedInput) Read(p []byte) (int, error) {
+	in.interrupt()
+	time.Sleep(3 * time.Second)
+	in.answered.Store(true)
+	return copy(p, "1\n"), nil
 }
 
 func must(t *testing.T, r result) result {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ApiClient } from '../api/client'
-import type { ImageStatus, NodeInfo, NodeSummary } from '../api/types'
+import type { ImageStatus, NodeInfo, NodeLink, NodeSummary } from '../api/types'
 import { AppContext } from '../app-context'
 import { imageStatus, json, mockFetch, nodeEngine, type Routes } from '../test/helpers'
 import { CreateDenDialog } from './CreateDenDialog'
@@ -520,10 +520,13 @@ class FakeXHR {
 describe('CreateDenDialog import', () => {
   const archive = new File([new Uint8Array(1000)], 'dev.den.tar.zst')
 
-  function renderImport(nodes: NodeSummary[] = [summary()]) {
+  function renderImport(nodes: NodeSummary[] = [summary()], links?: Partial<NodeLink>[]) {
     FakeXHR.all = []
     vi.stubGlobal('XMLHttpRequest', FakeXHR)
-    mockFetch({ [`GET ${API}/node`]: () => json(200, node) })
+    const calls = mockFetch({
+      [`GET ${API}/node`]: () => json(200, node),
+      ...(links ? { 'GET /api/v1/links': () => json(200, links) } : {}),
+    })
     const onCreated = vi.fn()
     const onClose = vi.fn()
     const client = new ApiClient({ getToken: () => 't' })
@@ -534,7 +537,7 @@ describe('CreateDenDialog import', () => {
       </AppContext.Provider>,
     )
     fireEvent.click(screen.getByRole('radio', { name: 'Import an archive' }))
-    return { onCreated, onClose }
+    return { calls, onCreated, onClose }
   }
   const importButton = () => screen.getByRole('button', { name: /^Import den|^Importing/ }) as HTMLButtonElement
   const chooseFile = () => fireEvent.change(screen.getByLabelText(/^Archive/), { target: { files: [archive] } })
@@ -597,6 +600,119 @@ describe('CreateDenDialog import', () => {
     expect(importButton().disabled).toBe(false)
     expect(onCreated).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  const link = { id: 'l1', team_id: 't1', team_name: 'Acme', relay_url: 'https://relay.example.com', node_id: 'n1', connected: true }
+  const inTeam = (over: Partial<NodeSummary> = {}) =>
+    summary({ ref: 'p:t1:n1', local: false, via: 'self', profile: 'p', team_id: 't1', team_name: 'Acme', allowed: ['view', 'create'], ...over })
+
+  it('says on a linked node that the den is local, until the user picks the node in its team', async () => {
+    renderImport([summary(), inTeam()], [link])
+    const note = await screen.findByTestId('import-local')
+    expect(note.textContent).toContain('This den is local')
+    expect(note.textContent).toContain('team secrets cannot attach')
+    expect(note.textContent).toContain('choose laptop under Acme on relay.example.com')
+    expect((screen.getByLabelText('Runner') as HTMLSelectElement).value).toBe('n1') // the default stays
+    fireEvent.change(screen.getByLabelText('Runner'), { target: { value: 'p:t1:n1' } })
+    expect(screen.queryByTestId('import-local')).toBeNull()
+  })
+
+  it('sends the user to the sign-in when no team of the linked node is in the list', async () => {
+    const gpu = inTeam({ id: 'g1', ref: 'p:t2:g1', name: 'gpu', via: 'relay', team_id: 't2', team_name: 'Beta' })
+    renderImport([summary(), gpu], [link])
+    const note = await screen.findByTestId('import-local')
+    expect(note.textContent).toContain('To make it in Acme on relay.example.com, sign in to its relay in Profiles')
+    expect(within(note).getByRole('link', { name: 'Profiles' }).getAttribute('href')).toBe('/profiles?add=1')
+    expect(note.childNodes).toHaveLength(1) // a callout is a flex box: each child is a column
+  })
+
+  const down = { ...link, id: 'l2', team_id: 't3', team_name: 'Ops', relay_url: 'https://ops.example.com', connected: false }
+
+  it('says that the node is offline when the link has no connection, also with no team node in the list', async () => {
+    renderImport([summary()], [down])
+    const note = await screen.findByTestId('import-local')
+    expect(note.textContent).toContain('laptop is in Ops on ops.example.com, but it is offline there')
+    expect(note.textContent).not.toContain('sign in')
+    expect(note.textContent).not.toContain('permission')
+    expect(within(note).getByRole('link', { name: 'Shared with' }).getAttribute('href')).toBe('/settings#shared-with')
+    expect(note.childNodes).toHaveLength(1)
+  })
+
+  it('names another node of the linked team when this machine cannot be used there', async () => {
+    const gpu = inTeam({ id: 'g1', ref: 'p:t1:g1', name: 'gpu', via: 'relay' })
+    for (const [nodes, l] of [
+      [[summary(), gpu], link],
+      [[summary(), gpu], { ...link, connected: false }],
+      [[summary(), inTeam({ online: false }), gpu], link],
+    ] as const) {
+      renderImport([...nodes], [l])
+      const note = await screen.findByTestId('import-local')
+      expect(note.textContent).toContain('To make it in a team, choose gpu under Acme on relay.example.com in the Runner list.')
+      expect(note.textContent).not.toContain('sign in')
+      expect(note.textContent).not.toContain('offline')
+      cleanup()
+    }
+  })
+
+  it('names one link of the team, the connected one first', async () => {
+    const old = { ...link, id: 'l5', relay_url: 'https://old.example.com', connected: false }
+    for (const links of [[link, old], [old, link], [link, { ...old, connected: true }]]) {
+      renderImport([summary(), inTeam()], links)
+      const note = await screen.findByTestId('import-local')
+      expect(note.textContent).toContain('choose laptop under Acme on relay.example.com in the Runner list.')
+      cleanup()
+    }
+  })
+
+  it('hides the local note while an import runs', async () => {
+    renderImport([summary()], [link])
+    await screen.findByTestId('import-local')
+    chooseFile()
+    fireEvent.click(importButton())
+    await waitFor(() => expect(FakeXHR.all).toHaveLength(1))
+    expect(screen.queryByTestId('import-local')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel import' }))
+    expect(await screen.findByTestId('import-local')).toBeTruthy()
+  })
+
+  it('names only the connected teams for the sign-in', async () => {
+    renderImport([summary()], [link, down])
+    const note = await screen.findByTestId('import-local')
+    expect(note.textContent).toContain('laptop is in Ops on ops.example.com, but it is offline there')
+    expect(note.textContent).toContain('To make it in Acme on relay.example.com, sign in')
+  })
+
+  it('tells two teams of one name apart by their relay', async () => {
+    renderImport([summary()], [link, { ...link, id: 'l4', team_id: 't4', relay_url: 'https://two.example.com' }])
+    const note = await screen.findByTestId('import-local')
+    expect(note.textContent).toContain('Acme on relay.example.com or Acme on two.example.com')
+  })
+
+  it('ignores a link that has no team yet', async () => {
+    const old = { ...link, id: 'l3', team_id: '', team_name: '' }
+    renderImport([summary()], [old, link])
+    expect((await screen.findByTestId('import-local')).textContent).toContain('To make it in Acme on relay.example.com, sign in')
+    cleanup()
+    const { calls } = renderImport([summary()], [old])
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/v1/links')).toBe(true))
+    await act(async () => {})
+    expect(screen.queryByTestId('import-local')).toBeNull()
+  })
+
+  it('says that this node is offline in its team, not that the user must sign in', async () => {
+    renderImport([summary(), inTeam({ online: false })], [link])
+    const note = await screen.findByTestId('import-local')
+    expect(note.textContent).toContain('laptop is in Acme on relay.example.com, but it is offline there')
+    expect(note.textContent).not.toContain('sign in')
+    expect(note.textContent).not.toContain('permission')
+    expect(within(note).getByRole('link', { name: 'Shared with' }).getAttribute('href')).toBe('/settings#shared-with')
+  })
+
+  it('has no local note on a node without links', async () => {
+    const { calls } = renderImport([summary(), inTeam()], [])
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/v1/links')).toBe(true))
+    await act(async () => {})
+    expect(screen.queryByTestId('import-local')).toBeNull()
   })
 
   it('names the version on a node without den archives', async () => {

@@ -237,6 +237,32 @@ func readLine(cmd *cobra.Command) (string, error) {
 	return readLineFrom(lineReader(cmd))
 }
 
+type answer struct {
+	line string
+	err  error
+}
+
+// startLine is readLine in the background: Ctrl-C does not stop a read.
+func startLine(cmd *cobra.Command) <-chan answer {
+	r, got := lineReader(cmd), make(chan answer, 1)
+	go func() {
+		line, err := readLineFrom(r)
+		got <- answer{line, err}
+	}()
+	return got
+}
+
+// readLineContext is readLine that ends with ctx.
+func readLineContext(ctx context.Context, cmd *cobra.Command) (string, error) {
+	select {
+	case a := <-startLine(cmd):
+		return a.line, a.err
+	case <-ctx.Done():
+		fmt.Fprintln(cmd.ErrOrStderr())
+		return "", errors.New("canceled")
+	}
+}
+
 func readLineFrom(r *bufio.Reader) (string, error) {
 	line, err := r.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -264,15 +290,7 @@ func readAnswer(cmd *cobra.Command) (string, error) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
-	type answer struct {
-		line string
-		err  error
-	}
-	r, got := lineReader(cmd), make(chan answer, 1)
-	go func() {
-		line, err := readLineFrom(r)
-		got <- answer{line, err}
-	}()
+	got := startLine(cmd)
 	select {
 	case a := <-got:
 		return a.line, a.err

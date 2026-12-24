@@ -66,6 +66,8 @@ type Hub struct {
 	act          activityState
 	ent          entranceState
 	cl           cloneState
+	imports      []ImportCall
+	allowed      map[[2]string][]string // user email, node id -> actions (SetAllowed)
 
 	relay    relayState
 	secrets  secretState
@@ -110,6 +112,16 @@ func (h *Hub) AddNode(n model.NodeSummary) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nodes = append(h.nodes, n)
+}
+
+// SetAllowed sets what one relay user may do on a node, over the Allowed of AddNode.
+func (h *Hub) SetAllowed(email, node string, actions ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.allowed == nil {
+		h.allowed = map[[2]string][]string{}
+	}
+	h.allowed[[2]string{email, node}] = actions
 }
 
 // AddDen adds a den to a node.
@@ -269,6 +281,11 @@ func (h *Hub) handler() http.Handler {
 		c := callerOf(r)
 		for _, n := range h.nodes {
 			if c == nil || n.TeamID == "" || (c.team != nil && n.TeamID == c.team.ID) {
+				if c != nil {
+					if own, ok := h.allowed[[2]string{c.user.Email, n.ID}]; ok {
+						n.Allowed = own
+					}
+				}
 				out = append(out, n)
 			}
 		}
@@ -278,6 +295,10 @@ func (h *Hub) handler() http.Handler {
 		if c := callerOf(r); c != nil {
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if team := r.Header.Get("X-Knoll-Team"); team != "" && h.teamByRef(team) == nil {
+				writeError(w, 404, model.ErrNotFound, "no such team")
+				return
+			}
 			writeJSON(w, 200, h.relayMe(c))
 			return
 		}
@@ -424,6 +445,7 @@ func (h *Hub) handler() http.Handler {
 	h.activityRoutes(mux)
 	h.entranceRoutes(mux)
 	h.cloneRoutes(mux)
+	h.archiveRoutes(mux)
 
 	h.relayRoutes(mux)
 	h.secretRoutes(mux)

@@ -511,6 +511,30 @@ func label(s string) string {
 	return out.String()
 }
 
+// quoted is s in quotes with Go escapes. It cuts s after limit characters, and shows … there.
+func quoted(s string, limit int) string {
+	var out strings.Builder
+	n := 0
+	for _, r := range s {
+		q := strconv.Quote(string(r))
+		q = q[1 : len(q)-1]
+		if n += utf8.RuneCountInString(q); n > limit {
+			return `"` + out.String() + `…"`
+		}
+		out.WriteString(q)
+	}
+	return `"` + out.String() + `"`
+}
+
+// word is s as it is when it is short and has only plain characters, for example a relay host. Else it is
+// quoted: a value with spaces must not look like the text around it.
+func word(s string, limit int) string {
+	if len(s) <= limit && strings.Trim(s, plainChars+"@%+[]") == "" {
+		return s
+	}
+	return quoted(s, limit)
+}
+
 // visibleError is an error with visible text.
 type visibleError struct{ err error }
 

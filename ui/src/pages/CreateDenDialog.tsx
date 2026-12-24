@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'wouter'
 import { FEATURE_SINCE, hasFeature, RELAY_FEATURE_SINCE } from '../lib/features'
-import type { ActivityMode, Den, DenKind, Capacity, CreateDenRequest, NodeEngine, NodeInfo, NodeSummary, Resources } from '../api/types'
+import type { ActivityMode, Den, DenKind, Capacity, CreateDenRequest, NodeEngine, NodeInfo, NodeLink, NodeSummary, Resources } from '../api/types'
 import { ACTIVITY_DEFAULTS, activityDefaults } from '../api/activity'
 import { imageMissing } from '../api/client'
 import { DEN_ARCHIVE_EXT, importDen, type ImportUpload } from '../api/denArchive'
@@ -17,7 +17,7 @@ import { usePoll } from '../hooks/usePoll'
 import { useSecretsGate } from '../hooks/useSecretsGate'
 import { can } from '../lib/allowed'
 import { nodePlace } from '../lib/dens'
-import { isolationName } from '../lib/format'
+import { isolationName, relayHost } from '../lib/format'
 import { IMAGE_BUSY, IMAGE_USABLE, sizeText } from '../lib/images'
 import { checkRows, refsFromRows, type SecretRow } from '../lib/secrets'
 import { versionLabel } from '../lib/updates'
@@ -622,6 +622,51 @@ function RunnerField({ runners, runner, noRuntime, onChoose, onClose }: RunnerFi
 
 type ImportPhase = 'idle' | 'upload' | 'create'
 
+/** For an import into this machine when it has team links: the den is local. Says how to get it into a team. */
+function LocalImportNote({ runner, runners }: { runner: NodeSummary; runners: NodeSummary[] }) {
+  const { client } = useApp()
+  // A link from an old config can have no team until its relay answers.
+  const links = (usePoll((signal) => client.links(signal), 0, 'import-links').data ?? []).filter((l) => l.team_id)
+  if (links.length === 0) return null
+  const teamRunners = runners.filter((n) => links.some((l) => l.team_id === n.team_id))
+  const selves = teamRunners.filter((n) => n.via === 'self')
+  const inTeam = selves.find((n) => n.online) ?? teamRunners.find((n) => n.online)
+  const isOffline = (l: NodeLink) => !l.connected || selves.some((n) => n.team_id === l.team_id)
+  const names = (list: NodeLink[], word: string) =>
+    list.map((l) => `${l.team_name || l.team_id} on ${relayHost(l.relay_url)}`).join(word)
+  const offline = names(links.filter(isOffline), ' and ')
+  const online = names(links.filter((l) => !isOffline(l)), ' or ')
+  // Two links can be to one team: name one, a connected one first.
+  const chosen = links.filter((l) => l.team_id === inTeam?.team_id).sort((a, b) => Number(b.connected) - Number(a.connected))
+  return (
+    <div className="callout small" role="note" data-testid="import-local">
+      <span>
+        This den is local: it is in no team, and team secrets cannot attach to it.{' '}
+        {inTeam ? (
+          <>
+            To make it in a team, choose {inTeam.name} under {names(chosen.slice(0, 1), '')} in the Runner list.
+          </>
+        ) : (
+          <>
+            {offline && (
+              <>
+                {runner.name} is in {offline}, but it is offline there. To make the den in the team, first look at the connection in{' '}
+                <Link href="/settings#shared-with">Shared with</Link>.{' '}
+              </>
+            )}
+            {online && (
+              <>
+                To make it in {online}, sign in to its relay in <Link href="/profiles?add=1">Profiles</Link>. If you are signed in,
+                ask a team manager for the create permission.
+              </>
+            )}
+          </>
+        )}
+      </span>
+    </div>
+  )
+}
+
 /** Creates a den from a den archive (knoll den export, or Export on a den page). */
 function ImportForm({ nodes, initialRef, onClose, onCreated, onBusy }: Omit<Props, 'open'> & { onBusy: (busy: boolean) => void }) {
   const { client, reloadMe } = useApp()
@@ -702,6 +747,8 @@ function ImportForm({ nodes, initialRef, onClose, onCreated, onBusy }: Omit<Prop
           Import needs a newer Knoll on this node. <NeedsUpgrade node={runner} feature="den_archive" />
         </p>
       )}
+      {/* A link in the note leaves the page, which stops an import that runs. */}
+      {runner?.via === 'local' && !busy && <LocalImportNote runner={runner} runners={runners} />}
 
       <label className="field">
         <span className="label">Archive</span>
