@@ -349,7 +349,7 @@ func TestLinkRmSaysThatDensStay(t *testing.T) {
 	if r := must(t, s.run("", "link", "rm", "la1", "--yes")); r.stderr != "" {
 		t.Fatalf("no den stays, but rm says %q", r.stderr)
 	}
-	s.b.lost = []model.LostLink{{ID: "la1", Dens: 2, Removed: true}, {ID: "other", Dens: 9, Removed: true}}
+	s.b.lost = []model.LostLink{{ID: "la1", Dens: 2, RemovedDens: 2}, {ID: "other", Dens: 9, RemovedDens: 9}}
 	r := must(t, s.run("", "link", "rm", "la1", "--yes"))
 	wantText(t, r.stderr, []string{"2 dens of link la1", note}, []string{"9", "runtime", "runner"})
 	if r.stdout != "Removed link la1.\n" {
@@ -360,14 +360,18 @@ func TestLinkRmSaysThatDensStay(t *testing.T) {
 	if strings.TrimSpace(r.stdout) != "{\n  \"removed\": \"la1\"\n}" {
 		t.Fatalf("json = %q", r.stdout)
 	}
-	s.b.lost[0].Removed = false
+	s.b.lost[0].RemovedDens = 1
+	r = must(t, s.run("", "link", "rm", "la1", "--yes"))
+	wantText(t, r.stderr, []string{"2 dens of link la1", "next start of `knoll serve` deletes 1 of them, when the engine that has the containers is in use", "knoll den rm --forget", "keeps the others as a lost link"}, nil)
+	wantText(t, must(t, s.run("", "link", "ls")).stdout, []string{"la1    2     removed: the next start of `knoll serve` with the engine of the dens deletes 1 of them and keeps the others"}, nil)
+	s.b.lost[0].RemovedDens = 0
 	r = must(t, s.run("", "link", "rm", "la1", "--yes"))
 	wantText(t, r.stderr, []string{"2 dens of link la1", "keeps them as a lost link", "`knoll link rm la1`"}, []string{"next start", "runtime", "runner"})
 }
 
 // A sign-out says the same for the links that it removed, not for a link that was lost before.
 func TestSignOutSaysThatDensStay(t *testing.T) {
-	before := model.LostLink{ID: "older", Dens: 9, Removed: true}
+	before := model.LostLink{ID: "older", Dens: 9, RemovedDens: 9}
 	for _, c := range []struct {
 		args   []string
 		stdout string
@@ -379,7 +383,7 @@ func TestSignOutSaysThatDensStay(t *testing.T) {
 		s := newSignOut(t)
 		s.b.lost = []model.LostLink{before}
 		s.onDelete = func(string) {
-			s.b.lost = []model.LostLink{{ID: "la1", Dens: 2, Removed: true}, {ID: "la2", Dens: 1}, before}
+			s.b.lost = []model.LostLink{{ID: "la1", Dens: 2, RemovedDens: 2}, {ID: "la2", Dens: 1}, before}
 		}
 		r := must(t, s.run("", c.args...))
 		if r.stdout != c.stdout {

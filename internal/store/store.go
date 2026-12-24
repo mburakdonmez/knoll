@@ -75,7 +75,8 @@ CREATE TABLE IF NOT EXISTS dens (
 	secrets_by   TEXT NOT NULL DEFAULT '',
 	container_image TEXT NOT NULL DEFAULT '',
 	delete_on_stop INTEGER NOT NULL DEFAULT 0,
-	home_engine  TEXT NOT NULL DEFAULT ''
+	home_engine  TEXT NOT NULL DEFAULT '',
+	link_removed INTEGER NOT NULL DEFAULT 0
 );`
 
 const addLinkColumn = `ALTER TABLE dens ADD COLUMN link_id TEXT NOT NULL DEFAULT ''`
@@ -91,6 +92,8 @@ var migrations = []struct{ column, ddl string }{
 	{"container_image", `ALTER TABLE dens ADD COLUMN container_image TEXT NOT NULL DEFAULT ''`},
 	{"delete_on_stop", `ALTER TABLE dens ADD COLUMN delete_on_stop INTEGER NOT NULL DEFAULT 0`},
 	{"home_engine", `ALTER TABLE dens ADD COLUMN home_engine TEXT NOT NULL DEFAULT ''`},
+	// A build before the release had the table removed_links. It named no den, so it is no proof for one.
+	{"link_removed", `ALTER TABLE dens ADD COLUMN link_removed INTEGER NOT NULL DEFAULT 0; DROP TABLE IF EXISTS removed_links`},
 }
 
 // Open opens or creates the database at path.
@@ -101,7 +104,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + removedLinkSchema + engineEndpointSchema + forgottenSchema); err != nil {
+	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + engineEndpointSchema + forgottenSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
@@ -142,7 +145,7 @@ func migrate(db *sql.DB) error {
 	return nil
 }
 
-// columns ends with last_active_at: Update leaves it out.
+// columns ends with last_active_at: Update leaves it out. link_removed is not here: only removedlinks.go writes it.
 const columns = `id, name, kind, runtime, image, managed, state, error, cpus, memory_mb, display_w, display_h,
 	vnc_password, created_at, labels, env, container_id, engine, link_id, secrets, secrets_grant, secrets_by, container_image, delete_on_stop,
 	home_engine, last_active_at`
@@ -322,19 +325,20 @@ func (s *Store) Get(ctx context.Context, id string) (Record, error) {
 	return recs[0], nil
 }
 
-// CountLink counts the dens of a link in the database at path. It opens the
-// file read-only, so it works without a runner and creates nothing.
-func CountLink(ctx context.Context, path, linkID string) (int, error) {
+// LinkDens returns the ids of the dens of a link in the database at path, never nil without an error. It opens
+// the file read-only, so it works without a runner and creates nothing.
+func LinkDens(ctx context.Context, path, linkID string) ([]string, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(2000)")
 	if err != nil {
-		return 0, fmt.Errorf("open %s: %w", path, err)
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer db.Close()
-	var n int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM dens WHERE link_id=?`, linkID).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count the dens in %s: %w", path, err)
+	var ids string
+	if err := db.QueryRowContext(ctx, `SELECT json_group_array(id) FROM dens WHERE link_id=?`, linkID).Scan(&ids); err != nil {
+		return nil, fmt.Errorf("read the dens in %s: %w", path, err)
 	}
-	return n, nil
+	var out []string
+	return out, json.Unmarshal([]byte(ids), &out)
 }
 
 // NameExists reports whether a den uses name.

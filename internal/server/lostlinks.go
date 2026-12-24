@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/mburakdonmez/knoll/internal/hub"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -16,8 +17,8 @@ import (
 	"github.com/mburakdonmez/knoll/internal/store"
 )
 
-// Only a removal by a user deletes the dens of a link. Its proof is a row in knoll.db, not the missing entry
-// in config.json (docs/ARCHITECTURE.md, "Removed links and lost links").
+// Only a removal by a user deletes the dens of a link. Its proof is a mark on each of these dens in knoll.db, not
+// the missing entry in config.json (docs/ARCHITECTURE.md, "Removed links and lost links").
 
 func dbPath(home string) string { return filepath.Join(home, "knoll.db") }
 
@@ -45,10 +46,44 @@ func LostLinks(ctx context.Context, home string) ([]model.LostLink, error) {
 	var out []model.LostLink
 	for _, u := range uses {
 		if u.LinkID != HostLinkID && !hasLink(fc.Links, u.LinkID) {
-			out = append(out, model.LostLink{ID: u.LinkID, Dens: u.Dens, Removed: u.Removed})
+			out = append(out, model.LostLink{ID: u.LinkID, Dens: len(u.Dens), DenIDs: u.Dens, RemovedDens: len(u.Removed)})
 		}
 	}
 	return out, nil
+}
+
+// densOfLinks reads the ids of the dens of each link from knoll.db.
+func densOfLinks(ctx context.Context, home string) (map[string][]string, error) {
+	uses, err := store.LinkUses(ctx, dbPath(home))
+	if err != nil {
+		return nil, err
+	}
+	dens := make(map[string][]string, len(uses))
+	for _, u := range uses {
+		dens[u.LinkID] = u.Dens
+	}
+	return dens, nil
+}
+
+// checkCounted refuses a removal of link id when it has a den that is not in counted (nil: the caller did not
+// count). The error names yes, the command that does not count.
+func checkCounted(id string, dens, counted []string, yes string) error {
+	if counted == nil || !slices.ContainsFunc(dens, func(den string) bool { return !slices.Contains(counted, den) }) {
+		return nil
+	}
+	return hub.Conflict("nothing is removed: link %s has new dens that you did not see. Look at its dens, then try again. "+
+		"To delete all its dens without this check, run `%s`", id, yes)
+}
+
+func rmLinkYes(id string) string { return "knoll link rm " + id + " --yes" }
+
+// rmProfileYes names the profile only when a shell takes the name as it is: it can come from a relay.
+func rmProfileYes(name string) string {
+	const plain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._+:-"
+	if strings.HasPrefix(name, "-") || strings.Trim(name, plain) != "" {
+		name = "<profile>"
+	}
+	return "knoll profile rm " + name + " --yes"
 }
 
 func hasLink(links []StoredLink, id string) bool {
@@ -64,17 +99,19 @@ func findLostLink(ctx context.Context, home, id string) (*model.LostLink, error)
 	return nil, err
 }
 
-// removeLink is the only function that removes a link, with and without a running server. It unregisters the
-// node, takes the link out of config.json, and then writes the proof. In this order, a removal that fails or
-// stops leaves no proof for a link that is still in config.json. The caller deletes the dens, or the next start
-// does. For a lost link it writes only the proof. noProof: the link is gone, but its proof could not be written.
-func removeLink(ctx context.Context, home string, insecure bool, id string) (noProof, err error) {
+// removeLink is the only function that removes a link. dens are the dens that the link had at the start of the
+// removal. The proof comes after config.json: see the doc. noProof: the link is gone, but it has no proof.
+func removeLink(ctx context.Context, home string, insecure bool, id string, dens []string) (noProof, err error) {
 	fc, err := ReadFileConfig(home)
 	if err != nil {
 		return nil, err
 	}
 	if i := slices.IndexFunc(fc.Links, func(l StoredLink) bool { return l.ID == id }); i >= 0 {
 		if err := unregisterLink(ctx, home, insecure, fc.Links[i]); err != nil {
+			if ctx.Err() != nil { // no answer about the relay: Knoll stops, or the user stopped the command
+				return nil, &nodeErr{http.StatusServiceUnavailable, model.ErrUnavailable, fmt.Sprintf("the removal of link %s stopped before its end. "+
+					"The link and its dens stay. To remove them, try again", id)}
+			}
 			slog.Warn("unregister link on the relay; removing it here anyway", "link", id, "relay", fc.Links[i].RelayURL, "err", err)
 		}
 		if err := UpdateFileConfig(home, func(fc *FileConfig) error {
@@ -83,110 +120,106 @@ func removeLink(ctx context.Context, home string, insecure bool, id string) (noP
 		}); err != nil {
 			return nil, err
 		}
-	} else if lost, err := findLostLink(ctx, home, id); err != nil {
-		return nil, err
-	} else if lost == nil {
+	} else if id == "" || id == HostLinkID || len(dens) == 0 { // not a lost link
 		return nil, hub.NotFound("no link %q", id)
 	}
-	return addRemovedLink(ctx, home, id), nil
+	return markRemoved(ctx, home, id, dens), nil
 }
 
-// addRemovedLink writes the proof that a user removed link id. The id "" would name every local den, and "host"
-// the dens of the relay of this process: they are never a removed link.
-func addRemovedLink(ctx context.Context, home, id string) error {
-	if id == "" || id == HostLinkID {
-		return hub.BadRequest("%q is not the id of a node link", id)
+// markRemoved writes the proof that a user removed link id with these dens.
+func markRemoved(ctx context.Context, home, id string, dens []string) error {
+	if len(dens) == 0 {
+		return nil
 	}
 	// A canceled call must not leave half a removal.
-	if err := withStore(home, func(st *store.Store) error { return st.AddRemovedLink(context.WithoutCancel(ctx), id) }); err != nil {
+	if err := withStore(home, func(st *store.Store) error { return st.MarkRemoved(context.WithoutCancel(ctx), id, dens) }); err != nil {
 		return fmt.Errorf("link %s is removed, but Knoll cannot save this in knoll.db: %w. Dens that are still there stay as a lost link. "+
 			"To delete them, run `knoll link rm %s` again", id, err, id)
 	}
 	return nil
 }
 
-func deleteRemovedLinks(ctx context.Context, home string, ids ...string) error {
+func clearRemoved(ctx context.Context, home string, ids ...string) error {
 	return withStore(home, func(st *store.Store) error {
 		var errs []error
 		for _, id := range ids {
-			errs = append(errs, st.DeleteRemovedLink(context.WithoutCancel(ctx), id))
+			errs = append(errs, st.ClearRemoved(context.WithoutCancel(ctx), id))
 		}
 		return errors.Join(errs...)
 	})
 }
 
-// endedRemovals returns the removed links whose dens must go. A link that is in config.json again, because the
-// file was restored, loses its proof and keeps its dens.
-func endedRemovals(ctx context.Context, home string) ([]string, error) {
-	var ids []string
-	err := withStore(home, func(st *store.Store) (err error) {
-		ids, err = st.RemovedLinks(ctx)
-		return err
-	})
-	if err != nil || len(ids) == 0 {
+// endedRemovals returns the removed links that have dens which must go. A link that is in config.json again,
+// because the file was restored, loses its proof and keeps its dens.
+func endedRemovals(ctx context.Context, home string) ([]store.LinkUse, error) {
+	uses, err := store.LinkUses(ctx, dbPath(home))
+	uses = slices.DeleteFunc(uses, func(u store.LinkUse) bool { return len(u.Removed) == 0 })
+	if err != nil || len(uses) == 0 {
 		return nil, err
 	}
 	err = UpdateFileConfig(home, func(fc *FileConfig) error {
 		var kept []string
-		ids = slices.DeleteFunc(ids, func(id string) bool {
-			if !hasLink(fc.Links, id) {
+		uses = slices.DeleteFunc(uses, func(u store.LinkUse) bool {
+			if !hasLink(fc.Links, u.LinkID) {
 				return false
 			}
-			kept = append(kept, id)
+			kept = append(kept, u.LinkID)
 			return true
 		})
 		if len(kept) == 0 {
 			return nil
 		}
 		slog.Warn("config.json has removed links again: these links and their dens stay", "links", kept)
-		return deleteRemovedLinks(ctx, home, kept...)
+		return clearRemoved(ctx, home, kept...)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return ids, nil
+	return uses, nil
 }
 
-// deleteOrphans runs at the start: it deletes the dens of the links that a user removed, for example with
-// `knoll link rm` while no server ran. It only warns about the dens of a lost link.
-func (s *Server) deleteOrphans(ctx context.Context) {
-	s.linkMu.Lock()
-	defer s.linkMu.Unlock()
-	ids, err := endedRemovals(ctx, s.home)
+// findOrphans runs at the start: it returns the dens that a user removed with their link, for example with
+// `knoll link rm` while no server ran. It only warns about the other dens of a lost link. Callers hold linkMu.
+func (s *Server) findOrphans(ctx context.Context) []store.LinkUse {
+	uses, err := endedRemovals(ctx, s.home)
 	if err != nil {
 		s.log.Warn("read the removed links; no den is deleted", "err", err)
-		return
-	}
-	for _, id := range ids {
-		s.log.Info("deleting the dens of a removed link", "link", id)
-		if err := s.deleteLinkDens(ctx, id); err != nil {
-			s.log.Warn("delete the dens of a removed link", "link", id, "err", err)
-		}
+		return nil
 	}
 	lost, err := LostLinks(ctx, s.home)
 	if err != nil {
 		s.log.Warn("look for lost links", "err", err)
 	}
 	for _, l := range lost {
-		if !l.Removed {
+		if n := l.Dens - l.RemovedDens; n > 0 {
 			s.log.Warn("config.json has no link for some dens. Knoll keeps the dens. Restore the config.json that has the link, "+
-				"move the dens with `knoll link move-dens`, or delete them with `knoll link rm`", "link", l.ID, "dens", l.Dens)
+				"move the dens with `knoll link move-dens`, or delete them with `knoll link rm`", "link", l.ID, "dens", n)
+		}
+	}
+	return uses
+}
+
+// deleteOrphans deletes the dens of findOrphans. Callers do not hold linkMu.
+func (s *Server) deleteOrphans(ctx context.Context, uses []store.LinkUse) {
+	for _, u := range uses {
+		s.log.Info("deleting the dens of a removed link", "link", u.LinkID, "dens", len(u.Removed))
+		if err := s.deleteLinkDens(ctx, goneLink{id: u.LinkID, dens: u.Removed}); err != nil {
+			s.log.Warn("delete the dens of a removed link", "link", u.LinkID, "err", err)
 		}
 	}
 }
 
-// deleteKnownLink is DeleteLink for a caller of a relay: only the local hub deletes the dens of a lost link.
-func (s *Server) deleteKnownLink(ctx context.Context, id string) error {
-	s.linkMu.Lock()
-	defer s.linkMu.Unlock()
+// beginKnownRemoval is beginRemoval for the Node API: only the local hub deletes the dens of a lost link. Callers
+// hold linkMu.
+func (s *Server) beginKnownRemoval(id string) (removal, error) {
 	fc, err := ReadFileConfig(s.home)
 	if err != nil {
-		return err
+		return removal{}, err
 	}
 	if !hasLink(fc.Links, id) {
-		return hub.NotFound("no link %q", id)
+		return removal{}, hub.NotFound("no link %q", id)
 	}
-	return s.deleteLink(ctx, id)
+	return s.beginRemoval([]string{id}, nil, "")
 }
 
 // LostLinks implements hub.Backend.

@@ -250,7 +250,7 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 	}
 	v.rec.Engine, v.rec.HomeEngine = engine, homeNone
 	setLink(ctx, &v.rec)
-	if err := r.store.Insert(ctx, v.rec); err != nil {
+	if err := r.cfg.LinkGate.Insert(v.rec.LinkID, func() error { return r.store.Insert(ctx, v.rec) }); err != nil {
 		if errors.Is(err, store.ErrNameTaken) {
 			return model.Den{}, conflict("a den named %q exists on this node", v.rec.Name)
 		}

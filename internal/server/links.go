@@ -79,17 +79,24 @@ func AddLink(ctx context.Context, home string, insecure bool, req model.LinkRequ
 	return l.public(), err
 }
 
-// RemoveLink removes a link, or a lost link, while no server runs. Its dens
-// are deleted on the next start of `knoll serve`.
-func RemoveLink(ctx context.Context, home string, insecure bool, id string) error {
+// RemoveLink removes a link, or a lost link, while no server runs. The next start of `knoll serve` deletes the
+// dens that the link has now, but no den that comes later. counted: as for Server.DeleteLink.
+func RemoveLink(ctx context.Context, home string, insecure bool, id string, counted []string) error {
 	if err := Migrate(ctx, home); err != nil { // before knoll.db opens, see store.AssignFirstLink
 		return err
 	}
-	if lost, err := findLostLink(ctx, home, id); err == nil && lost != nil && lost.Removed {
+	dens, err := densOfLinks(ctx, home)
+	if err != nil {
+		return err
+	}
+	if lost, err := findLostLink(ctx, home, id); err == nil && lost != nil && lost.RemovedDens == lost.Dens {
 		return hub.Conflict("link %s is already removed. The next start of `knoll serve` deletes its dens, when the engine that has their containers is in use. "+
 			"If that engine is gone, run `knoll den rm --forget <den>`", id)
 	}
-	noProof, err := removeLink(ctx, home, insecure, id)
+	if err := checkCounted(id, dens[id], counted, rmLinkYes(id)); err != nil {
+		return err
+	}
+	noProof, err := removeLink(ctx, home, insecure, id, dens[id])
 	return errors.Join(err, noProof)
 }
 
@@ -100,9 +107,9 @@ func SetLinkURL(ctx context.Context, home string, insecure bool, id, relayURL st
 	return l.public(), err
 }
 
-// LinkDens counts the dens of a link while no server runs.
-func LinkDens(ctx context.Context, home, id string) (int, error) {
-	return store.CountLink(ctx, dbPath(home), id)
+// LinkDens are the ids of the dens of a link while no server runs.
+func LinkDens(ctx context.Context, home, id string) ([]string, error) {
+	return store.LinkDens(ctx, dbPath(home), id)
 }
 
 // moveLink changes only the relay URL of a link, after the new URL proves
@@ -370,10 +377,13 @@ func resolveTeam(ctx context.Context, api *tunnel.API, team string) (string, err
 	return "", hub.NotFound("no team %q for this account", team)
 }
 
+// unregisterTimeout is how long a removal waits for a relay that does not answer. Tests shorten it.
+var unregisterTimeout = 15 * time.Second
+
 // unregisterLink forgets the node in the link's team: with the node token,
 // else with the profile session that created the link.
 func unregisterLink(ctx context.Context, home string, insecure bool, l StoredLink) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, unregisterTimeout)
 	defer cancel()
 	api, err := relayAPI(l.RelayURL, l.NodeToken, insecure)
 	if err != nil {

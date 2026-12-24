@@ -312,6 +312,216 @@ func TestMoveLinkDensBusy(t *testing.T) {
 	}
 }
 
+// A den can move while its delete waits. The delete looks at the den again under its lock, so it keeps a den that
+// moved. A den that the engine deletes does not move.
+func TestDeleteAndMoveAtTheSameTime(t *testing.T) {
+	ctx := context.Background()
+	f := seedImages(newFake())
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	old := WithLink(ctx, "old")
+	a := linkDen(t, r, "old", model.CreateDenRequest{})
+	op := &createOp{done: make(chan struct{})}
+	op.cancel = func() { // Delete calls it after its first look at the den and before it takes the lock
+		defer close(op.done)
+		r.mu.Lock()
+		delete(r.creating, a.ID)
+		r.mu.Unlock()
+		if n, err := r.MoveLinkDens(ctx, "old", ""); err != nil || n != 1 {
+			t.Errorf("move = %d, %v", n, err)
+		}
+	}
+	r.mu.Lock()
+	r.creating[a.ID] = op
+	r.mu.Unlock()
+	if err := r.Delete(old, a.ID); Code(err) != model.ErrNotFound {
+		t.Errorf("delete of a den that moved = %v", err)
+	}
+	if rec, err := r.store.Get(ctx, a.ID); err != nil || rec.LinkID != "" {
+		t.Fatalf("the den that moved: link %q, %v", rec.LinkID, err)
+	}
+
+	stop := WithDeleteCheck(ctx, func() error {
+		if unlock, ok := r.tryLock(a.ID); ok {
+			unlock()
+			t.Error("the check runs without the lock of the den")
+		}
+		return conflict("stop")
+	})
+	if err := r.Delete(stop, a.ID); Code(err) != model.ErrConflict {
+		t.Errorf("delete that the check stops = %v", err)
+	}
+	if _, err := r.store.Get(ctx, a.ID); err != nil {
+		t.Fatalf("the check did not keep the den: %v", err)
+	}
+
+	b := linkDen(t, r, "old", model.CreateDenRequest{})
+	second := make(chan error, 1)
+	f.mu.Lock()
+	f.onRemove = func() {
+		f.mu.Lock()
+		f.onRemove = nil
+		f.mu.Unlock()
+		if _, err := r.MoveLinkDens(ctx, "old", ""); Code(err) != model.ErrConflict || !strings.Contains(err.Error(), "is busy") {
+			t.Errorf("move during the delete = %v", err)
+		}
+		go func() { second <- r.Delete(old, b.ID) }()
+	}
+	f.mu.Unlock()
+	if err := r.Delete(old, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil && Code(err) != model.ErrNotFound {
+		t.Fatalf("the second delete = %v", err)
+	}
+	if _, err := r.store.Get(ctx, b.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the den is there: %v", err)
+	}
+}
+
+// A den that the check keeps does not lose its creation.
+func TestDeleteCheckKeepsTheCreation(t *testing.T) {
+	ctx := context.Background()
+	f := seedImages(newFake())
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	block := make(chan struct{})
+	f.mu.Lock()
+	f.startBlock = block // the creation waits at the start of the container
+	f.mu.Unlock()
+	d, err := r.Create(WithLink(ctx, "old"), model.CreateDenRequest{Kind: model.KindShell})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := WithDeleteCheck(WithLink(ctx, "old"), func() error { return conflict("the link is back") })
+	if err := r.Delete(keep, d.ID); Code(err) != model.ErrConflict {
+		t.Errorf("delete that the check stops = %v", err)
+	}
+	// The link comes back after Delete canceled the creation: the den stays, and it does not look as if it still comes.
+	looks := 0
+	late := WithDeleteCheck(WithLink(ctx, "old"), func() error {
+		if looks++; looks == 1 {
+			return nil
+		}
+		return conflict("the link is back")
+	})
+	if err := r.Delete(late, d.ID); Code(err) != model.ErrConflict {
+		t.Errorf("delete that the second check stops = %v", err)
+	}
+	if rec := stored(t, r, d.ID); rec.State != model.StateError || rec.Error != msgCreationCanceled || rec.LinkID != "old" {
+		t.Fatalf("the den shows %s %q, link %q", rec.State, rec.Error, rec.LinkID)
+	}
+	close(block)
+}
+
+// A creation that the check keeps gets ready.
+func TestDeleteCheckLetsTheCreationEnd(t *testing.T) {
+	ctx := context.Background()
+	f := seedImages(newFake())
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	block := make(chan struct{})
+	f.mu.Lock()
+	f.startBlock = block
+	f.mu.Unlock()
+	d, err := r.Create(WithLink(ctx, "old"), model.CreateDenRequest{Kind: model.KindShell})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := WithDeleteCheck(WithLink(ctx, "old"), func() error { return conflict("the link is back") })
+	if err := r.Delete(keep, d.ID); Code(err) != model.ErrConflict {
+		t.Errorf("delete that the check stops = %v", err)
+	}
+	close(block)
+	waitState(t, r, d.ID, model.StateRunning)
+}
+
+// A removal of a link marks its dens, and the start deletes the marked ones. The mark stays while the den cannot go
+// (another engine is in use, or Knoll stops in the delete), and it ends with the record.
+func TestDeleteOfAMarkedDen(t *testing.T) {
+	ctx := context.Background()
+	type env struct {
+		r      *Runner
+		own    *fakeBackend
+		socket fakeSocket
+		home   string
+		id     string
+	}
+	setup := func(t *testing.T) env {
+		own, home := seedImages(newFake()), tempHome(t)
+		e := env{own: own, socket: newSocket(own), home: home}
+		e.r = newEngineTestRunner(t, home, twoEngines(nil, e.socket), Config{})
+		e.id = linkDen(t, e.r, "old", model.CreateDenRequest{Name: "dev"}).ID
+		if err := e.r.store.MarkRemoved(ctx, "old", []string{e.id}); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	marked := func(t *testing.T, e env) []string {
+		t.Helper()
+		uses, err := store.LinkUses(ctx, filepath.Join(e.home, "knoll.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, u := range uses {
+			ids = append(ids, u.Removed...)
+		}
+		return ids
+	}
+	// remove deletes the den as the server does.
+	remove := func(ctx context.Context, r *Runner, id string) error {
+		return r.Delete(WithDeleteCheck(WithReachableOnly(WithLink(ctx, "old")), func() error { return nil }), id)
+	}
+	t.Run("in another engine", func(t *testing.T) {
+		e := setup(t)
+		useEngine(t, e.r, e.socket, secondEngine())
+		wantDetail(t, "delete", remove(ctx, e.r, e.id), model.DetailEngineOther)
+		if got := marked(t, e); !slices.Equal(got, []string{e.id}) {
+			t.Fatalf("marks %v", got)
+		}
+		useEngine(t, e.r, e.socket, e.own)
+		if got := marked(t, e); !slices.Equal(got, []string{e.id}) {
+			t.Fatalf("marks after the engine is back: %v", got)
+		}
+		if err := remove(ctx, e.r, e.id); err != nil || !isGone(e.r, e.id) || e.own.count() != 0 {
+			t.Fatalf("delete in its engine = %v, containers %d", err, e.own.count())
+		}
+	})
+	t.Run("removed from Knoll only", func(t *testing.T) {
+		e := setup(t)
+		shellDen(t, e.r, "stay") // without a den, a list asks no engine
+		useEngine(t, e.r, e.socket, secondEngine())
+		if err := e.r.Forget(ctx, e.id); err != nil {
+			t.Fatal(err)
+		}
+		useEngine(t, e.r, e.socket, e.own)
+		if rec := stored(t, e.r, e.id); rec.LinkID != "" || len(marked(t, e)) != 0 {
+			t.Fatalf("the den came back with link %q, marks %v", rec.LinkID, marked(t, e))
+		}
+		if err := remove(ctx, e.r, e.id); Code(err) != model.ErrNotFound || e.own.count() != 2 {
+			t.Fatalf("delete with the old link = %v, containers %d", err, e.own.count())
+		}
+	})
+	t.Run("Knoll stops in the delete", func(t *testing.T) {
+		e := setup(t)
+		cctx, cancel := context.WithCancel(ctx)
+		e.own.mu.Lock()
+		e.own.onRemove = func() { cancel(); e.r.Close() }
+		e.own.mu.Unlock()
+		if err := remove(cctx, e.r, e.id); err == nil {
+			t.Fatal("the delete says that it is complete")
+		}
+		if got := marked(t, e); !slices.Equal(got, []string{e.id}) {
+			t.Fatalf("marks %v", got)
+		}
+		e.own.mu.Lock()
+		e.own.onRemove = nil
+		e.own.mu.Unlock()
+		r := newEngineTestRunner(t, e.home, twoEngines(nil, e.socket), Config{})
+		if err := remove(ctx, r, e.id); err != nil || !isGone(r, e.id) || e.own.count() != 0 {
+			t.Fatalf("delete after the next start = %v, containers %d", err, e.own.count())
+		}
+	})
+}
+
 // The delete of a removed link keeps a den whose engine does not answer: else its container comes back later
 // as a den of a link that nobody removes any more.
 func TestDeleteReachableOnly(t *testing.T) {

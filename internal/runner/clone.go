@@ -707,7 +707,9 @@ func (r *Runner) startCloneJob(ctx context.Context, clone store.Record, ports []
 	fn func(ctx context.Context, report func(*model.Progress), d *cloneData) error) (model.Job, error) {
 	raw, _ := json.Marshal(d)
 	row := store.Clone{ID: clone.ID, SourceID: run.source, Direction: store.CloneLocal, Phase: phaseStarted, Data: raw}
-	insert := func() error { return r.store.InsertClone(ctx, clone, ports, row) }
+	insert := func() error {
+		return r.cfg.LinkGate.Insert(clone.LinkID, func() error { return r.store.InsertClone(ctx, clone, ports, row) })
+	}
 	if run.node != "" {
 		// The clone record lives on the target node.
 		row.Direction = store.CloneOut

@@ -38,6 +38,7 @@ type fakeBackend struct {
 	calls      []string      // the Start ("start") and Stop ("stop") calls, in order
 	stopErr    error         // when set, Stop fails and changes nothing
 	inspectErr error         // when set, Inspect fails: the engine does not answer
+	onRemove   func()        // when set, runs in each Remove before the container goes
 	// Image ops: buildLines are the build output; with imageBlock set, a
 	// load or build sends its name to imageWaiting and waits for imageBlock
 	// to close or for its context. A blocked load has tagged its image.
@@ -568,6 +569,12 @@ func (f *fakeBackend) Stop(ctx context.Context, id string, _ time.Duration) erro
 }
 
 func (f *fakeBackend) Remove(_ context.Context, id string) error {
+	f.mu.Lock()
+	onRemove := f.onRemove
+	f.mu.Unlock()
+	if onRemove != nil {
+		onRemove()
+	}
 	f.mu.Lock()
 	if _, ok := f.conts[id]; !ok {
 		f.mu.Unlock()

@@ -220,7 +220,7 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 	r.clonesIn[rec.ID] = in
 	r.creating[rec.ID] = in.op
 	r.mu.Unlock()
-	err = r.store.InsertClone(ctx, rec, clonePorts(ports, cloneCreator(ctx)), row)
+	err = r.cfg.LinkGate.Insert(rec.LinkID, func() error { return r.store.InsertClone(ctx, rec, clonePorts(ports, cloneCreator(ctx)), row) })
 	if err == nil {
 		cloneRowStored(rec.ID)
 	}

@@ -54,6 +54,8 @@ type Config struct {
 	// Clones carries clones to other nodes through the relay of a link. Nil:
 	// a clone to another node answers 503 "this node has no relay link".
 	Clones CloneRelay
+	// LinkGate refuses new dens of the links that the server removes. Nil: it refuses none.
+	LinkGate *LinkGate
 }
 
 // Updater is the Knoll updater of the process that runs the runner.

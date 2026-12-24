@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -254,8 +255,11 @@ type fakeBackend struct {
 	lost        []model.LostLink
 	moved       []model.MoveDensRequest
 	deletedFrom []string
+	counted     [][]string // of each removal
 	updater     Updater
 	releases    Releases
+	// onDeleteProfile runs in each removal of the links of a profile.
+	onDeleteProfile func()
 }
 
 func (f *fakeBackend) Updater() Updater { return f.updater }
@@ -289,9 +293,10 @@ func (f *fakeBackend) SetLinkURL(_ context.Context, id, relayURL string) (model.
 	}
 	return model.NodeLink{}, NotFound("no link %q", id)
 }
-func (f *fakeBackend) DeleteLink(_ context.Context, id string) error {
+func (f *fakeBackend) DeleteLink(_ context.Context, id string, counted []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.counted = append(f.counted, counted)
 	for i, l := range f.links {
 		if l.ID == id {
 			f.links = append(f.links[:i], f.links[i+1:]...)
@@ -310,10 +315,14 @@ func (f *fakeBackend) MoveLinkDens(_ context.Context, id string, req model.MoveD
 	}
 	return 0, NotFound("no lost link %q", id)
 }
-func (f *fakeBackend) DeleteProfileLinks(_ context.Context, profile string) error {
+func (f *fakeBackend) DeleteProfileLinks(_ context.Context, profile string, counted []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletedFrom = append(f.deletedFrom, profile)
+	f.counted = append(f.counted, counted)
+	if f.onDeleteProfile != nil {
+		f.onDeleteProfile()
+	}
 	return nil
 }
 
@@ -549,6 +558,53 @@ func TestProfileLoginForms(t *testing.T) {
 	}
 }
 
+// The user can sign in again with the same name while the removal of the profile still deletes dens. The removal
+// ends the old session and keeps the new profile.
+func TestSignInDuringTheRemovalOfAProfile(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(p *profiles.Entry, other string)
+		stays  bool
+	}{
+		{"a new session", func(p *profiles.Entry, _ string) { p.Session = "s2" }, true},
+		{"another relay", func(p *profiles.Entry, other string) { p.RelayURL = other }, true},
+		{"the same sign-in with another team", func(p *profiles.Entry, _ string) { p.Team = "t2" }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			fr, other := newFakeRelay(t, "s1", nil), newFakeRelay(t, "s1", nil)
+			e.addProfile("dev", fr, "s1")
+			ps, err := profiles.Open(e.home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now, err := ps.Get("dev")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.change(&now, other.srv.URL)
+			e.b.onDeleteProfile = func() {
+				if err := ps.Put(now); err != nil {
+					t.Error(err)
+				}
+			}
+			if code, body := e.do("DELETE", "/api/v1/profiles/dev", nil, nil); code != 204 {
+				t.Fatalf("delete: %d %s", code, body)
+			}
+			if n := fr.logouts.Load(); n != 1 || other.logouts.Load() != 0 {
+				t.Errorf("logouts %d, on the other relay %d", n, other.logouts.Load())
+			}
+			got, err := ps.Get("dev")
+			if c.stays && (err != nil || got.Session != now.Session || got.RelayURL != now.RelayURL) {
+				t.Fatalf("the new profile: %v", err)
+			}
+			if !c.stays && !errors.Is(err, profiles.ErrNotFound) {
+				t.Fatalf("the profile is still there: %v", err)
+			}
+		})
+	}
+}
+
 func TestLostLinksEndpoints(t *testing.T) {
 	e := newEnv(t)
 	if code, body := e.do("GET", "/api/v1/lost-links", nil, nil); code != 200 || body != "[]\n" {
@@ -582,6 +638,26 @@ func TestProfileRelayPathNames(t *testing.T) {
 		if code, _ := e.do("GET", "/api/v1/profiles/"+url.PathEscape(name)+"/relay/healthz", nil, nil); code != 404 {
 			t.Errorf("profile %q: a path outside /api/v1/ gives %d", name, code)
 		}
+	}
+}
+
+// Without the query, the backend must know that the client did not count. An empty query means "no den".
+func TestRemovalPassesTheCountedDens(t *testing.T) {
+	e := newEnv(t)
+	for _, q := range []string{"", "?dens=", "?dens=a,b", "?dens=a%2Cb"} {
+		e.do("DELETE", "/api/v1/links/nope"+q, nil, nil)
+	}
+	// A list that does not parse is not "no list": that would delete all dens.
+	e.addProfile("p", newFakeRelay(t, "s1", nil), "s1")
+	for _, path := range []string{"links/l1", "profiles/p"} {
+		for _, q := range []string{"?dens=a;b", "?dens=%zz", "?x=%zz"} {
+			if code, body := e.do("DELETE", "/api/v1/"+path+q, nil, nil); code != 400 {
+				t.Errorf("%s%s = %d %s", path, q, code, body)
+			}
+		}
+	}
+	if got := fmt.Sprintf("%q %v", e.b.counted, e.b.counted[0] == nil); got != `[[] [""] ["a" "b"] ["a" "b"]] true` {
+		t.Fatalf("counted %s", got)
 	}
 }
 
