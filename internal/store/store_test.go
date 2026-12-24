@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func TestNamesAreUnique(t *testing.T) {
 	}
 }
 
-func TestCountLink(t *testing.T) {
+func TestLinkDens(t *testing.T) {
 	s, path := openTemp(t)
 	ctx := context.Background()
 	for id, link := range map[string]string{"aaaaaaaaaaaa": "l1", "bbbbbbbbbbbb": "l1", "cccccccccccc": "l2", "dddddddddddd": ""} {
@@ -102,8 +103,8 @@ func TestCountLink(t *testing.T) {
 	}
 	count := func(link string, want int) {
 		t.Helper()
-		if n, err := CountLink(ctx, path, link); err != nil || n != want {
-			t.Fatalf("dens of %s = %d, %v; want %d", link, n, err, want)
+		if ids, err := LinkDens(ctx, path, link); err != nil || ids == nil || len(ids) != want {
+			t.Fatalf("dens of %s = %#v, %v; want %d", link, ids, err, want)
 		}
 	}
 	count("l1", 2) // while a runner has the database open
@@ -113,8 +114,8 @@ func TestCountLink(t *testing.T) {
 	count("l3", 0)
 
 	missing := filepath.Join(filepath.Dir(path), "missing.db")
-	if _, err := CountLink(ctx, missing, "l1"); err == nil {
-		t.Fatal("a missing database gives a count")
+	if _, err := LinkDens(ctx, missing, "l1"); err == nil {
+		t.Fatal("a missing database gives a list")
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("the count created the database: %v", err)
@@ -264,7 +265,8 @@ func TestTouchSetsLastActiveAtAndUpdateKeepsIt(t *testing.T) {
 	}
 }
 
-// LinkUses reads the links of the dens without a runner, also from a file of an older Knoll without removed_links.
+// LinkUses reads the links of the dens without a runner, also from a file of an older Knoll without link_removed.
+// Only a den that was named in the removal of its link has the proof.
 func TestLinkUses(t *testing.T) {
 	ctx := context.Background()
 	s, path := openTemp(t)
@@ -276,36 +278,41 @@ func TestLinkUses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for range 2 {
-		if err := s.AddRemovedLink(ctx, "l2"); err != nil {
-			t.Fatal(err)
+	l1, l2 := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}, []string{"cccccccccccc"}
+	want := func(when string, uses ...LinkUse) {
+		t.Helper()
+		if got, err := LinkUses(ctx, path); err != nil || !reflect.DeepEqual(got, uses) {
+			t.Fatalf("%s: uses %+v, %v; want %+v", when, got, err, uses)
 		}
 	}
-	uses, err := LinkUses(ctx, path)
-	if err != nil || len(uses) != 2 || uses[0] != (LinkUse{"l1", 2, false}) || uses[1] != (LinkUse{"l2", 1, true}) {
-		t.Fatalf("uses %+v, %v", uses, err)
-	}
-	if err := s.EndRemovedLink(ctx, "l2"); err != nil {
+	// A den of another link, and one that is gone, get no proof.
+	if err := s.MarkRemoved(ctx, "l1", []string{"aaaaaaaaaaaa", "cccccccccccc", "dddddddddddd", "eeeeeeeeeeee"}); err != nil {
 		t.Fatal(err)
 	}
-	if ids, err := s.RemovedLinks(ctx); err != nil || len(ids) != 1 {
-		t.Fatalf("a den of l2 is there, rows %v, %v", ids, err)
-	}
-	if err := s.Delete(ctx, "cccccccccccc"); err != nil {
+	want("removed with one den", LinkUse{"l1", l1, l1[:1]}, LinkUse{"l2", l2, nil})
+	r, err := s.Get(ctx, "aaaaaaaaaaaa")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EndRemovedLink(ctx, "l2"); err != nil {
+	if err := s.Update(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	if ids, err := s.RemovedLinks(ctx); err != nil || len(ids) != 0 {
-		t.Fatalf("rows %v, %v", ids, err)
-	}
-	if _, err := s.db.Exec(`DROP TABLE removed_links`); err != nil {
+	if err := s.MarkRemoved(ctx, "l1", l1[1:]); err != nil {
 		t.Fatal(err)
 	}
-	if uses, err := LinkUses(ctx, path); err != nil || len(uses) != 1 || uses[0] != (LinkUse{"l1", 2, false}) {
-		t.Fatalf("uses of an old file %+v, %v", uses, err)
+	want("removed again with the other den", LinkUse{"l1", l1, l1}, LinkUse{"l2", l2, nil})
+	if err := s.MoveLink(ctx, "l1", "l2", l1[:1]); err != nil {
+		t.Fatal(err)
 	}
+	want("one den moved", LinkUse{"l1", l1[1:], l1[1:]}, LinkUse{"l2", []string{"aaaaaaaaaaaa", "cccccccccccc"}, nil})
+	if err := s.ClearRemoved(ctx, "l1"); err != nil {
+		t.Fatal(err)
+	}
+	want("the link is back", LinkUse{"l1", l1[1:], nil}, LinkUse{"l2", []string{"aaaaaaaaaaaa", "cccccccccccc"}, nil})
+	if _, err := s.db.Exec(`ALTER TABLE dens DROP COLUMN link_removed`); err != nil {
+		t.Fatal(err)
+	}
+	want("an old file", LinkUse{"l1", l1[1:], nil}, LinkUse{"l2", []string{"aaaaaaaaaaaa", "cccccccccccc"}, nil})
 	if uses, err := LinkUses(ctx, path+".none"); err != nil || uses != nil {
 		t.Fatalf("uses of a missing file %+v, %v", uses, err)
 	}

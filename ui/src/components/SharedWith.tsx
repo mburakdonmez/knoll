@@ -86,9 +86,15 @@ export function SharedWith() {
         confirmLabel="Stop sharing and delete its dens"
         danger
         typedConfirm={removing?.team_name || undefined}
+        blocked={dens.loading ? 'Knoll counts the dens of this link' : undefined}
         onClose={() => setRemoving(null)}
         onConfirm={async () => {
-          await client.removeLink(removing!.id)
+          try {
+            await client.removeLink(removing!.id, removingDens ?? null)
+          } catch (e) {
+            dens.reload() // the link can have new dens
+            throw e
+          }
           links.reload()
         }}
       >

@@ -305,8 +305,9 @@ export class ApiClient {
   useProfile(name: string) {
     return this.request<Profile>('POST', `/api/v1/profiles/${seg(name)}/use`)
   }
-  removeProfile(name: string) {
-    return this.request<void>('DELETE', `/api/v1/profiles/${seg(name)}`, { timeoutMs: 60_000 })
+  /** counted: see removeLink. */
+  removeProfile(name: string, counted: string[] | null) {
+    return this.request<void>('DELETE', `/api/v1/profiles/${seg(name)}${densQuery(counted)}`, { timeoutMs: 60_000 })
   }
   async links(signal?: AbortSignal) {
     return (await this.request<NodeLink[] | null>('GET', '/api/v1/links', { signal })) ?? []
@@ -318,8 +319,9 @@ export class ApiClient {
   setLinkUrl(id: string, relayUrl: string) {
     return this.request<NodeLink>('PATCH', `/api/v1/links/${seg(id)}`, { body: { relay_url: relayUrl }, timeoutMs: 60_000 })
   }
-  removeLink(id: string) {
-    return this.request<void>('DELETE', `/api/v1/links/${seg(id)}`, { timeoutMs: 60_000 })
+  /** counted: the ids of the dens that the user saw. With another den the hub answers 409 and removes nothing. null: not known. */
+  removeLink(id: string, counted: string[] | null) {
+    return this.request<void>('DELETE', `/api/v1/links/${seg(id)}${densQuery(counted)}`, { timeoutMs: 60_000 })
   }
   async lostLinks(signal?: AbortSignal) {
     return (await this.request<LostLink[] | null>('GET', '/api/v1/lost-links', { signal })) ?? []
@@ -544,6 +546,7 @@ export class ApiClient {
 }
 
 const seg = encodeURIComponent
+const densQuery = (ids: string[] | null) => (ids ? `?dens=${seg(ids.join(','))}` : '')
 
 function nodePath(nodeId: string) {
   return `/api/v1/nodes/${seg(nodeId)}/api/v1`

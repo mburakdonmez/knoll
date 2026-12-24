@@ -613,8 +613,9 @@ export interface NodeLink {
 export interface LostLink {
   id: string
   dens: number
-  /** The user removed the link: the next start of Knoll with the engine of the dens deletes them. */
-  removed?: boolean
+  den_ids?: string[]
+  /** The user removed the link with this many of its dens: the next start of Knoll with their engine deletes them. */
+  removed_dens?: number
 }
 
 export interface LinkRequest {

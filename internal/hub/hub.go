@@ -39,14 +39,15 @@ type Backend interface {
 	CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error)
 	// SetLinkURL moves a link to a new URL of its relay and keeps its dens.
 	SetLinkURL(ctx context.Context, id, relayURL string) (model.NodeLink, error)
-	// DeleteLink removes a link and deletes its dens. For a lost link it deletes only the dens.
-	DeleteLink(ctx context.Context, id string) error
+	// DeleteLink removes a link and deletes its dens. For a lost link it deletes only the dens. counted are the
+	// ids of the dens that the caller counted: with another den it changes nothing. nil: the caller did not count.
+	DeleteLink(ctx context.Context, id string, counted []string) error
 	// LostLinks are the link ids that dens have and config.json does not have.
 	LostLinks(ctx context.Context) ([]model.LostLink, error)
 	// MoveLinkDens moves all dens of a lost link and returns their number.
 	MoveLinkDens(ctx context.Context, id string, req model.MoveDensRequest) (int, error)
-	// DeleteProfileLinks deletes the links that the profile created.
-	DeleteProfileLinks(ctx context.Context, profile string) error
+	// DeleteProfileLinks deletes the links that the profile created. counted: as for DeleteLink.
+	DeleteProfileLinks(ctx context.Context, profile string, counted []string) error
 	// Updater serves /api/v1/updates; nil when this process does not update.
 	Updater() Updater
 	// Releases reads the releases for nodes that cannot; nil when this process does not update.
@@ -183,7 +184,11 @@ func New(cfg Config) (*Hub, error) {
 		h.respond(w, func() (any, error) { return h.b.SetLinkURL(r.Context(), r.PathValue("id"), p.RelayURL) })
 	})
 	h.mux.HandleFunc("DELETE /api/v1/links/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if err := h.b.DeleteLink(r.Context(), r.PathValue("id")); err != nil {
+		counted, err := countedDens(r)
+		if err == nil {
+			err = h.b.DeleteLink(r.Context(), r.PathValue("id"), counted)
+		}
+		if err != nil {
 			h.writeErr(w, err)
 			return
 		}

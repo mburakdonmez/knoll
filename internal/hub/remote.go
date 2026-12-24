@@ -345,6 +345,19 @@ func (h *Hub) handleUse(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// countedDens is the query dens=<id>,<id> of a removal: the dens that the client counted. Empty: no den. nil:
+// without the query, the client did not count.
+func countedDens(r *http.Request) ([]string, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery) // r.URL.Query drops a bad list, and then all dens would go
+	if err != nil {
+		return nil, BadRequest("nothing is removed: the query of the request is not valid: %v", err)
+	}
+	if !q.Has("dens") {
+		return nil, nil
+	}
+	return strings.Split(q.Get("dens"), ","), nil // [""] for no den
+}
+
 // handleDeleteProfile logs out on the relay, deletes the links the profile
 // created and forgets it.
 func (h *Hub) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
@@ -354,13 +367,18 @@ func (h *Hub) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		h.writeErr(w, err)
 		return
 	}
-	if err := h.b.DeleteProfileLinks(r.Context(), name); err != nil {
+	counted, err := countedDens(r)
+	if err == nil {
+		err = h.b.DeleteProfileLinks(r.Context(), name, counted)
+	}
+	if err != nil {
 		h.writeErr(w, err)
 		return
 	}
 	if !strings.HasPrefix(e.Session, "wt_") {
 		if api, err := h.api(e.RelayURL, e.Session); err == nil {
-			ctx, cancel := context.WithTimeout(r.Context(), relayTimeout)
+			// The links are gone: a client that leaves now must not keep the session alive.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), relayTimeout)
 			var ae *tunnel.APIError
 			if err := api.Logout(ctx); err != nil && !(errors.As(err, &ae) && ae.Status == http.StatusUnauthorized) {
 				h.log.Warn("relay logout", "profile", name, "err", err)
@@ -368,7 +386,8 @@ func (h *Hub) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 			cancel()
 		}
 	}
-	if err := h.profiles.Remove(name); err != nil {
+	// The deletes of the dens can take long: the user can have signed in again with the same name.
+	if err := h.profiles.RemoveSignIn(e); err != nil {
 		h.writeErr(w, err)
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -54,9 +55,12 @@ func startAt(t *testing.T, home string) *Server {
 	cfg.Listen = anyPort
 	cfg.Relay.SecretsStore = "file:plain"
 	s := start(t, cfg)
-	s.deleteOrphans(context.Background())
+	s.waitForCleanup()
 	return s
 }
+
+// waitForCleanup waits until the start deleted the dens of removed links.
+func (s *Server) waitForCleanup() { <-s.cleaned }
 
 func (d linkedDen) has(id string) bool {
 	n := d.nodes.last()
@@ -125,7 +129,7 @@ func TestStartKeepsDensOfALostLink(t *testing.T) {
 func TestRemovalDeletesDens(t *testing.T) {
 	t.Run("without a server", func(t *testing.T) {
 		d := newLinkedDen(t)
-		if err := RemoveLink(context.Background(), d.home, false, d.l.ID); err != nil {
+		if err := RemoveLink(context.Background(), d.home, false, d.l.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !d.has(d.den) {
@@ -187,10 +191,10 @@ func TestDamagedLinkEntriesDeleteNoDen(t *testing.T) {
 			for _, path := range []string{"/api/v1/profiles/p1", "/api/v1/links/host", "/api/v1/links/" + d.l.ID} {
 				do(t, "DELETE", u+path, tok, nil, nil)
 			}
-			_ = s.DeleteLink(context.Background(), "")
+			_ = s.DeleteLink(context.Background(), "", nil)
 			s.Close()
 			for _, id := range []string{"", HostLinkID, d.l.ID} {
-				_ = RemoveLink(context.Background(), d.home, false, id)
+				_ = RemoveLink(context.Background(), d.home, false, id, nil)
 			}
 			for _, id := range []string{"local0000000", "host00000000", d.den} {
 				if !d.has(id) {
@@ -342,14 +346,14 @@ func TestMigrateStopsBetweenWrites(t *testing.T) {
 		if lost, err := LostLinks(ctx, home); err != nil || len(lost) != 0 {
 			t.Fatalf("lost links %+v, %v", lost, err)
 		}
-		if err := RemoveLink(ctx, home, false, "nope"); err == nil {
+		if err := RemoveLink(ctx, home, false, "nope", nil); err == nil {
 			t.Fatal("removed an unknown link")
 		}
 		checkMigrated(t, home, den)
 
 		home, den = phase1Home(t)
 		saveFirst(t, home)
-		if err := RemoveLink(ctx, home, false, "first"); err != nil {
+		if err := RemoveLink(ctx, home, false, "first", nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := denLink(t, home, den); got != "first" {
@@ -369,15 +373,16 @@ func TestMigrateStopsBetweenWrites(t *testing.T) {
 	})
 }
 
-// removals are the rows of removed_links.
+// removals are the dens that have the proof of a removal.
 func (d linkedDen) removals(t *testing.T) []string {
 	t.Helper()
-	var ids []string
-	if err := withStore(d.home, func(st *store.Store) (err error) {
-		ids, err = st.RemovedLinks(context.Background())
-		return err
-	}); err != nil {
+	uses, err := store.LinkUses(context.Background(), dbPath(d.home))
+	if err != nil {
 		t.Fatal(err)
+	}
+	var ids []string
+	for _, u := range uses {
+		ids = append(ids, u.Removed...)
 	}
 	return ids
 }
@@ -402,8 +407,8 @@ func (d linkedDen) loseLink(t *testing.T) {
 }
 
 const (
-	noNewRow = `CREATE TRIGGER stop BEFORE INSERT ON removed_links BEGIN SELECT RAISE(ABORT, 'stop'); END`
-	noRowGo  = `CREATE TRIGGER stop BEFORE DELETE ON removed_links BEGIN SELECT RAISE(ABORT, 'stop'); END`
+	noNewProof = `CREATE TRIGGER stop BEFORE UPDATE OF link_removed ON dens WHEN NEW.link_removed<>0 BEGIN SELECT RAISE(ABORT, 'stop'); END`
+	noProofGo  = `CREATE TRIGGER stop BEFORE UPDATE OF link_removed ON dens WHEN NEW.link_removed=0 BEGIN SELECT RAISE(ABORT, 'stop'); END`
 )
 
 // config.json comes first, the proof second. A removal that fails or stops leaves no proof for a link that is
@@ -433,12 +438,12 @@ func TestRemovalStopsBetweenWrites(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newLinkedDen(t)
-			execDB(t, d.home, noRowGo) // knoll.db can fail too, so nothing can take a row back
+			execDB(t, d.home, noProofGo) // knoll.db can fail too, so nothing can take a proof back
 			undo := block(t, d.home)
-			err := RemoveLink(ctx, d.home, false, d.l.ID)
+			err := RemoveLink(ctx, d.home, false, d.l.ID, nil)
 			undo()
 			if err == nil || !d.hasLink(t) || len(d.removals(t)) != 0 {
-				t.Fatalf("remove = %v, link there: %v, rows %v", err, d.hasLink(t), d.removals(t))
+				t.Fatalf("remove = %v, link there: %v, proofs %v", err, d.hasLink(t), d.removals(t))
 			}
 			d.loseLink(t)
 			startAt(t, d.home)
@@ -453,8 +458,8 @@ func TestRemovalStopsBetweenWrites(t *testing.T) {
 	}
 	t.Run("no proof, without a server", func(t *testing.T) {
 		d := newLinkedDen(t)
-		execDB(t, d.home, noNewRow)
-		if err := RemoveLink(ctx, d.home, false, d.l.ID); err == nil || !strings.Contains(err.Error(), again(d.l.ID)) {
+		execDB(t, d.home, noNewProof)
+		if err := RemoveLink(ctx, d.home, false, d.l.ID, nil); err == nil || !strings.Contains(err.Error(), again(d.l.ID)) {
 			t.Fatalf("remove = %v", err)
 		}
 		startAt(t, d.home).Close()
@@ -462,7 +467,7 @@ func TestRemovalStopsBetweenWrites(t *testing.T) {
 			t.Fatalf("link there: %v, den there: %v", d.hasLink(t), d.has(d.den))
 		}
 		execDB(t, d.home, `DROP TRIGGER stop`)
-		if err := RemoveLink(ctx, d.home, false, d.l.ID); err != nil {
+		if err := RemoveLink(ctx, d.home, false, d.l.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		startAt(t, d.home)
@@ -473,8 +478,8 @@ func TestRemovalStopsBetweenWrites(t *testing.T) {
 	t.Run("no proof, with a server", func(t *testing.T) {
 		d := newLinkedDen(t)
 		s := startAt(t, d.home)
-		execDB(t, d.home, noNewRow)
-		if err := s.DeleteLink(ctx, d.l.ID); err != nil {
+		execDB(t, d.home, noNewProof)
+		if err := s.DeleteLink(ctx, d.l.ID, nil); err != nil {
 			t.Fatalf("all dens are gone, but the removal gave %v", err)
 		}
 		if d.hasLink(t) || d.has(d.den) {
@@ -484,18 +489,18 @@ func TestRemovalStopsBetweenWrites(t *testing.T) {
 	t.Run("no proof, with a server, and a den stays", func(t *testing.T) {
 		d := newLinkedDen(t)
 		s := startAt(t, d.home)
-		execDB(t, d.home, noNewRow)
+		execDB(t, d.home, noNewProof)
 		d.nodes.last().down = true
-		if err := s.DeleteLink(ctx, d.l.ID); err == nil || !strings.Contains(err.Error(), again(d.l.ID)) {
+		if err := s.DeleteLink(ctx, d.l.ID, nil); err == nil || !strings.Contains(err.Error(), again(d.l.ID)) {
 			t.Fatalf("remove = %v", err)
 		}
 		if d.hasLink(t) || !d.has(d.den) || len(d.removals(t)) != 0 {
 			t.Fatalf("link there: %v, den there: %v, rows %v", d.hasLink(t), d.has(d.den), d.removals(t))
 		}
 	})
-	t.Run("a restored file has the link of a row", func(t *testing.T) {
+	t.Run("a restored file has the link of a proof", func(t *testing.T) {
 		d := newLinkedDen(t)
-		if err := addRemovedLink(ctx, d.home, d.l.ID); err != nil {
+		if err := markRemoved(ctx, d.home, d.l.ID, []string{d.den}); err != nil {
 			t.Fatal(err)
 		}
 		startAt(t, d.home)
@@ -525,7 +530,7 @@ func TestRestoreDuringTheCleanup(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := RemoveLink(context.Background(), d.home, false, d.l.ID); err != nil {
+			if err := RemoveLink(context.Background(), d.home, false, d.l.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			n.onDelete = func() { os.WriteFile(configfile.Path(d.home), back(saved), 0o600) }
@@ -546,7 +551,7 @@ func TestRemovalWaitsForTheRuntime(t *testing.T) {
 	check := func(t *testing.T, d linkedDen) {
 		t.Helper()
 		lost, err := LostLinks(ctx, d.home)
-		if err != nil || len(lost) != 1 || lost[0] != (model.LostLink{ID: d.l.ID, Dens: 1, Removed: true}) || !d.has(d.den) {
+		if err != nil || len(lost) != 1 || !reflect.DeepEqual(lost[0], model.LostLink{ID: d.l.ID, Dens: 1, DenIDs: []string{d.den}, RemovedDens: 1}) || !d.has(d.den) {
 			t.Fatalf("lost links %+v, %v, den there: %v", lost, err, d.has(d.den))
 		}
 		startAt(t, d.home)
@@ -558,7 +563,7 @@ func TestRemovalWaitsForTheRuntime(t *testing.T) {
 		d := newLinkedDen(t)
 		s := startAt(t, d.home)
 		d.nodes.last().down = true
-		if err := s.DeleteLink(ctx, d.l.ID); err != nil {
+		if err := s.DeleteLink(ctx, d.l.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		s.Close()
@@ -568,7 +573,7 @@ func TestRemovalWaitsForTheRuntime(t *testing.T) {
 		d := newLinkedDen(t)
 		s := startAt(t, d.home)
 		d.nodes.last().other = true
-		if err := s.DeleteLink(ctx, d.l.ID); err != nil {
+		if err := s.DeleteLink(ctx, d.l.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		s.Close()
@@ -579,7 +584,7 @@ func TestRemovalWaitsForTheRuntime(t *testing.T) {
 		cfg := Defaults(d.home)
 		cfg.Listen, cfg.NoRunner = anyPort, true
 		s := start(t, cfg)
-		if err := s.DeleteLink(ctx, d.l.ID); err != nil {
+		if err := s.DeleteLink(ctx, d.l.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		s.Close()
@@ -593,7 +598,7 @@ func TestRemovalWaitsForTheRuntime(t *testing.T) {
 		}
 		s := startAt(t, d.home)
 		d.nodes.last().down = true
-		if err := s.DeleteLink(ctx, d.l.ID); err != nil {
+		if err := s.DeleteLink(ctx, d.l.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(configfile.Path(d.home), saved, 0o600); err != nil {
@@ -611,13 +616,13 @@ func TestDeleteLostLink(t *testing.T) {
 	t.Run("without a server", func(t *testing.T) {
 		d := newLinkedDen(t)
 		d.loseLink(t)
-		if err := RemoveLink(ctx, d.home, false, "nope"); err == nil || !strings.Contains(err.Error(), "no link") {
+		if err := RemoveLink(ctx, d.home, false, "nope", nil); err == nil || !strings.Contains(err.Error(), "no link") {
 			t.Fatalf("remove of an unknown link = %v", err)
 		}
-		if lost, err := LostLinks(ctx, d.home); err != nil || len(lost) != 1 || lost[0] != (model.LostLink{ID: d.l.ID, Dens: 1}) {
+		if lost, err := LostLinks(ctx, d.home); err != nil || len(lost) != 1 || !reflect.DeepEqual(lost[0], model.LostLink{ID: d.l.ID, Dens: 1, DenIDs: []string{d.den}}) {
 			t.Fatalf("lost links %+v, %v", lost, err)
 		}
-		if err := RemoveLink(ctx, d.home, false, d.l.ID); err != nil {
+		if err := RemoveLink(ctx, d.home, false, d.l.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		startAt(t, d.home)
@@ -638,7 +643,7 @@ func TestDeleteLostLink(t *testing.T) {
 		if code := callAs(t, sess, "GET", "/api/v1/lost-links", map[string]string{"X-Knoll-User": "u-s1", "X-Knoll-Link-Owner": "u-s1"}, nil, nil); code != 404 {
 			t.Fatalf("lost links through the relay = %d", code)
 		}
-		if err := s.deleteKnownLink(ctx, d.l.ID); err == nil || !d.has(d.den) {
+		if _, err := s.beginKnownRemoval(d.l.ID); err == nil || !d.has(d.den) {
 			t.Fatalf("a caller of the relay deletes a lost link = %v, den there: %v", err, d.has(d.den))
 		}
 		// A start with secrets needs the relay of the link: the error tells the way out.
@@ -672,7 +677,7 @@ func TestMoveLostLink(t *testing.T) {
 		t.Fatalf("move of a link in config.json = %d", code)
 	}
 	d.nodes.last().down = true
-	if err := s.DeleteLink(context.Background(), d.l.ID); err != nil { // a removal that waits
+	if err := s.DeleteLink(context.Background(), d.l.ID, nil); err != nil { // a removal that waits
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -694,7 +699,7 @@ func TestMoveLostLink(t *testing.T) {
 	// A move that fails changes nothing: the removal still waits.
 	n := d.nodes.last()
 	n.moveErr = &runner.Error{Code: model.ErrConflict, Message: "a den runs"}
-	if code, _ := move(d.l.ID, model.MoveDensRequest{To: d.other.ID}); code != 409 || !slices.Equal(d.removals(t), []string{d.l.ID}) {
+	if code, _ := move(d.l.ID, model.MoveDensRequest{To: d.other.ID}); code != 409 || !slices.Equal(d.removals(t), []string{d.den}) {
 		t.Fatalf("a refused move = %d, rows %v", code, d.removals(t))
 	}
 	n.moveErr = nil

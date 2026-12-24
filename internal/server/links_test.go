@@ -42,6 +42,8 @@ type linkRelay struct {
 	logouts   int
 	sessions  chan *yamux.Session
 	meDown    atomic.Bool // GET /api/v1/me answers 503
+	// onDelete runs before the relay forgets a node. false: the relay does not forget it, and answers 500.
+	onDelete atomic.Pointer[func(*http.Request) bool]
 }
 
 func newLinkRelay(t *testing.T, session, team, code string) *linkRelay {
@@ -104,6 +106,10 @@ func newLinkRelay(t *testing.T, session, team, code string) *linkRelay {
 		json.NewEncoder(w).Encode(model.RegisterNodeResponse{NodeID: req.NodeID, NodeToken: tok, TeamID: fr.team.ID, TeamName: fr.team.Name, OwnerID: owner})
 	})
 	mux.HandleFunc("DELETE /api/v1/nodes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if f := fr.onDelete.Load(); f != nil && !(*f)(r) {
+			http.Error(w, `{"error":{"code":"internal"}}`, 500)
+			return
+		}
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		fr.mu.Lock()
 		defer fr.mu.Unlock()
@@ -390,13 +396,13 @@ func TestOfflineLinks(t *testing.T) {
 	call(t, sess, "POST", "/api/v1/dens", &b)
 	s.Close()
 
-	if err := RemoveLink(context.Background(), home, false, l.ID); err != nil {
+	if err := RemoveLink(context.Background(), home, false, l.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := r1.deletedNodes(); len(got) != 1 {
 		t.Fatalf("unregistrations %v", got)
 	}
-	if err := RemoveLink(context.Background(), home, false, l.ID); err == nil {
+	if err := RemoveLink(context.Background(), home, false, l.ID, nil); err == nil {
 		t.Fatal("removing a missing link succeeded")
 	}
 	cfg.Listen = anyPort
@@ -434,7 +440,7 @@ func TestOfflineSignOutKeepsLinksAndDens(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = start(t, cfg)
-	s.deleteOrphans(context.Background())
+	s.waitForCleanup()
 	n := nodes.last()
 	n.mu.Lock()
 	defer n.mu.Unlock()

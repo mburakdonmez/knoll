@@ -305,9 +305,7 @@ func confirmSignOut(ctx context.Context, cmd *cobra.Command, hub *apiclient.Clie
 		warning = fmt.Sprintf("Knoll cannot read the node links of this machine (%v), so the number of dens is not known. ", visibleError{err}) +
 			deletesDens("all dens of the links of "+of, "them")
 	} else if warning = counted.warning(); warning == "" {
-		if len(names) == 1 {
-			return nil, nil // the sign-out follows at once
-		}
+		counted.fresh = len(names) == 1 // the sign-out follows at once
 		return counted, nil
 	}
 	return counted, confirm(cmd, false, warning+"This also removes all links of "+of+", so this machine leaves their teams. "+question)
@@ -317,6 +315,26 @@ func confirmSignOut(ctx context.Context, cmd *cobra.Command, hub *apiclient.Clie
 type signOutLinks struct {
 	links []model.NodeLink
 	dens  map[string][]string
+	fresh bool // check does not read the links again
+}
+
+// densOf are the ids of the dens of all links of the profile, or nil when they are not known.
+func (s *signOutLinks) densOf(profile string) []string {
+	if s == nil {
+		return nil
+	}
+	ids := []string{}
+	for _, l := range s.links {
+		if l.Profile != profile {
+			continue
+		}
+		dens, ok := s.dens[l.ID]
+		if !ok {
+			return nil
+		}
+		ids = append(ids, dens...)
+	}
+	return ids
 }
 
 func readSignOutLinks(ctx context.Context, hub *apiclient.Client, names []string) (*signOutLinks, error) {
@@ -325,7 +343,7 @@ func readSignOutLinks(ctx context.Context, hub *apiclient.Client, names []string
 		return nil, err
 	}
 	links = linksOf(links, names)
-	return &signOutLinks{links, linkDens(ctx, hub, links)}, nil
+	return &signOutLinks{links: links, dens: linkDens(ctx, hub, links)}, nil
 }
 
 // linksOf keeps the links that belong to one of these profiles.
@@ -372,7 +390,7 @@ func (s *signOutLinks) warning() string {
 // check fails when the hub now has a link or a den of the profile that the command did not count: someone can
 // add one while the question is open or while another profile goes. s is nil when there is nothing to compare.
 func (s *signOutLinks) check(ctx context.Context, hub *apiclient.Client, profile string) error {
-	if s == nil {
+	if s == nil || s.fresh {
 		return nil
 	}
 	now, err := readSignOutLinks(ctx, hub, []string{profile})
@@ -381,7 +399,7 @@ func (s *signOutLinks) check(ctx context.Context, hub *apiclient.Client, profile
 	}
 	for _, l := range now.links {
 		if !slices.ContainsFunc(s.links, func(o model.NodeLink) bool { return o.ID == l.ID }) {
-			return fmt.Errorf("the profile is not removed: %s is new, and the command did not ask about it. Run the command again", profileLinkName(l))
+			return fmt.Errorf("the profile is not removed: %s is new, and the command did not ask about it. Run the command again, or add --yes to delete all dens of the profile", profileLinkName(l))
 		}
 		counted, ok := s.dens[l.ID]
 		if !ok {
@@ -392,7 +410,7 @@ func (s *signOutLinks) check(ctx context.Context, hub *apiclient.Client, profile
 			return fmt.Errorf("the profile is not removed: Knoll cannot count the dens of %s again. Run the command again", profileLinkName(l))
 		}
 		if slices.ContainsFunc(dens, func(id string) bool { return !slices.Contains(counted, id) }) {
-			return fmt.Errorf("the profile is not removed: %s has a new den, and the command did not ask about it. Run the command again", profileLinkName(l))
+			return fmt.Errorf("the profile is not removed: %s has a new den, and the command did not ask about it. Run the command again, or add --yes to delete all dens of the profile", profileLinkName(l))
 		}
 	}
 	return nil
@@ -425,16 +443,19 @@ func printKeptLinks(cmd *cobra.Command, names []string) error {
 // does it, so it also deletes the node links that the profile created, with their dens.
 // counted is the result of confirmSignOut. Each profile needs a new check, because the profile before it can take long.
 func signOut(ctx context.Context, hub *apiclient.Client, store *profiles.Store, p profiles.Entry, counted *signOutLinks) error {
+	if ctx.Err() != nil {
+		return errors.New("the profile is not removed: the command stopped before it")
+	}
 	if err := counted.check(ctx, hub, p.Name); err != nil {
 		return err
 	}
 	if hub != nil {
-		err := hub.DeleteProfile(ctx, p.Name)
+		err := hub.DeleteProfile(ctx, p.Name, counted.densOf(p.Name))
 		if err == nil {
 			return nil
 		}
 		if !apiclient.IsNotFound(err) {
-			return err
+			return removalGoesOn(ctx, err)
 		}
 	}
 	var warn error
@@ -457,6 +478,9 @@ func noteAfterSignOut(ctx context.Context, cmd *cobra.Command, hub *apiclient.Cl
 	}
 	before, _ := lostLinks(ctx, hub, "") // after an error, the note also names older lost links
 	return func() {
+		if ctx.Err() != nil {
+			return // the error of the command says where to look
+		}
 		noteWaitingDens(ctx, cmd, hub, func(id string) bool {
 			return !slices.ContainsFunc(before, func(l model.LostLink) bool { return l.ID == id })
 		})

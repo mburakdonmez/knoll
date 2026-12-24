@@ -381,9 +381,10 @@ type LinkPatch struct {
 
 // LostLink is a link id that dens of this node have and config.json does not have.
 type LostLink struct {
-	ID      string `json:"id"`
-	Dens    int    `json:"dens"`
-	Removed bool   `json:"removed,omitempty"` // a user removed the link: the next start deletes its dens
+	ID          string   `json:"id"`
+	Dens        int      `json:"dens"`
+	DenIDs      []string `json:"den_ids,omitempty"`
+	RemovedDens int      `json:"removed_dens,omitempty"` // a user removed the link with these dens: the next start with their engine deletes them
 }
 
 // MoveDensRequest is POST /api/v1/lost-links/{id}/move: exactly one of To and Local.

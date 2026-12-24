@@ -477,6 +477,23 @@ func WithReachableOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, reachableOnlyKey{}, true)
 }
 
+type deleteCheckKey struct{}
+
+// WithDeleteCheck makes Delete run check directly before it deletes a den. An error keeps the den. Delete holds the
+// lock of the den then, so a move cannot take the den after the check. For a den that Knoll still creates, check
+// also runs before Delete cancels the creation.
+func WithDeleteCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, deleteCheckKey{}, check)
+}
+
+// DeleteCheck runs the check of WithDeleteCheck, if ctx has one.
+func DeleteCheck(ctx context.Context) error {
+	if check, ok := ctx.Value(deleteCheckKey{}).(func() error); ok {
+		return check()
+	}
+	return nil
+}
+
 // deletable returns den id for a delete by the caller of ctx.
 func (r *Runner) deletable(ctx context.Context, id string) (store.Record, error) {
 	if !ValidID(id) {
@@ -508,6 +525,10 @@ func (r *Runner) Delete(ctx context.Context, id string) error {
 	op := r.creating[id]
 	r.mu.Unlock()
 	if op != nil {
+		// Also here: a den that stays must not lose its creation.
+		if err := DeleteCheck(ctx); err != nil {
+			return err
+		}
 		op.cancel()
 		select {
 		case <-op.done:
@@ -536,9 +557,15 @@ func (r *Runner) deleteDen(ctx context.Context, rec store.Record) error {
 		return nil
 	case err != nil:
 		return err
+	case !visible(ctx, rec): // a move came first
+		return notFound("no den %q on this node", rec.ID)
 	case eerr != nil && ctx.Value(reachableOnlyKey{}) != nil:
 		return eerr
-	case eerr != nil:
+	}
+	if err := DeleteCheck(ctx); err != nil {
+		return err
+	}
+	if eerr != nil {
 		return r.forgetUnreachable(ctx, rec, eerr)
 	}
 	return r.remove(ctx, be, rec)

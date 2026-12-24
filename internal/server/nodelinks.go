@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/mburakdonmez/knoll/internal/hub"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/profiles"
 	"github.com/mburakdonmez/knoll/internal/runner"
@@ -159,6 +161,17 @@ func (s *Server) nodeLinks(c linkCaller) model.NodeLinks {
 
 const notLinkOwnerMsg = "only the user who shared this node with the team may change where it is shared"
 
+// lockLinksFor takes linkMu for a call of the Node API. A caller of a relay does not wait for it: the queue is
+// for the user of this machine.
+func (s *Server) lockLinksFor(c linkCaller) error {
+	if c.local {
+		s.linkMu.Lock()
+	} else if !s.linkMu.TryLock() {
+		return hub.Conflict("another change of the links runs. Try again")
+	}
+	return nil
+}
+
 // shareFrom adds a link. Locally with a profile or a pairing code. Through
 // a relay only the owner, only with a pairing code (never with a profile of
 // this machine), and the code's creator owns the new registration.
@@ -178,7 +191,11 @@ func (s *Server) shareFrom(ctx context.Context, c linkCaller, req model.LinkRequ
 		}
 		req.RelayURL = c.cur.RelayURL
 	}
-	l, err := s.CreateLink(ctx, req)
+	if err := s.lockLinksFor(c); err != nil {
+		return model.NodeLink{}, err
+	}
+	defer s.linkMu.Unlock()
+	l, err := s.createLink(ctx, req)
 	if err != nil {
 		return model.NodeLink{}, err
 	}
@@ -186,6 +203,11 @@ func (s *Server) shareFrom(ctx context.Context, c linkCaller, req model.LinkRequ
 	return l, nil
 }
 
+// answerTimeout is how long the removal of the link of a request waits until its answer went out. Tests shorten it.
+var answerTimeout = 5 * time.Second
+
+// unshareFrom removes a link. It never reads or writes the stream of the caller while it holds linkMu. Flush also
+// reads: net/http takes the rest of the request body before it sends the headers.
 func (s *Server) unshareFrom(w http.ResponseWriter, c linkCaller, id string) {
 	if !c.local && !c.owner {
 		writeNodeError(w, c.notOwner(notLinkOwnerMsg))
@@ -208,22 +230,44 @@ func (s *Server) unshareFrom(w http.ResponseWriter, c linkCaller, id string) {
 		writeNodeError(w, c.notOwner(notLinkOwnerMsg))
 		return
 	}
+	if err := s.lockLinksFor(c); err != nil {
+		writeNodeError(w, err)
+		return
+	}
+	rm, err := s.beginKnownRemoval(id) // before the answer: no den can come while it goes out
+	if err != nil {
+		s.linkMu.Unlock()
+		writeNodeError(w, err)
+		return
+	}
+	finish := func() error {
+		gone, err := s.finishRemoval(rm)
+		s.linkMu.Unlock()
+		return errors.Join(err, s.deleteDens(gone))
+	}
 	if id != c.link {
-		if err := s.deleteKnownLink(s.ctx, id); err != nil {
+		if err := finish(); err != nil {
 			writeNodeError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	// Removing the link the request came through closes this tunnel: answer first.
-	w.WriteHeader(http.StatusNoContent)
-	_ = http.NewResponseController(w).Flush()
+	// Removing the link the request came through closes this tunnel: answer first, but do not wait long for it.
+	answered := make(chan struct{})
 	go func() {
-		if err := s.deleteKnownLink(s.ctx, id); err != nil {
+		select {
+		case <-answered:
+		case <-time.After(answerTimeout):
+		case <-s.removeCtx.Done():
+		}
+		if err := finish(); err != nil {
 			s.log.Warn("remove the link a relay user asked to remove", "link", id, "err", err)
 		}
 	}()
+	defer close(answered)
+	w.WriteHeader(http.StatusNoContent)
+	_ = http.NewResponseController(w).Flush()
 }
 
 type nodeErr struct {

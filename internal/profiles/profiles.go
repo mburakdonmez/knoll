@@ -198,10 +198,22 @@ func (s *Store) Use(name string) error {
 // Remove deletes the profile with this name. When it was the current one,
 // the first remaining profile becomes current.
 func (s *Store) Remove(name string) error {
+	return s.remove(name, func(Entry) bool { return true })
+}
+
+// RemoveSignIn is Remove for the sign-in that e has. When a newer sign-in replaced e, the profile stays.
+func (s *Store) RemoveSignIn(e Entry) error {
+	return s.remove(e.Name, func(now Entry) bool { return now.RelayURL == e.RelayURL && now.Session == e.Session })
+}
+
+func (s *Store) remove(name string, match func(Entry) bool) error {
 	return s.update(func(st *state) error {
 		i := st.index(name)
 		if i < 0 {
 			return fmt.Errorf("%w: %q", ErrNotFound, name)
+		}
+		if !match(st.entries[i]) {
+			return nil
 		}
 		st.entries = append(st.entries[:i], st.entries[i+1:]...)
 		if st.current == name {

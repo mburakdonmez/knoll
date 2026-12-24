@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -31,9 +32,16 @@ func (c *Client) UseProfile(ctx context.Context, name string) (*model.Profile, e
 	return one[model.Profile](ctx, c, http.MethodPost, "/api/v1/profiles/"+url.PathEscape(name)+"/use", nil)
 }
 
-// DeleteProfile logs a profile out, removes it and the links it created (local hub only).
-func (c *Client) DeleteProfile(ctx context.Context, name string) error {
-	return c.del(ctx, "/api/v1/profiles/"+url.PathEscape(name))
+// DeleteProfile logs a profile out, removes it and the links it created (local hub only). counted: see DeleteLink.
+func (c *Client) DeleteProfile(ctx context.Context, name string, counted []string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/profiles/"+url.PathEscape(name), countedDens(counted), nil, nil)
+}
+
+func countedDens(ids []string) url.Values {
+	if ids == nil {
+		return nil
+	}
+	return url.Values{"dens": {strings.Join(ids, ",")}}
 }
 
 // ProfileTeams lists the teams of a profile, from its relay (local hub only). The team of c is not for
@@ -94,9 +102,10 @@ func (c *Client) MoveLinkDens(ctx context.Context, id string, req model.MoveDens
 	return r.Dens, nil
 }
 
-// DeleteLink unregisters this node from the team of a link (local hub only).
-func (c *Client) DeleteLink(ctx context.Context, id string) error {
-	return c.del(ctx, "/api/v1/links/"+url.PathEscape(id))
+// DeleteLink unregisters this node from the team of a link (local hub only). counted are the ids of the dens that
+// the user knows of: when the link has another den, the hub removes nothing. nil: not known. An older hub ignores it.
+func (c *Client) DeleteLink(ctx context.Context, id string, counted []string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/links/"+url.PathEscape(id), countedDens(counted), nil, nil)
 }
 
 // Healthy reports whether the server answers GET /healthz.

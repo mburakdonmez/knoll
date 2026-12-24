@@ -25,7 +25,9 @@ function changed(shown: LinkRow[], now: LinkRow[] | null): string | null {
     const old = before.get(link.id)
     return old === undefined || (old !== null && dens?.some((id) => !old.includes(id)))
   }
-  return now.some(isNew) ? 'Nothing is removed: a link or a den is new. Look at the new numbers, then confirm again.' : null
+  return now.some(isNew)
+    ? 'Nothing is removed: a link or a den is new. Look at the new numbers, then confirm again. To delete all dens without this check, run `knoll profile rm <profile> --yes`.'
+    : null
 }
 
 /** Signs out of a profile and removes it. It first shows the links that go too, and how many dens Knoll deletes with them. */
@@ -62,7 +64,15 @@ export function RemoveProfileDialog({ profile, onClose, onRemoved }: { profile: 
             throw new ApiError(0, 'conflict', problem)
           }
         }
-        await client.removeProfile(profile.name)
+        try {
+          await client.removeProfile(profile.name, total === null ? null : rows!.flatMap((r) => r.dens ?? []))
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 409) {
+            const now = await read() // a link can have new dens
+            found.mutate(() => now)
+          }
+          throw e
+        }
         onRemoved()
       }}
     >

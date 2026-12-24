@@ -39,10 +39,10 @@ func (b hubBackend) LostLinks(context.Context) ([]model.LostLink, error) { retur
 func (b hubBackend) MoveLinkDens(context.Context, string, model.MoveDensRequest) (int, error) {
 	return 0, nil
 }
-func (b hubBackend) DeleteLink(context.Context, string) error         { return nil }
-func (b hubBackend) DeleteProfileLinks(context.Context, string) error { return nil }
-func (b hubBackend) Updater() hub.Updater                             { return nil }
-func (b hubBackend) Releases() hub.Releases                           { return nil }
+func (b hubBackend) DeleteLink(context.Context, string, []string) error         { return nil }
+func (b hubBackend) DeleteProfileLinks(context.Context, string, []string) error { return nil }
+func (b hubBackend) Updater() hub.Updater                                       { return nil }
+func (b hubBackend) Releases() hub.Releases                                     { return nil }
 func (b hubBackend) OpenLocalPort(ctx context.Context, den string, port int) (forward.Conn, error) {
 	return apiclient.New(b.node.URL(), b.node.Token).DialPort(ctx, "n1", den, port)
 }

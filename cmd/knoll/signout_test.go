@@ -33,6 +33,26 @@ type signOutBackend struct {
 	moves     []string // "<lost id> <to>"
 	lostReads int      // LostLinks calls
 	runnerOff bool
+	counted   []string // of the last removal
+	onRemove  func()   // runs in each removal of a link or of the links of a profile
+}
+
+// newDens is the refusal of the server when a link has a den that the command did not count.
+func (b *signOutBackend) newDens(link string) error {
+	for _, d := range b.dens {
+		if b.counted != nil && d.Labels[backend.LabelLink] == link && !slices.Contains(b.counted, d.ID) {
+			return hub.Conflict("nothing is removed: link %s has new dens", link)
+		}
+	}
+	return nil
+}
+
+func (b *signOutBackend) DeleteLink(_ context.Context, id string, counted []string) error {
+	b.counted = counted
+	if b.onRemove != nil {
+		b.onRemove()
+	}
+	return b.newDens(id)
 }
 
 func (b *signOutBackend) LostLinks(context.Context) ([]model.LostLink, error) {
@@ -60,7 +80,16 @@ func (b *signOutBackend) LocalNode() (string, http.Handler) {
 	return "n1", mux
 }
 
-func (b *signOutBackend) DeleteProfileLinks(_ context.Context, profile string) error {
+func (b *signOutBackend) DeleteProfileLinks(_ context.Context, profile string, counted []string) error {
+	b.counted = counted
+	if b.onRemove != nil {
+		b.onRemove()
+	}
+	for _, l := range b.links {
+		if err := b.newDens(l.ID); l.Profile == profile && err != nil {
+			return err
+		}
+	}
 	for _, l := range b.links {
 		if l.Profile == profile {
 			b.dens = slices.DeleteFunc(b.dens, func(d model.Den) bool { return d.Labels[backend.LabelLink] == l.ID })
@@ -498,6 +527,82 @@ func TestSignOutCountsAgainBeforeEachProfile(t *testing.T) {
 		}
 		s.want("a c", "la1 la2 la3 lm1", 9)
 	})
+}
+
+// The hub gets the dens that the command counted, so it can refuse a den that comes after the last count.
+func TestRemovalsSendTheCountedDens(t *testing.T) {
+	const la1 = "den-la1-0 den-la1-1"
+	for _, c := range []struct {
+		name   string
+		args   []string
+		before func(*signOutBackend)
+		want   string // "nil": the command did not count
+	}{
+		{"profile rm", []string{"profile", "rm", "a"}, nil, la1 + " den-la2-0"},
+		{"logout", []string{"--profile", "a", "logout"}, nil, la1 + " den-la2-0"},
+		{"profile without links", []string{"profile", "rm", "c"}, nil, ""},
+		{"profile without dens", []string{"profile", "rm", "b"}, func(b *signOutBackend) { b.dens = nil }, ""},
+		{"profile --yes", []string{"profile", "rm", "a", "--yes"}, nil, "nil"},
+		{"number not known", []string{"profile", "rm", "a"}, func(b *signOutBackend) { b.runnerOff = true }, "nil"},
+		{"link rm", []string{"link", "rm", "la1"}, nil, la1},
+		{"link rm of a link without dens", []string{"link", "rm", "la3"}, nil, ""},
+		{"link rm --yes", []string{"link", "rm", "la1", "--yes"}, nil, "nil"},
+		{"link rm of a lost link", []string{"link", "rm", "gone"}, nil, "x1 x2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSignOut(t)
+			s.b.lost = []model.LostLink{{ID: "gone", Dens: 2, DenIDs: []string{"x1", "x2"}}}
+			if c.before != nil {
+				c.before(s.b)
+			}
+			onTerminal(t)
+			must(t, s.run("y\n", c.args...))
+			got := strings.Join(slices.Sorted(slices.Values(s.b.counted)), " ")
+			if s.b.counted == nil {
+				got = "nil"
+			}
+			if got != c.want {
+				t.Fatalf("counted %q, want %q", got, c.want)
+			}
+		})
+	}
+	t.Run("a den after the last count", func(t *testing.T) {
+		s := newSignOut(t)
+		onTerminal(t)
+		s.onDelete = func(string) { s.b.dens = append(s.b.dens, denOf("la3", "new")) }
+		r := s.run("y\n", "profile", "rm", "a")
+		if r.err == nil || !strings.Contains(r.err.Error(), "a: ") || !strings.Contains(r.err.Error(), "link la3 has new dens") || r.stdout != "" {
+			t.Fatalf("stdout %q, %v", r.stdout, r.err)
+		}
+		s.want("a c b", "la1 la2 la3 lb1 lm1", 10)
+	})
+}
+
+// Ctrl-C stops the command, not the removal in the server. The command says so, and starts no other removal.
+func TestCtrlCDuringARemoval(t *testing.T) {
+	const goesOn = "the command stopped, but `knoll serve` continues the removal, and the dens can go"
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"link", "rm", "la1", "--yes"}, []string{goesOn}},
+		{[]string{"profile", "rm", "a", "b", "--yes"}, []string{"a: " + goesOn, "b: the profile is not removed: the command stopped before it"}},
+		{[]string{"logout", "--all", "--yes"}, []string{"a: " + goesOn, "c: the profile is not removed", "b: the profile is not removed"}},
+	} {
+		t.Run(c.args[0], func(t *testing.T) {
+			s := newSignOut(t)
+			in := &interruptedInput{}
+			free, release := context.WithCancel(context.Background())
+			t.Cleanup(release)
+			var removals atomic.Int32
+			s.b.onRemove = func() { removals.Add(1); in.interrupt(); <-free.Done() }
+			r := runCLIInput(t, s.home, s.listen, "", in, c.args...)
+			if r.err == nil || r.stdout != "" || r.stderr != "" || removals.Load() != 1 {
+				t.Fatalf("stdout %q, stderr %q, %v, %d removals", r.stdout, r.stderr, r.err, removals.Load())
+			}
+			wantText(t, r.err.Error(), c.want, []string{"context canceled"})
+		})
+	}
 }
 
 // Fewer dens or links, a new link of another profile, and a number that was not known do not stop the sign-out.

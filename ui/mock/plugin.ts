@@ -414,12 +414,12 @@ export function knollMock(): Plugin {
 
   /** Links that dens of this machine have and the link list does not have (?mock=lost-link). */
   const lostLinks = (): LostLink[] => {
-    const dens: Record<string, number> = {}
+    const dens: Record<string, string[]> = {}
     for (const b of nodes.get(LOCAL_NODE)!.dens.values()) {
       const id = b.labels?.[LINK_LABEL]
-      if (id && !links.some((l) => l.id === id)) dens[id] = (dens[id] ?? 0) + 1
+      if (id && !links.some((l) => l.id === id)) (dens[id] ??= []).push(b.id)
     }
-    return Object.entries(dens).map(([id, n]) => ({ id, dens: n, removed: id === REMOVED_LINK || undefined }))
+    return Object.entries(dens).map(([id, ids]) => ({ id, dens: ids.length, den_ids: ids, removed_dens: id === REMOVED_LINK ? ids.length : undefined }))
   }
 
   const localSummary = (): NodeSummary => {

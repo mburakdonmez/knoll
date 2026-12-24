@@ -21,6 +21,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/nodeapi"
 	"github.com/mburakdonmez/knoll/internal/runner"
 	"github.com/mburakdonmez/knoll/internal/store"
 )
@@ -61,25 +62,136 @@ type fakeNode struct {
 	home   string // its knoll.db has the dens that the API made
 	down   bool   // the engine does not answer: a delete fails
 	other  bool   // another engine is in use: a delete fails
-	// moveErr fails a move. onDelete runs in each delete of a den, before the den goes.
-	moveErr  error
-	onDelete func()
+	// A delete and a move of a den hold its lock, as in the runner.
+	locks map[string]*sync.Mutex
+	// moveErr fails a move. beforeDelete runs in each delete of a den before it has the lock of the den, and
+	// onDelete as the work of the engine.
+	moveErr                error
+	beforeDelete, onDelete func()
+	gate                   *runner.LinkGate // NodeConfig.LinkGate
+	// onCreate runs in each create before the gate, as the work of an engine, and onInsert while the gate is held.
+	onCreate, onInsert func()
 }
 
-// MoveLinkDens moves the dens as the runner does, without its checks.
-func (f *fakeNode) MoveLinkDens(ctx context.Context, from, to string) (int, error) {
+// create stores a new den, as the runner does for a create, a clone and an import.
+func (f *fakeNode) create(w http.ResponseWriter, r *http.Request, link string) {
+	f.mu.Lock()
+	f.seq++
+	id, onCreate, onInsert := fmt.Sprintf("%012x", f.seq), f.onCreate, f.onInsert
+	f.mu.Unlock()
+	if onCreate != nil {
+		onCreate()
+	}
+	err := f.gate.Insert(link, func() error {
+		if onInsert != nil {
+			onInsert()
+		}
+		f.mu.Lock()
+		f.dens[id] = link
+		f.mu.Unlock()
+		return withStore(f.home, func(st *store.Store) error {
+			return st.Insert(r.Context(), store.Record{Den: model.Den{ID: id, Name: id, Kind: model.KindShell, State: model.StateRunning, CreatedAt: time.Now()}, LinkID: link})
+		})
+	})
+	if err != nil {
+		code := runner.Code(err)
+		writeNodeErr(w, nodeapi.Status(code), code, err.Error())
+		return
+	}
+	w.WriteHeader(201)
+	b := model.Den{ID: id, NodeID: f.id, State: model.StateRunning}
+	if link != "" {
+		b.Labels = map[string]string{backend.LabelLink: link}
+	}
+	json.NewEncoder(w).Encode(b)
+}
+
+func (f *fakeNode) lock(id string) *sync.Mutex {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.moveErr != nil {
-		return 0, f.moveErr
+	if f.locks == nil {
+		f.locks = map[string]*sync.Mutex{}
 	}
+	if f.locks[id] == nil {
+		f.locks[id] = &sync.Mutex{}
+	}
+	return f.locks[id]
+}
+
+// MoveLinkDens moves the dens as the runner does, without its other checks.
+func (f *fakeNode) MoveLinkDens(ctx context.Context, from, to string) (int, error) {
+	f.mu.Lock()
+	err := f.moveErr
 	var ids []string
 	for id, l := range f.dens {
 		if l == from {
-			f.dens[id], ids = to, append(ids, id)
+			ids = append(ids, id)
 		}
 	}
+	f.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		l := f.lock(id)
+		if !l.TryLock() {
+			return 0, &runner.Error{Code: model.ErrConflict, Message: "den " + id + " is busy"}
+		}
+		defer l.Unlock()
+	}
+	f.mu.Lock()
+	for _, id := range ids {
+		f.dens[id] = to
+	}
+	f.mu.Unlock()
 	return len(ids), withStore(f.home, func(st *store.Store) error { return st.MoveLink(ctx, from, to, ids) })
+}
+
+// delete deletes a den as the runner does for a removed link.
+func (f *fakeNode) delete(w http.ResponseWriter, r *http.Request, id string, visible func(link string) bool) {
+	f.mu.Lock()
+	before := f.beforeDelete
+	f.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	l := f.lock(id)
+	l.Lock()
+	defer l.Unlock()
+	f.mu.Lock()
+	link, ok := f.dens[id]
+	down, other, onDelete := f.down, f.other, f.onDelete
+	f.mu.Unlock()
+	if !ok || !visible(link) {
+		http.Error(w, `{"error":{"code":"not_found"}}`, 404)
+		return
+	}
+	if down {
+		w.WriteHeader(409)
+		json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineNotReady}})
+		return
+	}
+	if err := runner.DeleteCheck(r.Context()); err != nil {
+		writeNodeErr(w, 409, model.ErrConflict, err.Error())
+		return
+	}
+	if other {
+		w.WriteHeader(409)
+		json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineOther}})
+		return
+	}
+	if onDelete != nil {
+		onDelete()
+	}
+	if err := r.Context().Err(); err != nil {
+		writeNodeErr(w, 500, model.ErrInternal, err.Error())
+		return
+	}
+	f.mu.Lock()
+	delete(f.dens, id)
+	f.mu.Unlock()
+	_ = withStore(f.home, func(st *store.Store) error { return st.Delete(r.Context(), id) }) // no row: a den of the test
+	w.WriteHeader(204)
 }
 
 func (f *fakeNode) Close() error { f.mu.Lock(); f.closed = true; f.mu.Unlock(); return nil }
@@ -89,6 +201,23 @@ func (f *fakeNode) isClosed() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.
 func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	link, scoped := runner.LinkFromContext(r.Context())
 	visible := func(l string) bool { return !scoped || l == link }
+	if r.Method == "POST" {
+		switch src, clone := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/dens/"), "/clone"); {
+		case clone: // the clone gets the link of its source, also without a scope
+			f.mu.Lock()
+			link = f.dens[src]
+			f.mu.Unlock()
+			f.create(w, r, link)
+			return
+		case r.URL.Path == "/api/v1/dens" || r.URL.Path == "/api/v1/clones" || r.URL.Path == "/api/v1/imports":
+			f.create(w, r, link)
+			return
+		}
+	}
+	if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/dens/"); ok && r.Method == "DELETE" {
+		f.delete(w, r, id, visible)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	den := func(id string) model.Den {
@@ -116,40 +245,6 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		json.NewEncoder(w).Encode(out)
-	case r.Method == "POST" && r.URL.Path == "/api/v1/dens":
-		f.seq++
-		id := fmt.Sprintf("%012x", f.seq)
-		f.dens[id] = link
-		if err := withStore(f.home, func(st *store.Store) error {
-			return st.Insert(r.Context(), store.Record{Den: model.Den{ID: id, Name: id, Kind: model.KindShell, State: model.StateRunning, CreatedAt: time.Now()}, LinkID: link})
-		}); err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		w.WriteHeader(201)
-		json.NewEncoder(w).Encode(den(id))
-	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/v1/dens/"):
-		id := strings.TrimPrefix(r.URL.Path, "/api/v1/dens/")
-		if l, ok := f.dens[id]; !ok || !visible(l) {
-			http.Error(w, `{"error":{"code":"not_found"}}`, 404)
-			return
-		}
-		if f.down {
-			w.WriteHeader(409)
-			json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineNotReady}})
-			return
-		}
-		if f.other {
-			w.WriteHeader(409)
-			json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrConflict, Detail: model.DetailEngineOther}})
-			return
-		}
-		if f.onDelete != nil {
-			f.onDelete()
-		}
-		delete(f.dens, id)
-		_ = withStore(f.home, func(st *store.Store) error { return st.Delete(r.Context(), id) }) // no row: a den of the test
-		w.WriteHeader(204)
 	default:
 		http.NotFound(w, r)
 	}
@@ -177,7 +272,7 @@ func fakeNodes(t *testing.T) *fakeNodeList {
 	startNode = func(_ context.Context, cfg NodeConfig) (http.Handler, io.Closer, error) {
 		list.mu.Lock()
 		defer list.mu.Unlock()
-		n := &fakeNode{id: cfg.NodeID, jobs: cfg.Jobs, home: cfg.Home, dens: map[string]string{}}
+		n := &fakeNode{id: cfg.NodeID, jobs: cfg.Jobs, home: cfg.Home, gate: cfg.LinkGate, dens: map[string]string{}}
 		if len(list.nodes) > 0 {
 			prev := list.nodes[len(list.nodes)-1]
 			prev.mu.Lock()

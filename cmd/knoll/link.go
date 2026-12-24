@@ -241,8 +241,11 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
 			hub := localHub(ctx)
+			var counted []string // nil with --yes: all dens go
 			if !yes {
-				question, err := removeLinkQuestion(ctx, hub, args[0])
+				var question string
+				var err error
+				question, counted, err = removeLinkQuestion(ctx, hub, args[0])
 				if err != nil {
 					return err
 				}
@@ -251,8 +254,8 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 				}
 			}
 			if hub != nil {
-				if err := hub.DeleteLink(ctx, args[0]); err != nil {
-					return err
+				if err := hub.DeleteLink(ctx, args[0], counted); err != nil {
+					return removalGoesOn(ctx, err)
 				}
 				defer noteWaitingDens(ctx, cmd, hub, func(id string) bool { return id == args[0] })
 			} else {
@@ -260,7 +263,7 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 				if err != nil {
 					return err
 				}
-				if err := server.RemoveLink(ctx, home, insecure || insecureEnv(), args[0]); err != nil {
+				if err := server.RemoveLink(ctx, home, insecure || insecureEnv(), args[0], counted); err != nil {
 					return err
 				}
 				defer fmt.Fprintln(cmd.ErrOrStderr(), "The next `knoll serve` deletes the dens of this link, when the engine that has their containers is in use.")
@@ -276,6 +279,16 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 	rm.Flags().BoolVar(&insecure, "insecure-relay", false, insecureHelp)
 	cmd.AddCommand(ls, add, setURL, rm, moveDensCommand())
 	return cmd
+}
+
+// removalGoesOn explains err when the user stopped the command before the server answered: the removal does not
+// stop with it.
+func removalGoesOn(ctx context.Context, err error) error {
+	var answer *apiclient.Error
+	if ctx.Err() == nil || errors.As(err, &answer) {
+		return err
+	}
+	return errors.New("the command stopped, but `knoll serve` continues the removal, and the dens can go. Run `knoll link ls` to see the links that are left")
 }
 
 // lostLinks are the lost links of the running hub, or of home when no server runs (hub is nil).
@@ -305,9 +318,13 @@ func noteWaitingDens(ctx context.Context, cmd *cobra.Command, hub *apiclient.Cli
 		}
 		id, them := visible(l.ID), pronoun(l.Dens)
 		next := fmt.Sprintf("Knoll keeps %s as a lost link. To delete %s, run `knoll link rm %s`.", them, them, id)
-		if l.Removed {
-			next = "The next start of `knoll serve` deletes " + them + ", when the engine that has the containers is in use. " +
-				"If that engine is gone, run `knoll den rm --forget <den>`."
+		if l.RemovedDens > 0 {
+			goes, others := them, ""
+			if l.RemovedDens < l.Dens {
+				goes, others = fmt.Sprintf("%d of them", l.RemovedDens), " Knoll keeps the others as a lost link."
+			}
+			next = "The next start of `knoll serve` deletes " + goes + ", when the engine that has the containers is in use. " +
+				"If that engine is gone, run `knoll den rm --forget <den>`." + others
 		}
 		fmt.Fprintln(cmd.ErrOrStderr(), densOfLink(l.Dens, "link "+id)+next)
 	}
@@ -329,8 +346,10 @@ func printLostLinks(w io.Writer, lost []model.LostLink) {
 	fmt.Fprintln(tw, "ID\tDENS\tSTATUS")
 	for _, l := range lost {
 		status := "lost: Knoll keeps the dens"
-		if l.Removed {
+		if l.RemovedDens == l.Dens {
 			status = "removed: the next start of `knoll serve` with the engine of the dens deletes them"
+		} else if l.RemovedDens > 0 {
+			status = fmt.Sprintf("removed: the next start of `knoll serve` with the engine of the dens deletes %d of them and keeps the others", l.RemovedDens)
 		}
 		fmt.Fprintf(tw, "%s\t%d\t%s\n", visible(l.ID), l.Dens, status)
 	}
@@ -441,12 +460,13 @@ func serverDecidesHTTP(err error, insecure bool) error {
 	return fmt.Errorf("%w. The running `knoll serve` uses its own setting, not the flag of this command. Start it with --insecure-relay or KNOLL_INSECURE_RELAY=1", err)
 }
 
-// removeLinkQuestion warns about the dens that a remove of link id deletes. hub is nil when no server runs.
-func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (string, error) {
+// removeLinkQuestion warns about the dens that a remove of link id deletes. counted are their ids, nil when they
+// are not known. hub is nil when no server runs.
+func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (question string, counted []string, err error) {
 	var links []model.NodeLink
 	home, err := homePath()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if hub != nil {
 		links, err = hub.Links(ctx)
@@ -454,27 +474,28 @@ func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (
 		links, err = server.ReadLinks(home)
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	i := slices.IndexFunc(links, func(l model.NodeLink) bool { return l.ID == id })
 	if i < 0 {
 		lost, err := lostLinks(ctx, hub, home)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if i := slices.IndexFunc(lost, func(l model.LostLink) bool { return l.ID == id }); i >= 0 {
 			them := pronoun(lost[i].Dens)
 			return densOfLink(lost[i].Dens, "lost link "+id) + deletesDens(them, them) +
-				"To keep " + them + ", use `knoll link move-dens`. Delete " + them + "?", nil
+				"To keep " + them + ", use `knoll link move-dens`. Delete " + them + "?", lost[i].DenIDs, nil
 		}
-		return "", fmt.Errorf("no link %q. Run `knoll link ls` to see the links", id)
+		return "", nil, fmt.Errorf("no link %q. Run `knoll link ls` to see the links", id)
 	}
 	l := links[i]
 	dens := densUnknown
 	if hub != nil {
-		dens = countDens(linkDens(ctx, hub, []model.NodeLink{l}), id)
-	} else if n, err := server.LinkDens(ctx, home, id); err == nil {
-		dens = n
+		ids := linkDens(ctx, hub, []model.NodeLink{l})
+		dens, counted = countDens(ids, id), ids[id]
+	} else if ids, err := server.LinkDens(ctx, home, id); err == nil {
+		dens, counted = len(ids), ids
 	}
 	warning := densOfLink(dens, visible(fmt.Sprintf("link %s (team %s on %s)", id, label(dash(l.TeamName)), l.RelayURL)))
 	switch dens {
@@ -486,7 +507,7 @@ func removeLinkQuestion(ctx context.Context, hub *apiclient.Client, id string) (
 	default:
 		warning += deletesDens("them", "them")
 	}
-	return warning + "To change only the relay URL, use `knoll link set-url`. Remove the link?", nil
+	return warning + "To change only the relay URL, use `knoll link set-url`. Remove the link?", counted, nil
 }
 
 // linkDens lists the ids of the dens of these links on this node, by link id. No entry: not known, for example

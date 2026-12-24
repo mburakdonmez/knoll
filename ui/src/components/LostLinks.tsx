@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ApiError } from '../api/client'
 import type { LostLink, NodeLink } from '../api/types'
 import { useApp } from '../app-context'
@@ -10,6 +10,16 @@ import { ErrorNote } from './ErrorNote'
 const LOCAL = 'local'
 
 const count = (n: number) => (n === 1 ? '1 den' : `${n} dens`)
+
+function status({ dens, removed_dens: removed = 0 }: LostLink): ReactNode {
+  if (removed === 0) return 'Knoll keeps the dens.'
+  return (
+    <>
+      You removed this link. The next start of Knoll deletes {removed < dens && `${removed} of `}its dens, when the engine that has their
+      containers is in use{removed < dens && ', and keeps the others'}. If that engine is gone, run <code>knoll den rm --forget</code>.
+    </>
+  )
+}
 
 /** The dens of this machine whose link is not in config.json: what happened, and the ways out. Without such dens it shows nothing. */
 export function LostLinks({ links }: { links: NodeLink[] }) {
@@ -47,16 +57,7 @@ export function LostLinks({ links }: { links: NodeLink[] }) {
                     · link <code>{l.id}</code>
                   </span>
                 </span>
-                <span className="small">
-                  {l.removed ? (
-                    <>
-                      You removed this link. The next start of Knoll deletes its dens, when the engine that has their containers is in use. If
-                      that engine is gone, run <code>knoll den rm --forget</code>.
-                    </>
-                  ) : (
-                    'Knoll keeps the dens.'
-                  )}
-                </span>
+                <span className="small">{status(l)}</span>
                 <span className="spacer" />
                 <button type="button" className="btn small" aria-label={`Move the dens of link ${l.id}`} onClick={() => setMoving(l)}>
                   Move…
@@ -124,7 +125,13 @@ export function LostLinks({ links }: { links: NodeLink[] }) {
         typedConfirm={deleting?.id}
         onClose={() => setDeleting(null)}
         onConfirm={async () => {
-          await client.removeLink(deleting!.id)
+          try {
+            await client.removeLink(deleting!.id, deleting!.den_ids ?? null)
+          } catch (e) {
+            const now = await client.lostLinks().catch(() => [])
+            setDeleting((d) => now.find((l) => l.id === d?.id) ?? d) // the link can have new dens
+            throw e
+          }
           lost.reload()
         }}
       >

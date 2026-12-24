@@ -417,7 +417,7 @@ func TestSetLinkURLOldProfileRemoved(t *testing.T) {
 	if _, err := s.SetLinkURL(ctx, l.ID, r.at(nil).URL); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteProfileLinks(ctx, "old"); err != nil {
+	if err := s.DeleteProfileLinks(ctx, "old", nil); err != nil {
 		t.Fatal(err)
 	}
 	n := nodes.last()

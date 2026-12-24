@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -89,13 +90,65 @@ func TestUpgradeFromV031(t *testing.T) {
 	}
 }
 
+// The columns home_engine and link_removed came one after the other, and builds between 0.3.1 and the next release
+// have only one of them. Each file gets both, and no den gets a proof of a removal from the old table.
+func TestUpgradeAddsBothColumns(t *testing.T) {
+	ctx := context.Background()
+	const id = "aaaaaaaaaaaa"
+	const oldTable = `CREATE TABLE removed_links (link_id TEXT PRIMARY KEY, removed_at TEXT NOT NULL); INSERT INTO removed_links VALUES ('team', '2026-12-01T00:00:00Z');`
+	const homeEngine = `ALTER TABLE dens ADD COLUMN home_engine TEXT NOT NULL DEFAULT ''; UPDATE dens SET home_engine='e1';`
+	for name, c := range map[string]struct{ build, home string }{
+		"0.3.1":                         {"", ""},
+		"a build without a home engine": {oldTable, ""},
+		"a build with a home engine":    {oldTable + homeEngine + engineEndpointSchema + forgottenSchema, "e1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "knoll.db")
+			db, err := sql.Open("sqlite", "file:"+path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(densV031 + `INSERT INTO dens (id, name, kind, runtime, image, state, created_at, container_id, link_id)
+				VALUES ('` + id + `', 'dev', 'shell', 'runc', 'x', 'running', '2026-12-01T00:00:00Z', 'c1', 'team');` + c.build); err != nil {
+				t.Fatal(err)
+			}
+			for _, removed := range [][]string{nil, {id}} { // the second open finds the new columns
+				s, err := Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec, err := s.Get(ctx, id)
+				if err != nil || rec.HomeEngine != c.home || rec.LinkID != "team" || rec.ContainerID != "c1" {
+					t.Fatalf("record %+v, %v", rec, err)
+				}
+				if uses, err := LinkUses(ctx, path); err != nil || !reflect.DeepEqual(uses, []LinkUse{{"team", []string{id}, removed}}) {
+					t.Fatalf("links %+v, %v", uses, err)
+				}
+				if err := s.MarkRemoved(ctx, "team", []string{id}); err != nil {
+					t.Fatal(err)
+				}
+				s.Close()
+			}
+			var n int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='removed_links'`).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("the old table is there: %d, %v", n, err)
+			}
+		})
+	}
+}
+
 // A forgotten den leaves a row until it comes back.
 func TestForgetAndAdopt(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openTemp(t)
 	defer s.Close()
 	rec := sample("aaaaaaaaaaaa", "one")
+	rec.LinkID = "team"
 	if err := s.Insert(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkRemoved(ctx, "team", []string{rec.ID}); err != nil {
 		t.Fatal(err)
 	}
 	want := func(when string, forgotten bool) {
@@ -113,6 +166,9 @@ func TestForgetAndAdopt(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("after the return", false)
+	if uses, err := linkUses(ctx, s.db); err != nil || len(uses) != 1 || len(uses[0].Removed) != 0 {
+		t.Fatalf("an adopted den has the mark of a removal: %+v, %v", uses, err)
+	}
 	if err := s.Delete(ctx, rec.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -215,6 +215,26 @@ describe('remove profile', () => {
     expect(confirm.disabled).toBe(false)
   })
 
+  it('sends the dens that it showed, and shows the new number when the hub knows of another den', async () => {
+    let dens = [den('a', 'l1'), den('b', 'l2')]
+    const sent: (string | null)[] = []
+    const { dialog, confirm } = await openDialog({
+      'GET /api/v1/nodes/n1/api/v1/dens': () => json(200, dens),
+      [`DELETE /api/v1/profiles/${encodeURIComponent(P)}`]: (_, url) => {
+        sent.push(url.searchParams.get('dens'))
+        if (sent.length > 1) return new Response(null, { status: 204 })
+        dens = [...dens, den('new', 'l2')] // after the last count of the dialog
+        return json(409, { error: { code: 'conflict', message: 'nothing is removed: link l2 has new dens' } })
+      },
+    })
+    await within(dialog).findByText(/^This deletes 2 dens/)
+    fireEvent.click(confirm)
+    expect(await within(dialog).findByText(/link l2 has new dens/)).toBeTruthy()
+    expect(within(dialog).getByText(/^This deletes 3 dens/)).toBeTruthy()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(sent).toEqual(['a,b', 'a,b,new']))
+  })
+
   it.each<[string, { links?: NodeLink[]; dens?: unknown[] }]>([
     ['a new den and a removed den', { dens: [den('a', 'l1'), den('new', 'l1'), den('c', 'l2')] }],
     ['a new link', { links: [...LINKS, link('l5', 'New')] }],
@@ -227,7 +247,7 @@ describe('remove profile', () => {
     await within(dialog).findByText(/^This deletes 3 dens/)
     now = change
     fireEvent.click(confirm)
-    expect((await within(dialog).findByRole('alert')).textContent).toMatch(/Nothing is removed: a link or a den is new/)
+    expect((await within(dialog).findByRole('alert')).textContent).toMatch(/Nothing is removed: a link or a den is new.*profile rm <profile> --yes/)
     expect(removes(calls)).toBe(0)
     if (change.links) expect(within(dialog).getByText('New')).toBeTruthy()
     fireEvent.click(confirm)
@@ -348,25 +368,48 @@ describe('links', () => {
     expect(await screen.findByText(/new\.example\.org/)).toBeTruthy()
   })
 
-  it('Stop sharing still warns when the number of dens is not known', async () => {
+  it('Stop sharing waits for the number of dens, and still warns when it is not known', async () => {
+    let query: string | undefined
+    let answer: (r: Response) => void = () => {}
     localApp('/settings', {
+      'DELETE /api/v1/links/l1': (_, url) => {
+        query = url.search
+        return new Response(null, { status: 204 })
+      },
       'GET /api/v1/profiles': () => json(200, []),
       'GET /api/v1/links': () => json(200, [link]),
-      'GET /api/v1/nodes/n1/api/v1/dens': () => json(503, { error: { code: 'unavailable', message: 'the runner is off on this node' } }),
+      'GET /api/v1/nodes/n1/api/v1/dens': () => new Promise<Response>((r) => (answer = r)),
     })
     fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing with Acme' }))
     const dialog = screen.getByRole('dialog', { name: 'Stop sharing' })
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Acme' } })
+    const confirm = within(dialog).getByRole('button', { name: 'Stop sharing and delete its dens' }) as HTMLButtonElement
+    expect(within(dialog).getByText(/Knoll counts the dens/)).toBeTruthy()
+    expect(confirm.disabled).toBe(true)
+    answer(json(503, { error: { code: 'unavailable', message: 'the runner is off on this node' } }))
     expect(await within(dialog).findByText(/The number of dens is not known/)).toBeTruthy()
     expect(within(dialog).getByText('This deletes all dens that this team created here')).toBeTruthy()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(query).toBe('')) // no list: the user confirmed all dens
   })
 
   it('Settings lists the teams this machine is shared with; removing one needs the typed team name', async () => {
-    const calls = localApp('/links', {
+    const sent: (string | null)[] = []
+    localApp('/links', {
       'GET /api/v1/profiles': () => json(200, []),
       'GET /api/v1/links': () => json(200, [link]),
-      'DELETE /api/v1/links/l1': () => new Response(null, { status: 204 }),
+      'DELETE /api/v1/links/l1': (_, url) => {
+        sent.push(url.searchParams.get('dens'))
+        return sent.length > 1 ? new Response(null, { status: 204 }) : json(409, { error: { code: 'conflict', message: 'link l1 has new dens' } })
+      },
       'GET /api/v1/nodes/n1/api/v1/dens': () =>
-        json(200, [{ id: 'a', labels: { 'knoll.link': 'l1' } }, { id: 'b', labels: { 'knoll.link': 'l2' } }, { id: 'c', labels: { 'knoll.link': 'l1' } }, { id: 'd' }]),
+        json(200, [
+          { id: 'a', labels: { 'knoll.link': 'l1' } },
+          { id: 'b', labels: { 'knoll.link': 'l2' } },
+          { id: 'c', labels: { 'knoll.link': 'l1' } },
+          { id: 'd' },
+          ...(sent.length > 0 ? [{ id: 'e', labels: { 'knoll.link': 'l1' } }] : []),
+        ]),
     })
     // The old Links page redirects to Settings → This machine → Shared with.
     const section = await screen.findByRole('region', { name: 'Shared with' })
@@ -383,14 +426,19 @@ describe('links', () => {
     expect(confirm.disabled).toBe(true)
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Acme' } })
     fireEvent.click(confirm)
-    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/links/l1')).toBe(true))
+    // A den that came after the count: the hub refuses, and the dialog shows the new number.
+    expect(await within(dialog).findByText(/link l1 has new dens/i)).toBeTruthy()
+    expect(await within(dialog).findByText('This deletes 3 dens that this team created here')).toBeTruthy()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(sent).toEqual(['a,c', 'a,c,e']))
   })
 
   it('a lost link shows what happened, moves to the selected team and deletes only with the typed id', async () => {
     let lost = [
-      { id: 'x1', dens: 2 },
-      { id: 'x2', dens: 1, removed: true },
+      { id: 'x1', dens: 2, den_ids: ['a', 'b'] },
+      { id: 'x2', dens: 1, den_ids: ['c'], removed_dens: 1 },
     ]
+    const sent: (string | null)[] = []
     const calls = localApp('/settings', {
       'GET /api/v1/profiles': () => json(200, []),
       'GET /api/v1/links': () => json(200, [link]),
@@ -399,7 +447,12 @@ describe('links', () => {
         lost = lost.slice(1)
         return json(200, { dens: 2 })
       },
-      'DELETE /api/v1/links/x2': () => {
+      'DELETE /api/v1/links/x2': (_, url) => {
+        sent.push(url.searchParams.get('dens'))
+        if (sent.length === 1) {
+          lost = [{ id: 'x2', dens: 2, den_ids: ['c', 'd'], removed_dens: 1 }]
+          return json(409, { error: { code: 'conflict', message: 'link x2 has new dens' } })
+        }
         lost = []
         return new Response(null, { status: 204 })
       },
@@ -432,7 +485,10 @@ describe('links', () => {
     expect(confirm.disabled).toBe(true)
     fireEvent.change(within(del).getByRole('textbox'), { target: { value: 'x2' } })
     fireEvent.click(confirm)
+    expect(await within(del).findByText(/link x2 has new dens/i)).toBeTruthy()
+    expect(await within(notice).findByText(/deletes 1 of its dens, when the engine that has their containers is in use, and keeps the others/)).toBeTruthy()
+    fireEvent.click(within(del).getByRole('button', { name: 'Delete the dens' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Dens without a link' })).toBeNull())
-    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/links/x2')).toBe(true)
+    expect(sent).toEqual(['c', 'c,d'])
   })
 })
