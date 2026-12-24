@@ -7,9 +7,12 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"sort"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/distribution/reference"
 
 	"github.com/mburakdonmez/knoll/images"
 	"github.com/mburakdonmez/knoll/internal/backend"
@@ -150,7 +153,8 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 	t := engine.NewTracker([]engine.Step{{ID: "load", Label: "Load", Bytes: fi.Size()}})
 	t.Begin("load")
 	stop := reportLoop(ctx, report, t.Snapshot)
-	err = loadFile(ctx, be, dst, ref, func(n int64) { t.Received("load", n) })
+	var out jobOutput
+	err = loadFile(ctx, be, dst, ref, &out, func(n int64) { t.Received("load", n) })
 	if err != nil {
 		t.FailActive()
 	} else {
@@ -158,7 +162,7 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 	}
 	stop()
 	if err != nil {
-		m.undo(be, before, ref)
+		m.undo(be, before, ref, &out)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -173,13 +177,13 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 // loadFile streams a tarball into the engine and checks that ref is there. A
 // cancel stops the upload; after a full upload the engine finishes the load
 // anyway, so loadFile waits for it and then reports the cancel (the caller undoes it).
-func loadFile(ctx context.Context, be backend.Backend, path, ref string, moved func(int64)) error {
+func loadFile(ctx context.Context, be backend.Backend, path, ref string, out *jobOutput, moved func(int64)) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := be.LoadImage(context.WithoutCancel(ctx), &countingReader{ctx: ctx, r: f, moved: moved}, nil); err != nil {
+	if err := be.LoadImage(context.WithoutCancel(ctx), &countingReader{ctx: ctx, r: f, moved: moved}, out.add); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -217,7 +221,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 
 // runBuild builds the embedded Dockerfile of kind on the engine. Progress
 // and ETA follow the previous build of this version on the engine; a
-// canceled or failed build removes everything it made.
+// canceled or failed build removes what its output named (undo).
 func (m *imageManager) runBuild(ctx context.Context, id string, kind model.DenKind, report func(*model.Progress)) error {
 	_, be, info, err := m.r.engineBackend(ctx, id)
 	if err != nil {
@@ -242,7 +246,9 @@ func (m *imageManager) runBuild(ctx context.Context, id string, kind model.DenKi
 		return bp.snapshot()
 	}
 	stop := reportLoop(ctx, report, snap)
+	var out jobOutput
 	err = buildImage(ctx, be, string(kind), func(p backend.ImageProgress) {
+		out.add(p)
 		mu.Lock()
 		step := bp.step
 		bp.update(p)
@@ -254,7 +260,7 @@ func (m *imageManager) runBuild(ctx context.Context, id string, kind model.DenKi
 	})
 	stop()
 	if err != nil {
-		m.undo(be, before, ref)
+		m.undo(be, before, ref, &out)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -271,13 +277,12 @@ func (m *imageManager) runBuild(ctx context.Context, id string, kind model.DenKi
 
 // engineSnapshot is what an engine had before a build or load.
 type engineSnapshot struct {
-	identity   string          // of the engine, "" when it has none
-	images     map[string]bool // ids, untagged layers included
-	containers map[string]bool
+	identity string          // of the engine, "" when it has none
+	images   map[string]bool // ids, untagged layers included
 }
 
 func takeSnapshot(ctx context.Context, be backend.Backend) (engineSnapshot, error) {
-	s := engineSnapshot{images: map[string]bool{}, containers: map[string]bool{}}
+	s := engineSnapshot{images: map[string]bool{}}
 	info, err := stableInfo(ctx, be, "")
 	if err != nil {
 		return s, err
@@ -290,103 +295,136 @@ func takeSnapshot(ctx context.Context, be backend.Backend) (engineSnapshot, erro
 	for _, im := range imgs {
 		s.images[im.ID] = true
 	}
-	conts, err := be.List(ctx, nil)
-	if err != nil {
-		return s, fmt.Errorf("list containers: %w", err)
-	}
-	for _, c := range conts {
-		s.containers[c.ID] = true
-	}
 	return s, stillEngine(ctx, be, s.identity)
 }
 
-// imageIDRef matches a container image given as an id, as build steps use.
-var imageIDRef = regexp.MustCompile(`^(sha256:)?[0-9a-f]{12,64}$`)
+// jobOutput collects what the output of one build or load names as made by it.
+type jobOutput struct {
+	images []string        // ids, oldest first
+	steps  []string        // ids of the containers of build steps
+	seen   map[string]bool // image ids that the output named already
+	theirs bool            // the next image id is a cached layer, or a base image that was there
+}
 
-// undo removes what a canceled or failed build or load made: the tag ref,
-// leftover build containers, and every new image (untagged layers and a
-// pulled base image included) that no container uses, newest first. In another engine than the one of before,
-// everything looks new: so undo reads the identity before each delete, and stops when it differs or cannot be read.
-// In an engine without an identity it removes only the tag ref.
-func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref string) {
+// outputID matches the lines of the classic builder that name an image or the container of a step (short ids).
+var outputID = regexp.MustCompile(`^---> (Running in )?([0-9a-f]{12,64})$`)
+
+func (o *jobOutput) add(p backend.ImageProgress) {
+	if p.ID != "" {
+		return // the progress of a layer
+	}
+	line := p.Status
+	if step := buildStep.FindStringSubmatch(line); step != nil {
+		o.theirs = strings.HasPrefix(strings.ToUpper(step[3]), "FROM ")
+		return
+	}
+	if id, ok := strings.CutPrefix(line, "Loaded image ID: "); ok {
+		o.images = append(o.images, strings.TrimPrefix(id, "sha256:"))
+		return
+	}
+	switch m := outputID.FindStringSubmatch(line); {
+	case line == "---> Using cache":
+		o.theirs = true
+	case strings.HasPrefix(line, "Status: Downloaded newer image for "):
+		o.theirs = false
+	case m == nil:
+	case m[1] != "":
+		o.steps = append(o.steps, m[2])
+	case !o.seen[m[2]]:
+		if o.seen == nil {
+			o.seen = map[string]bool{}
+		}
+		o.seen[m[2]] = true
+		if !o.theirs {
+			o.images = append(o.images, m[2])
+		}
+	}
+}
+
+// hasID reports whether id is one of the ids that an output named, which can be short.
+func hasID(named []string, id string) bool {
+	id = strings.TrimPrefix(id, "sha256:")
+	return slices.ContainsFunc(named, func(short string) bool { return strings.HasPrefix(id, short) })
+}
+
+// stepsEnd is how long undo waits until dockerd removed the containers of a canceled build.
+const stepsEnd = 10 * time.Second
+
+// undo removes only what a canceled or failed build or load can name as its own: the tag ref and the images of out.
+// Never delete something because it is new: the user works in the same engine (docs/ARCHITECTURE.md, "Jobs").
+func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref string, out *jobOutput) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.r.ctx), cleanupTimeout)
 	defer cancel()
 	log := m.r.log
 	ignore := func(err error) bool {
 		return err == nil || errors.Is(err, backend.ErrNotFound) || errors.Is(err, backend.ErrConflict)
 	}
+	var gone error
 	still := func() bool {
-		err := stillEngine(ctx, be, before.identity)
-		if err != nil {
-			log.Warn("an aborted image job leaves what it made: its engine does not answer", "image", ref, "err", err)
+		if gone == nil {
+			if gone = stillEngine(ctx, be, before.identity); gone != nil {
+				log.Warn("an aborted image job leaves what it made: its engine does not answer", "image", ref, "err", gone)
+			}
 		}
-		return err == nil
-	}
-	if !still() {
-		return
-	}
-	if err := be.RemoveImage(ctx, ref); !ignore(err) {
-		log.Warn("remove aborted image", "image", ref, "err", err)
+		return gone == nil
 	}
 	if before.identity == "" {
+		if err := be.RemoveImage(ctx, ref); !ignore(err) {
+			log.Warn("remove aborted image", "image", ref, "err", err)
+		}
 		return
+	}
+	// dockerd removes the container of the running step itself, a moment after the client went away.
+	var conts []backend.Container
+	for end := time.Now().Add(stepsEnd); ; time.Sleep(100 * time.Millisecond) {
+		var err error
+		if conts, err = be.List(ctx, nil); err != nil {
+			log.Warn("list containers after an aborted image job", "err", err)
+			return
+		}
+		if time.Now().After(end) || !slices.ContainsFunc(conts, func(c backend.Container) bool { return hasID(out.steps, c.ID) }) {
+			break
+		}
+	}
+	used := map[string]bool{}
+	for _, c := range conts {
+		used[c.ImageID] = true
 	}
 	imgs, err := be.AllImages(ctx)
 	if err != nil {
 		log.Warn("list images after an aborted image job", "err", err)
 		return
 	}
-	var fresh []backend.Image
-	isNew := map[string]bool{}
-	for _, im := range imgs {
-		if !before.images[im.ID] {
-			fresh = append(fresh, im)
-			isNew[im.ID] = true
-		}
-	}
-	conts, err := be.List(ctx, nil)
+	want, err := reference.ParseNormalizedNamed(ref)
 	if err != nil {
-		log.Warn("list containers after an aborted image job", "err", err)
+		log.Warn("remove aborted image", "image", ref, "err", err)
 		return
 	}
-	used := map[string]bool{}
-	for _, c := range conts {
-		leftover := !before.containers[c.ID] && c.Labels[backend.LabelDen] == "" &&
-			(isNew[c.ImageID] || imageIDRef.MatchString(c.Image))
-		if leftover {
-			if !still() {
-				return
-			}
-			err := be.Remove(ctx, c.ID)
-			if ignore(err) {
-				continue
-			}
-			log.Warn("remove build container", "container", c.ID, "err", err)
+	isRef := func(tag string) bool { return sameRef(tag, want) }
+	remove := func(im backend.Image) {
+		tagged := slices.ContainsFunc(im.Tags, isRef)
+		other := slices.ContainsFunc(im.Tags, func(t string) bool { return !isRef(t) })
+		var err error
+		switch {
+		case other && tagged && still():
+			err = be.RemoveImage(ctx, ref) // removes only this tag
+		case !other && !before.images[im.ID] && !used[im.ID] && still():
+			err = be.RemoveImageID(ctx, im.ID)
 		}
-		used[c.ImageID] = true
+		if !ignore(err) {
+			log.Warn("remove image of an aborted image job", "image", im.ID, "err", err)
+		}
 	}
-	// Newest first; another pass catches a parent that had a child of the same second.
-	sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].Created.After(fresh[j].Created) })
-	for removed := true; removed && len(fresh) > 0; {
-		removed = false
-		var left []backend.Image
-		for _, im := range fresh {
-			if used[im.ID] {
-				continue
-			}
-			if !still() {
-				return
-			}
-			err := be.RemoveImageID(ctx, im.ID)
-			switch {
-			case err == nil, errors.Is(err, backend.ErrNotFound):
-				removed = true
-			case errors.Is(err, backend.ErrConflict):
-				left = append(left, im)
-			default:
-				log.Warn("remove image of an aborted image job", "image", im.ID, "err", err)
+	for _, im := range imgs {
+		if slices.ContainsFunc(im.Tags, isRef) {
+			remove(im)
+		}
+	}
+	for _, id := range slices.Backward(out.images) { // a layer goes before its parent
+		for _, im := range imgs {
+			if hasID([]string{id}, im.ID) {
+				remove(im)
 			}
 		}
-		fresh = left
 	}
 }

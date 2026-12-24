@@ -37,7 +37,8 @@ func (s *Store) Forgotten(ctx context.Context, id string) (bool, error) {
 	return n > 0, err
 }
 
-// Adopt is Insert for a den whose container Knoll found: the den is not forgotten any more.
+// Adopt is Insert for a den whose container Knoll found: the den is not forgotten or deleted any more. Its metrics
+// stay, for the callers that see the den now.
 func (s *Store) Adopt(ctx context.Context, r Record) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -47,8 +48,10 @@ func (s *Store) Adopt(ctx context.Context, r Record) error {
 	if err := insert(ctx, tx, r); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM forgotten_dens WHERE id=?`, r.ID); err != nil {
-		return err
+	for _, q := range []string{`DELETE FROM forgotten_dens WHERE id=?`, `DELETE FROM metric_dens WHERE id=?`} {
+		if _, err := tx.ExecContext(ctx, q, r.ID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

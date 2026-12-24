@@ -33,6 +33,7 @@ var (
 	secretSweepLimit  = 10 * time.Second // the deletes of all secret files before a stop
 	restartStopLimit  = 90 * time.Second // the stop of a restart: also recordStopTimeout, secretSweepLimit and stopGrace
 	restartStartLimit = time.Minute      // the start of the container and the injection of a restart
+	removeLimit       = 5 * time.Minute  // from the first delete of remove in the engine to its end
 )
 
 // List returns the dens of this node the caller's link scope sees, oldest first.
@@ -527,7 +528,7 @@ func (r *Runner) Delete(ctx context.Context, id string) error {
 func (r *Runner) deleteDen(ctx context.Context, rec store.Record) error {
 	unlock := r.lock(rec.ID)
 	defer unlock()
-	_, be, _, eerr := r.engineBackend(ctx, rec.Engine)
+	be, eerr := r.engineBackendNow(ctx, rec.Engine)
 	// The end of a creation and the first look at an engine change the record.
 	rec, err := r.store.Get(ctx, rec.ID)
 	switch {
@@ -557,6 +558,9 @@ func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Recor
 			return err
 		}
 	}
+	// From here a canceled call does not leave half a den, and the call can log what it did.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeLimit)
+	defer cancel()
 	r.stopRecordings(id, model.StopDenStopped)
 	missed := false
 	for _, c := range conts {

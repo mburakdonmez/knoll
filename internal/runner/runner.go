@@ -120,7 +120,7 @@ type Runner struct {
 	dockerEndpoint string                 // persisted custom Docker endpoint
 	docker         dockerProbe
 	dockerPin      string            // while a gVisor job restarts Docker: the only endpoint that the Docker probe tries
-	wanted         string            // the Docker endpoint that Knoll goes back to when it answers again (wantLocked), or ""
+	wanted         wantedEndpoint    // the Docker endpoint that Knoll goes back to when it answers again (wantLocked)
 	wantedAt       time.Time         // the last try of wanted
 	isolation      map[string]string // persisted default isolation per engine (runc, runsc)
 	gv             gvisorCache       // gVisor driver of the Docker engine

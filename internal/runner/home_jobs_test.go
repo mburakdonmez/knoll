@@ -63,7 +63,7 @@ func TestImageJobStaysInItsEngine(t *testing.T) {
 		own, other = userThings(newFake()), newFake()
 		block := make(chan struct{})
 		other.imageBlock, other.imageWaiting = block, make(chan string, 1)
-		other.buildMakes = []string{"sha256:layer"}
+		other.buildMakes = []string{layer1, layer2}
 		setEndpoint(t, home, chosenHost)
 		own.infoErr = backend.ErrUnavailable
 		fx := newReleaseFixture(t)
@@ -132,19 +132,25 @@ func TestUndoInAnotherEngineDeletesNothing(t *testing.T) {
 			wantUserThings(t, other)
 		}
 	})
-	t.Run("the engine changes between two deletes", func(t *testing.T) {
+	t.Run("the engine changes before the first delete", func(t *testing.T) {
 		own, other := newFake(), userThings(newFake())
+		block := make(chan struct{})
+		own.imageBlock, own.imageWaiting = block, make(chan string, 1)
+		own.buildMakes, own.buildErr = []string{layer1, layer2}, errors.New("exit code 100")
+		other.untagged[layer1], other.untagged[layer2] = time.Now(), time.Now()
 		socket := newSocket(own)
 		r := newEngineTestRunner(t, tempHome(t), twoEngines(nil, socket), Config{})
-		before, err := takeSnapshot(ctx, socket)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The user has the same image in both engines. In own it is new.
-		own.images["example/unused:1"] = true
+		st := prepareImage(t, r, model.KindShell, model.ImageSourceBuild)
+		<-own.imageWaiting
+		own.mu.Lock()
 		own.listed = func() { socket.set(other) }
-		r.img.undo(socket, before, images.Tag("shell"))
+		own.mu.Unlock()
+		close(block)
+		waitJob(t, r, st.JobID)
 		wantUserThings(t, other)
+		if len(other.untagged) != 2 {
+			t.Errorf("Knoll deleted layers of the other engine: left %v", other.untagged)
+		}
 	})
 	t.Run("clone", func(t *testing.T) {
 		own, target, third := cloneFake(), cloneFake(), userThings(newFake())
@@ -215,8 +221,10 @@ func TestUndoWithoutIdentity(t *testing.T) {
 	if hasImage(own, images.Tag("shell")) {
 		t.Error("the tag of the job is still there")
 	}
-	if !hasImage(own, "debian:trixie") || own.count() != 2 {
-		t.Errorf("images %v, %d containers: Knoll cannot prove that these are from the job", own.images, own.count())
+	own.mu.Lock()
+	defer own.mu.Unlock()
+	if own.untagged[baseImage].IsZero() || own.untagged[layer2].IsZero() || own.conts["userc"] == nil {
+		t.Errorf("untagged %v: Knoll cannot prove that these are from the job", own.untagged)
 	}
 }
 
@@ -287,7 +295,7 @@ func (e *endpoints) deps() deps {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if custom != "" {
-			return append([]docker.Candidate{{Host: custom, Source: "custom endpoint", Selected: true}}, e.cands...)
+			return append([]docker.Candidate{{Host: custom, Source: "custom endpoint", Selected: true, Named: true}}, e.cands...)
 		}
 		return slices.Clone(e.cands)
 	}
@@ -364,6 +372,72 @@ func TestWayBack(t *testing.T) {
 		look(t, r)
 		e.set(docker.Candidate{Host: b, Source: "docker context two", Selected: true}, docker.Candidate{Host: a})
 		stays(t, r, a)
+	})
+	// Only an endpoint that the user named for Knoll takes it away from an engine with dens.
+	t.Run("a Docker context whose engine starts later", func(t *testing.T) {
+		e := newEndpoints(a, b)
+		e.set(docker.Candidate{Host: a, Source: "docker context dev", Selected: true}, docker.Candidate{Host: b})
+		e.bes[a].infoErr = errors.New("down")
+		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
+		den := shellDen(t, r, "dev")
+		down(r, e.bes[a], false)
+		stays(t, r, b)
+		if got := getDen(t, r, den.ID); got.State != model.StateRunning || got.EngineOther {
+			t.Fatalf("den shows %s %q", got.State, got.Error)
+		}
+		if err := r.Delete(context.Background(), den.ID); err != nil {
+			t.Fatal(err)
+		}
+		goBack(t, r, a)
+	})
+	t.Run("the user works in the other engine", func(t *testing.T) {
+		e := newEndpoints(a, b)
+		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
+		look(t, r)
+		down(r, e.bes[a], true)
+		shellDen(t, r, "dev")
+		down(r, e.bes[a], false)
+		stays(t, r, b)
+	})
+	t.Run("dens in both engines", func(t *testing.T) {
+		e := newEndpoints(a, b)
+		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
+		inA := stored(t, r, shellDen(t, r, "one").ID)
+		down(r, e.bes[a], true)
+		shellDen(t, r, "two")
+		down(r, e.bes[a], false)
+		stays(t, r, b)
+		wantElsewhere(t, r, inA)
+		es, err := r.Engines(context.Background())
+		if err != nil || len(es[0].OtherEngines) != 1 || es[0].OtherEngines[0] != (model.OtherEngine{Dens: 1, Endpoint: a}) {
+			t.Fatalf("other engines %+v, %v", es, err)
+		}
+	})
+	t.Run("a creation in the other engine", func(t *testing.T) {
+		e := newEndpoints(a, b)
+		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
+		look(t, r)
+		down(r, e.bes[a], true)
+		block := make(chan struct{})
+		e.bes[b].startBlock = block
+		den, err := r.Create(context.Background(), model.CreateDenRequest{Kind: model.KindShell, Name: "dev"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		down(r, e.bes[a], false)
+		stays(t, r, b)
+		close(block)
+		waitState(t, r, den.ID, model.StateRunning)
+	})
+	t.Run("a named endpoint, with dens in the other engine", func(t *testing.T) {
+		e := newEndpoints(a, b)
+		e.set(docker.Candidate{Host: a, Source: "DOCKER_HOST", Selected: true, Named: true}, docker.Candidate{Host: b})
+		e.bes[a].infoErr = errors.New("down")
+		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
+		inB := stored(t, r, shellDen(t, r, "dev").ID)
+		down(r, e.bes[a], false)
+		goBack(t, r, a)
+		wantElsewhere(t, r, inB)
 	})
 	t.Run("the user selects an endpoint", func(t *testing.T) {
 		e := newEndpoints(a, b)
@@ -460,7 +534,7 @@ func TestGVisorJobKeepsItsEngine(t *testing.T) {
 	t.Run("no way back while the job waits", func(t *testing.T) {
 		x, _, job, open := setup(t)
 		x.r.engineMu.Lock()
-		x.r.wanted = chosenHost
+		x.r.wanted = wantedEndpoint{host: chosenHost}
 		x.r.engineMu.Unlock()
 		for range 5 {
 			expireInfo(x.r)

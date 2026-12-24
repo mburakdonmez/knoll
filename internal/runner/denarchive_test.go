@@ -231,7 +231,7 @@ func TestDenArchiveRefused(t *testing.T) {
 		t.Fatalf("an existing image_ref: %v", err)
 	}
 	f.mu.Lock()
-	kept := f.ids[m.ImageRef] == base
+	kept := f.idLocked(m.ImageRef) == f.idLocked(base)
 	f.mu.Unlock()
 	if !kept {
 		t.Fatal("the import moved an existing tag")

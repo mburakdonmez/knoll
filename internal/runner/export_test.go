@@ -20,6 +20,14 @@ func NewFakeRunner(t *testing.T, exec func(ctx context.Context, opts backend.Exe
 	return newTestRunner(t, tempHome(t), f, Config{})
 }
 
+// AfterRemove calls fn each time after the Docker engine of a NewFakeRunner removed a container.
+func AfterRemove(r *Runner, fn func()) {
+	f := r.conns[model.EngineDocker].be.(*fakeBackend)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = fn
+}
+
 // WaitState waits until den id has state want.
 func WaitState(t *testing.T, r *Runner, id string, want model.DenState) model.Den {
 	t.Helper()

@@ -336,7 +336,7 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	if r.isCreating(id) {
 		return conflict("den %s is still being created. Delete it without forget (knoll den rm): this stops the creation", rec.Name)
 	}
-	_, be, _, err := r.engineBackend(ctx, rec.Engine)
+	be, err := r.engineBackendNow(ctx, rec.Engine)
 	if err != nil {
 		return r.forgetUnreachable(ctx, rec, err)
 	}
@@ -355,7 +355,7 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	return nil
 }
 
-// forgetUnreachable forgets a den when no engine answers (err is from engineBackend). An engine that answers can
+// forgetUnreachable forgets a den when no engine answers (err is from engineBackendNow). An engine that answers can
 // have the container, so any other error changes nothing.
 func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error) error {
 	var e *Error

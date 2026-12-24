@@ -421,24 +421,25 @@ func (r *Runner) copyImage(ctx context.Context, from, to backend.Backend, ref st
 	if err != nil {
 		return err
 	}
+	var out jobOutput
 	err = func() error {
 		rc, err := from.SaveImage(ctx, ref)
 		if err != nil {
 			return fmt.Errorf("save %s: %w", ref, err)
 		}
 		defer rc.Close()
-		return loadStream(ctx, to, rc, ref, moved)
+		return loadStream(ctx, to, rc, ref, &out, moved)
 	}()
 	if err != nil {
-		r.img.undo(to, before, ref)
+		r.img.undo(to, before, ref, &out)
 	}
 	return err
 }
 
 // loadStream loads a docker save archive and checks that ref is there. As
 // loadFile, a cancel stops the upload and the caller undoes the load.
-func loadStream(ctx context.Context, be backend.Backend, archive io.Reader, ref string, moved func(int64)) error {
-	if err := be.LoadImage(context.WithoutCancel(ctx), &countingReader{ctx: ctx, r: archive, moved: moved}, nil); err != nil {
+func loadStream(ctx context.Context, be backend.Backend, archive io.Reader, ref string, out *jobOutput, moved func(int64)) error {
+	if err := be.LoadImage(context.WithoutCancel(ctx), &countingReader{ctx: ctx, r: archive, moved: moved}, out.add); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

@@ -38,7 +38,7 @@ func fakeDeps(dockerBE, builtinBE *fakeBackend, builtin *fakeEngine) deps {
 		candidates: func(custom string) []docker.Candidate {
 			var out []docker.Candidate
 			if custom != "" {
-				out = append(out, docker.Candidate{Host: custom, Source: "custom endpoint", Selected: true})
+				out = append(out, docker.Candidate{Host: custom, Source: "custom endpoint", Selected: true, Named: true})
 			}
 			if dockerBE != nil {
 				out = append(out, docker.Candidate{Host: fakeDockerHost, Source: "socket"})

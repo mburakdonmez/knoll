@@ -126,6 +126,9 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 	} else if forgotten {
 		return model.Den{}, nil, conflict("the id %s is the id of a den that was removed from Knoll only, and can come back", m.CloneID)
 	}
+	if r.act.Known(m.CloneID) {
+		return model.Den{}, nil, conflict("the id %s is the id of a deleted den whose activity log this node keeps", m.CloneID)
+	}
 	ports, err := checkCloneManifest(m)
 	if err != nil {
 		return model.Den{}, nil, err
@@ -474,7 +477,8 @@ func (r *Runner) loadCloneImage(ctx context.Context, be backend.Backend, archive
 	if err != nil {
 		return err
 	}
-	err = loadStream(ctx, be, f, ref, func(int64) {})
+	var out jobOutput
+	err = loadStream(ctx, be, f, ref, &out, func(int64) {})
 	if err == nil {
 		err = r.restoreTags(ctx, be, before.identity, tags, a, ref)
 	}
@@ -484,7 +488,7 @@ func (r *Runner) loadCloneImage(ctx context.Context, be backend.Backend, archive
 		}
 	}
 	if err != nil {
-		r.img.undo(be, before, ref)
+		r.img.undo(be, before, ref, &out)
 		return err
 	}
 	return nil

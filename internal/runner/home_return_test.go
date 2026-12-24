@@ -552,7 +552,7 @@ func TestDeadChosenEndpointBlocksNothing(t *testing.T) {
 	r := newEngineTestRunner(t, tempHome(t), twoEngines(slow, other), Config{})
 	b := shellDen(t, r, "dev")
 	r.engineMu.Lock()
-	r.wanted = chosenHost // it did not answer at the start, so the usual one is attached
+	r.wanted = wantedEndpoint{host: chosenHost, named: true} // it did not answer at the start, so the usual one is attached
 	r.engineMu.Unlock()
 	expireInfo(r)
 	start := time.Now()

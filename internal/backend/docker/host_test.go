@@ -27,7 +27,8 @@ func writeContext(t *testing.T, dir, name, host string, tls bool) {
 	}
 }
 
-// The user selects docker_endpoint, DOCKER_HOST and the context of the docker CLI. The other sockets are only places to look at.
+// The user selects docker_endpoint, DOCKER_HOST and the context of the docker CLI, and names the first two for Knoll.
+// The other sockets are only places to look at.
 func TestCandidateSelected(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DOCKER_CONFIG", dir)
@@ -40,7 +41,7 @@ func TestCandidateSelected(t *testing.T) {
 		t.Fatalf("candidates %+v", c)
 	}
 	for i, o := range c {
-		if selected := i < len(want); o.Selected != selected || selected && o.Host != want[i] {
+		if selected := i < len(want); o.Selected != selected || selected && o.Host != want[i] || o.Named != (i < 2) {
 			t.Errorf("candidate %d: %+v", i, o)
 		}
 	}

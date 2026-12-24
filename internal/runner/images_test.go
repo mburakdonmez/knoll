@@ -687,27 +687,37 @@ func TestLoadWaitsBehindBuild(t *testing.T) {
 	}
 }
 
+// Untagged images of a build.
+const (
+	baseImage = "sha256:ba5e00000000ba5e00000000"
+	layer1    = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a"
+	layer2    = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b"
+	layer3    = "sha256:3c3c3c3c3c3c3c3c3c3c3c3c"
+	stepCont  = "5e5e5e5e5e5e5e5e5e5e5e5e"
+)
+
 // buildLeftovers sets up a build that pulls a base image, makes layers and a
 // build container, next to images and a container that were there before.
 func buildLeftovers(f *fakeBackend) {
 	f.images["alpine:pre"] = true
 	f.untagged["sha256:oldlayer"] = time.Now().Add(-time.Hour)
 	f.addContainer(backend.Container{ID: "userc", Image: "alpine:pre", ImageID: "sha256:alpine:pre", Labels: map[string]string{}})
-	f.buildMakes = []string{"debian:trixie", "sha256:int1", "sha256:int2", images.Tag("shell")}
-	f.buildConts = []backend.Container{{ID: "buildc", Image: "sha256:int2", ImageID: "sha256:int2"}}
+	f.buildLines = []string{"Step 1/3 : FROM ubuntu:24.04@sha256:ba5e", "Status: Downloaded newer image for ubuntu:24.04@sha256:ba5e"}
+	f.buildMakes = []string{baseImage, layer1, layer2, images.Tag("shell")}
+	f.buildConts = []backend.Container{{ID: stepCont, Image: layer2, ImageID: layer2}}
 }
 
 func checkCleanedUp(t *testing.T, f *fakeBackend) {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.images[images.Tag("shell")] || f.images["debian:trixie"] || !f.images["alpine:pre"] {
+	if f.images[images.Tag("shell")] || !f.images["alpine:pre"] {
 		t.Errorf("images %v: want only the old one", f.images)
 	}
 	if _, ok := f.untagged["sha256:oldlayer"]; !ok || len(f.untagged) != 1 {
 		t.Errorf("untagged %v: want only the old layer", f.untagged)
 	}
-	if _, ok := f.conts["buildc"]; ok {
+	if _, ok := f.conts[stepCont]; ok {
 		t.Error("the build container stays")
 	}
 	if _, ok := f.conts["userc"]; !ok {
