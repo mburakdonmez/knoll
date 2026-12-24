@@ -4772,9 +4772,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-Go module: github.com/stripe/stripe-go/v87 v87.2.0
+Go module: github.com/stripe/stripe-go/v87 v87.3.0
 License: MIT
-Source: https://proxy.golang.org/github.com/stripe/stripe-go/v87/@v/v87.2.0.zip
+Source: https://proxy.golang.org/github.com/stripe/stripe-go/v87/@v/v87.3.0.zip
 --------------------------------------------------------------------------------
 LICENSE
 
@@ -6308,9 +6308,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ================================================================================
-Go module: golang.org/x/crypto v0.61.0
+Go module: golang.org/x/crypto v0.62.0
 License: BSD-3-Clause
-Source: https://proxy.golang.org/golang.org/x/crypto/@v/v0.61.0.zip
+Source: https://proxy.golang.org/golang.org/x/crypto/@v/v0.62.0.zip
 --------------------------------------------------------------------------------
 LICENSE
 
