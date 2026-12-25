@@ -200,8 +200,9 @@ The hub removes only ports that a machine forward added. A port that `knoll den 
 - At the end of the last machine forward, the hub removes the port at once. When a node or a relay is slow, the command does not wait for it, and the port goes some seconds later.
 - When another entrance is the last one, the hub removes the port some seconds after you end that entrance on this machine. When it ends in another way, the hub removes the port in less than one minute.
 - When a node or a relay that can have an entrance to the port does not answer, the port stays. The hub looks again every 45 seconds. For a den of a relay team, this includes each offline node of the team.
-- When no profile on this machine is in the relay team of a den of this machine, the hub cannot ask for its entrances, and the port stays. Sign in to the relay with `knoll login`, or remove the port.
-- When a port with no entrance has open connections after the end of its forward, for example from another machine, the port stays until they close.
+- When no profile on this machine can ask the relay team of a den for its entrances, the port stays. Examples are a session that ended, or a relay on this machine that is off. Sign in to the relay with `knoll login`, start the relay, or remove the port.
+- When no other entrance uses the port, the end of the last machine forward does not wait for open connections. The hub removes the port and closes them, also the connections of another machine.
+- When the hub removes the port later, for example after a restart of the hub, it first waits until the open connections of the port close.
 - After a restart of the hub, the port waits for a `knoll den forward` that still runs, for at most 4 minutes. When the command ends, the hub removes the port. A port of a forward from the UI does not wait. The same wait applies after a network cut to a command with `--into`.
 
 A port that you enabled stays. When you enable a port again on this machine (UI, CLI or MCP), give it a name, or change its **HTTP** mark, it is your port, and the hub does not remove it. Disable alone does not change this.

@@ -232,7 +232,7 @@ func New(cfg Config) *Manager {
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	sf := m.load()
-	m.added = sf.Ports
+	m.added = slices.DeleteFunc(sf.Ports, func(a *addedPort) bool { return a == nil })
 	for _, s := range sf.Forwards {
 		proto := s.Protocol
 		if proto == "" {

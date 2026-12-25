@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -121,5 +122,44 @@ func TestEntrancesNameAnOfflineNode(t *testing.T) {
 		if len(l.Errors) != want || want == 1 && l.Errors[0] != (model.EntranceListError{Where: "n1", Name: "studio", Error: "node is offline"}) {
 			t.Errorf("%s: errors = %+v, want %d", path, l.Errors, want)
 		}
+	}
+}
+
+// A node that is online and did not answer its first poll has no known version, so it has an error too.
+func TestEntrancesNameANodeBeforeItsFirstPoll(t *testing.T) {
+	tr := newTestRelay(t, Config{})
+	o := tr.signup("owner@example.com")
+	team := tr.firstTeam(o.Token)
+	reg, code := tr.register(o.Token, team.ID, model.RegisterNodeRequest{NodeID: "n1", Name: "studio"})
+	if code != 200 {
+		t.Fatalf("register = %d", code)
+	}
+	polled, answer := make(chan struct{}, 8), make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	defer release()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/node", func(w http.ResponseWriter, _ *http.Request) {
+		polled <- struct{}{}
+		<-answer
+		_ = json.NewEncoder(w).Encode(model.NodeInfo{ID: "n1", Name: "studio", Version: "0.3.2", APIFeatures: model.NodeFeatures(),
+			Engines: []model.NodeEngine{{ID: "docker", Default: true, Ready: true}}, DefaultEngine: "docker", Ready: true})
+	})
+	for _, path := range []string{"dens", "entrances"} {
+		mux.HandleFunc("GET /api/v1/"+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) })
+	}
+	connectNode(t, tr.srv.URL, reg.NodeToken, mux)
+	<-polled
+	errs := func() []model.EntranceListError {
+		var l model.EntranceList
+		tr.call("GET", "/api/v1/entrances", o.Token, nil, &l)
+		return l.Errors
+	}
+	if got := errs(); len(got) != 1 || got[0] != (model.EntranceListError{Where: "n1", Name: "studio", Error: "the version of the node is not known yet"}) {
+		t.Errorf("errors before the first answer = %+v", got)
+	}
+	release()
+	tr.waitOnline(o.Token, team.ID, "n1", true)
+	if got := errs(); len(got) != 0 {
+		t.Errorf("errors after the first answer = %+v", got)
 	}
 }

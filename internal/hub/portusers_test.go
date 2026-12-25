@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -121,9 +122,11 @@ func (e *portEnv) wantPort(den, why string) {
 	}
 }
 
-func (e *portEnv) wantGone(den string) {
+func (e *portEnv) wantGone(den string) { e.t.Helper(); e.wantGoneIn(den, 10*time.Second) }
+
+func (e *portEnv) wantGoneIn(den string, limit time.Duration) {
 	e.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); e.has(den); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(limit); e.has(den); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			e.t.Fatalf("the port stays: %+v", e.node.Ports(den))
 		}
@@ -204,7 +207,8 @@ func (c denConn) echo() {
 	}
 }
 
-// Only a place that can have an entrance to the den keeps its port when it does not answer.
+// Only a place that can have an entrance to the den keeps its port when it does not answer. The relay
+// team of the den needs one answer of a profile that is on its relay for sure.
 func TestForwardPortPlaceDoesNotAnswer(t *testing.T) {
 	failRelay := func(e *portEnv, on bool) { e.relay.failEntrances.Store(on) }
 	otherRelay := func(e *portEnv, on bool) {
@@ -223,6 +227,38 @@ func TestForwardPortPlaceDoesNotAnswer(t *testing.T) {
 		e.bk.mu.Lock()
 		defer e.bk.mu.Unlock()
 		e.bk.hostURL = e.relay.srv.URL
+	}
+	refuse := func(status int64) func(e *portEnv, on bool) {
+		return func(e *portEnv, on bool) {
+			e.relay.refuseEntrances.Store(0)
+			if on {
+				e.relay.refuseEntrances.Store(status)
+			}
+		}
+	}
+	endedSession := func(e *portEnv, on bool) {
+		if on {
+			e.addProfile("p2", e.relay, "ended")
+		}
+	}
+	// away gives the link another URL than the one of p1, which has this proof.
+	away := func(e *portEnv, on, connected bool, proof LinkProof) {
+		l := model.NodeLink{ID: "l1", RelayURL: e.relay.srv.URL, TeamID: "t1", NodeID: "n1", Connected: true}
+		if on {
+			l.RelayURL, l.Connected = "https://relay.example.com", connected
+			e.bk.mu.Lock()
+			e.bk.proofs = map[string]LinkProof{e.relay.srv.URL: proof}
+			e.bk.mu.Unlock()
+		}
+		links(e, l)
+	}
+	// linkRelay moves the link, not connected, to a second relay on which p2 answers.
+	linkRelay := func(e *portEnv, on bool) {
+		if on {
+			fr := newFakeRelay(e.t, "s2", map[string][]string{"t1": {"n1"}})
+			e.addProfile("p2", fr, "s2")
+			links(e, model.NodeLink{ID: "l1", RelayURL: fr.srv.URL, TeamID: "t1", NodeID: "n1"})
+		}
 	}
 	for name, tc := range map[string]struct {
 		node, den string
@@ -249,11 +285,43 @@ func TestForwardPortPlaceDoesNotAnswer(t *testing.T) {
 			}
 			links(e, model.NodeLink{ID: "l1", RelayURL: at, TeamID: "t1", NodeID: "n1", Connected: true})
 		}, true},
-		"another relay, den of a relay node": {"p1:t1:nA", farDen, otherRelay, false},
-		"another relay, den of a link":       {"n1", teamDen, otherRelay, false},
-		"relay, den without a link":          {"n1", devDen, failRelay, false},
-		"relay, den of a relay node":         {"p1:t1:nA", farDen, failRelay, true},
-		"relay, den of its link":             {"n1", teamDen, failRelay, true},
+		"past URL of the link":                            {"n1", teamDen, func(e *portEnv, on bool) { away(e, on, true, ProofPastURL) }, true},
+		"another URL that the relay of the link confirms": {"n1", teamDen, func(e *portEnv, on bool) { away(e, on, true, ProofOtherURL) }, false},
+		"another relay answers, link not connected":       {"n1", teamDen, func(e *portEnv, on bool) { away(e, on, false, NoProof) }, true},
+		"another relay fails, link not connected, its relay answers": {"n1", teamDen, func(e *portEnv, on bool) {
+			linkRelay(e, on)
+			failRelay(e, on)
+		}, false},
+		"a relay that is possibly the one of the link shows an entrance": {"n1", teamDen, func(e *portEnv, on bool) {
+			linkRelay(e, on)
+			e.relay.mu.Lock()
+			defer e.relay.mu.Unlock()
+			e.relay.entrances, e.relay.listErrors = nil, nil
+			if on {
+				e.relay.entrances = []model.Entrance{{ID: "re_1", Den: teamDen, RemotePort: 8000, TeamID: "t1"}}
+				e.relay.listErrors = []model.EntranceListError{{Where: "nB", Name: "b", Error: "node is offline"}}
+			}
+		}, true},
+		"relay in this process is off": {"n1", hostDen, func(e *portEnv, on bool) {
+			if hostRelay(e); on {
+				e.bk.mu.Lock()
+				defer e.bk.mu.Unlock()
+				e.bk.hostURL = ""
+			}
+		}, true},
+		"session ended, den of a relay node":                   {"p1:t1:nA", farDen, refuse(401), true},
+		"403, den of a relay node":                             {"p1:t1:nA", farDen, refuse(403), true},
+		"404, den of a relay node":                             {"p1:t1:nA", farDen, refuse(404), true},
+		"session ended, den of a link":                         {"n1", teamDen, refuse(401), true},
+		"403, den of a link":                                   {"n1", teamDen, refuse(403), true},
+		"404, den of a link":                                   {"n1", teamDen, refuse(404), true},
+		"session ended next to an answer, den of a relay node": {"p1:t1:nA", farDen, endedSession, false},
+		"session ended next to an answer, den of a link":       {"n1", teamDen, endedSession, false},
+		"another relay, den of a relay node":                   {"p1:t1:nA", farDen, otherRelay, false},
+		"another relay, den of a link":                         {"n1", teamDen, otherRelay, false},
+		"relay, den without a link":                            {"n1", devDen, failRelay, false},
+		"relay, den of a relay node":                           {"p1:t1:nA", farDen, failRelay, true},
+		"relay, den of its link":                               {"n1", teamDen, failRelay, true},
 		"node of the team is offline": {"p1:t1:nA", farDen, func(e *portEnv, on bool) {
 			e.relay.mu.Lock()
 			defer e.relay.mu.Unlock()
@@ -261,10 +329,6 @@ func TestForwardPortPlaceDoesNotAnswer(t *testing.T) {
 			if on {
 				e.relay.listErrors = []model.EntranceListError{{Where: "nB", Name: "b", Error: "node is offline"}}
 			}
-		}, true},
-		"relay with another URL, link not connected": {"n1", teamDen, func(e *portEnv, on bool) {
-			links(e, model.NodeLink{ID: "l1", RelayURL: "https://relay.example.com", TeamID: "t1", NodeID: "n1"})
-			failRelay(e, on)
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -345,8 +409,8 @@ func TestRelayThatHangsKeepsOnlyItsPorts(t *testing.T) {
 	e.entrance(model.EntranceRequest{Kind: model.EntranceMachine, Node: "p2:t2:nB", Den: slowDen})
 	slow.hangEntrances.Store(true)
 	e.start() // the later pass has all three ports
-	e.wantGone(devDen)
-	e.wantGone(farDen)
+	e.wantGoneIn(devDen, relayTimeout/3)
+	e.wantGoneIn(farDen, relayTimeout/3)
 	e.wantPort(slowDen, "its relay does not answer")
 }
 
@@ -378,10 +442,39 @@ func TestForwardPortGoesAfterHold(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			e.remove(fw)
+			// As the command does it: the other call makes the hub look at each poll for some time.
+			if code, body := e.do("DELETE", "/api/v1/local/forwards/"+fw.ID, nil, nil); code != http.StatusNoContent {
+				t.Fatalf("remove the forward: %d %s", code, body)
+			}
 			e.wantPort(tc.den, "the held entrance uses it")
 			cancel()
 			e.wantGone(tc.den)
 		})
 	}
+}
+
+// The port waits for a command whose den entrance was cut, but not after a user removes the entrance.
+func TestForwardPortOfHeldEntrance(t *testing.T) {
+	e := newPortEnv(t)
+	fw := e.entrance(model.EntranceRequest{Kind: model.EntranceMachine, Node: "n1", Den: devDen})
+	req := model.EntranceRequest{Kind: model.EntranceDen, Node: "n1", Den: devDen, ListenDen: appDen, Port: 8100, Hold: true,
+		CreatedBy: model.ForwardByCLI, HoldPID: os.Getpid()}
+	held := e.entrance(req)
+	ctx, cut := context.WithCancel(t.Context())
+	defer cut()
+	if _, err := apiclient.New(e.hub.URL, "local-token").HoldDenEntrance(ctx, held.ListenNode, held.ListenDen, held.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.remove(fw)
+	cut()
+	for deadline := time.Now().Add(10 * time.Second); len(e.node.Entrances("n1")) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the entrance stays after the cut")
+		}
+	}
+	e.wantPort(devDen, "the command makes the entrance again")
+	held = e.entrance(req)
+	e.wantPort(devDen, "the new entrance uses it")
+	e.remove(held)
+	e.wantGone(devDen)
 }

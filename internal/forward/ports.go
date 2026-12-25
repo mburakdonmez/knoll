@@ -4,6 +4,7 @@ import (
 	"context"
 	"iter"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -64,12 +65,13 @@ type addedPort struct {
 	// of the forwards that run.
 	PIDs []int `json:"pids,omitempty"`
 
-	until   time.Time // end of the wait for PIDs; zero: not started
-	next    time.Time // the next look of the poll loop
-	soon    time.Time // until then, the poll loop looks at each poll
-	looking bool      // a look runs: the poll loop starts no other one
-	failed  bool      // a removal failed, and the log has it
-	uses    int       // creates that ended: a list from before one can miss its entrance
+	held    map[string]int // the den entrances of PIDs by their listen address
+	until   time.Time      // end of the wait for PIDs; zero: not started
+	next    time.Time      // the next look of the poll loop
+	soon    time.Time      // until then, the poll loop looks at each poll
+	looking bool           // a look runs: the poll loop starts no other one
+	failed  bool           // a removal failed, and the log has it
+	uses    int            // creates that ended: a list from before one can miss its entrance
 }
 
 func (a *addedPort) key() portKey { return portKey{a.Den, a.Port, a.Protocol} }
@@ -128,15 +130,34 @@ func (m *Manager) enter(ctx context.Context, k portKey, take bool) (done func(),
 	}, nil
 }
 
-// HoldPort tells that the command pid (0: not known) holds a den entrance on a
-// den port, and makes it again after a cut.
-func (m *Manager) HoldPort(den string, port int, protocol string, pid int) {
+// HoldPort tells that the command pid (0: not known) holds the den entrance that listens on addr
+// and uses a den port, and makes it again after a cut.
+func (m *Manager) HoldPort(den string, port int, protocol, addr string, pid int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for a := range m.addedLocked(portKey{den, port, protocol}) {
 		a.PIDs = slices.DeleteFunc(a.PIDs, func(p int) bool { return p == pid || !m.canReturn(p) })
 		a.PIDs, a.until = append(a.PIDs, pid), time.Time{}
+		if a.held == nil {
+			a.held = map[string]int{}
+		}
+		a.held[addr] = pid
 		m.save()
+	}
+}
+
+// UnholdPort tells that a user removed the den entrance that listens on addr: its command does not
+// make it again, so the port does not wait for the command, unless it holds another entrance.
+func (m *Manager) UnholdPort(den string, port int, protocol, addr string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for a := range m.addedLocked(portKey{den, port, protocol}) {
+		pid, ok := a.held[addr]
+		delete(a.held, addr)
+		if ok && !slices.Contains(slices.Collect(maps.Values(a.held)), pid) {
+			a.PIDs = slices.DeleteFunc(a.PIDs, func(p int) bool { return p == pid })
+			m.save()
+		}
 	}
 }
 

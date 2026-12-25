@@ -27,9 +27,16 @@ import (
 // profile sees it, or this machine ("", "").
 type entrancePlace struct{ profile, team string }
 
+// portPlace is a place that can hold an entrance to one den port. sure is false when the relay of
+// the profile is only possibly the one of the den.
+type portPlace struct {
+	entrancePlace
+	sure bool
+}
+
 var (
 	errPortUsed  = errors.New("an entrance uses it")
-	errNotMember = errors.New("the user of the profile is not in the team")
+	errCannotAsk = errors.New("the profile cannot ask for the entrances of the team")
 )
 
 // Unused implements forward.Node. The ports share one list of each place, and wait only for the
@@ -64,9 +71,11 @@ func (n hubNode) Unused(ctx context.Context, ports []forward.DenPort, each func(
 	wg.Wait()
 }
 
-// unused is nil when no entrance uses p. An error of a place that can hold one is an error.
+// unused is nil when no entrance uses p. This machine must give its list, and at least one profile
+// that is on the relay of the den for sure. A profile that cannot ask does not count. A profile that
+// is only possibly on that relay can show an entrance, but its answer proves nothing.
 func (n hubNode) unused(ctx context.Context, entries []profiles.Entry, p forward.DenPort, list func(entrancePlace) ([]model.Entrance, error)) error {
-	places, linked, err := n.entrancePlaces(ctx, entries, p)
+	places, needsTeam, err := n.entrancePlaces(ctx, entries, p)
 	if err != nil {
 		return err
 	}
@@ -74,7 +83,7 @@ func (n hubNode) unused(ctx context.Context, entries []profiles.Entry, p forward
 	var wg sync.WaitGroup
 	for i, pl := range places {
 		wg.Go(func() {
-			l, err := list(pl)
+			l, err := list(pl.entrancePlace)
 			// The den id only: one den can have two node refs.
 			if slices.ContainsFunc(l, func(e model.Entrance) bool {
 				return e.Den == p.Den && e.RemotePort == p.Port && cmp.Or(e.Protocol, model.PortProtocolTCP) == p.Protocol
@@ -85,16 +94,18 @@ func (n hubNode) unused(ctx context.Context, entries []profiles.Entry, p forward
 		})
 	}
 	wg.Wait()
-	asked := false // the relay team
 	for i, pl := range places {
-		switch {
-		case errs[i] == nil:
-			asked = asked || pl.team != ""
-		case errs[i] != errNotMember:
-			return errs[i]
+		switch err := errs[i]; {
+		case err == errPortUsed:
+			return err
+		case !pl.sure || err == errCannotAsk:
+		case err != nil:
+			return err
+		case pl.team != "":
+			needsTeam = false
 		}
 	}
-	if linked && !asked {
+	if needsTeam {
 		return errors.New("no profile of this machine can ask the relay team of the den")
 	}
 	return nil
@@ -102,8 +113,8 @@ func (n hubNode) unused(ctx context.Context, entries []profiles.Entry, p forward
 
 // entrancePlaces are the places that can hold an entrance to p: the relay team of its den, and
 // this machine for a den of this machine. An entrance to a den without a team is on its own node.
-// linked: a relay reaches the den through a link of this machine, so its team must answer.
-func (n hubNode) entrancePlaces(ctx context.Context, entries []profiles.Entry, p forward.DenPort) (out []entrancePlace, linked bool, err error) {
+// needsTeam: a relay team can reach the den, so the team must answer.
+func (n hubNode) entrancePlaces(ctx context.Context, entries []profiles.Entry, p forward.DenPort) (out []portPlace, needsTeam bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, relayTimeout)
 	defer cancel()
 	profile, team, nodeID, viaRelay := ParseRef(p.Node)
@@ -114,13 +125,13 @@ func (n hubNode) entrancePlaces(ctx context.Context, entries []profiles.Entry, p
 		}
 		for _, e := range entries {
 			if tunnel.SameRelay(e.RelayURL, entries[home].RelayURL) {
-				out = append(out, entrancePlace{e.Name, team})
+				out = append(out, portPlace{entrancePlace{e.Name, team}, true})
 			}
 		}
 	}
 	localID, local := n.h.b.LocalNode()
 	if nodeID != localID && viaRelay {
-		return out, false, nil
+		return out, true, nil
 	}
 	if local == nil {
 		return nil, false, errors.New("the runner is off on this machine")
@@ -129,59 +140,63 @@ func (n hubNode) entrancePlaces(ctx context.Context, entries []profiles.Entry, p
 	var se statusError
 	switch {
 	case errors.As(err, &se) && se.HTTPStatus() == http.StatusNotFound:
-		return out, false, nil // gone, or a den of another node with the same node id
+		return out, viaRelay, nil // gone, or a den of another node with the same node id
 	case err != nil:
 		return nil, false, err
 	}
-	out = append(out, entrancePlace{})
+	out = append(out, portPlace{sure: true})
+	linked := false
 	if link := b.Labels[backend.LabelLink]; link != "" {
-		var team []entrancePlace
+		var team []portPlace
 		team, linked = n.linkPlaces(ctx, entries, link)
 		out = append(out, team...)
 	}
-	return out, linked, nil
+	return out, viaRelay || linked, nil
 }
 
 // linkPlaces are the places of the relay team of a link of this machine: one for each profile
-// that is on its relay for sure. linked is false for a lost link, which no relay reaches.
-func (n hubNode) linkPlaces(ctx context.Context, entries []profiles.Entry, link string) (out []entrancePlace, linked bool) {
-	var teamOf func(e profiles.Entry) string // "": not on the relay, or no proof
+// that can be on its relay. linked is false for a lost link, which no relay reaches.
+func (n hubNode) linkPlaces(ctx context.Context, entries []profiles.Entry, link string) (out []portPlace, linked bool) {
+	var teamOf func(e profiles.Entry) (team string, sure bool) // "": not on the relay
 	links := n.h.b.Links()
 	if i := slices.IndexFunc(links, func(l model.NodeLink) bool { return l.ID == link }); i >= 0 {
 		l := links[i]
-		teamOf = func(e profiles.Entry) string {
-			// Only a connected link can prove that a profile with another URL has its relay.
-			if l.Connected && !tunnel.SameRelay(e.RelayURL, l.RelayURL) {
-				if on, _ := n.h.b.LinkOn(ctx, e, l.TeamID); on != link {
-					return ""
-				}
+		teamOf = func(e profiles.Entry) (string, bool) {
+			if tunnel.SameRelay(e.RelayURL, l.RelayURL) {
+				return l.TeamID, true
 			}
-			return l.TeamID
+			if !l.Connected { // only a connected link can prove or refuse another URL
+				return l.TeamID, false
+			}
+			on, proof := n.h.b.LinkOn(ctx, e, l.TeamID)
+			if on != link {
+				return "", false
+			}
+			return l.TeamID, proof > ProofPastURL // another server can have a past URL now
 		}
 	} else if host, _ := n.h.b.HostLink(ctx, profiles.Entry{}); host == link {
-		teamOf = func(e profiles.Entry) string {
+		teamOf = func(e profiles.Entry) (string, bool) {
 			_, team := n.h.b.HostLink(ctx, e)
-			return team
+			return team, true
 		}
 	} else {
 		return nil, false
 	}
-	teams := make([]string, len(entries))
+	places := make([]portPlace, len(entries))
 	var wg sync.WaitGroup
 	for i, e := range entries {
-		wg.Go(func() { teams[i] = teamOf(e) })
+		wg.Go(func() {
+			team, sure := teamOf(e)
+			places[i] = portPlace{entrancePlace{e.Name, team}, sure}
+		})
 	}
 	wg.Wait()
-	for i, team := range teams {
-		if team != "" {
-			out = append(out, entrancePlace{entries[i].Name, team})
-		}
-	}
-	return out, true
+	return slices.DeleteFunc(places, func(pl portPlace) bool { return pl.team == "" }), true
 }
 
 // entrancesAt lists the entrances of one place. A relay answers with its own entrances and the
-// den entrances of the nodes of the team, and with an error for each node that did not answer.
+// den entrances of the nodes of the team, and with an error for each node that did not answer: the
+// result then has both.
 func (n hubNode) entrancesAt(ctx context.Context, entries []profiles.Entry, pl entrancePlace) ([]model.Entrance, error) {
 	ctx, cancel := context.WithTimeout(ctx, relayTimeout)
 	defer cancel()
@@ -194,14 +209,12 @@ func (n hubNode) entrancesAt(ctx context.Context, entries []profiles.Entry, pl e
 	l, err := apiclient.New(e.RelayURL, e.Session).WithTeam(pl.team).Entrances(ctx, apiclient.EntranceFilter{})
 	var ae *apiclient.Error
 	switch {
-	case errors.As(err, &ae) && ae.Status == http.StatusNotFound && strings.HasPrefix(ae.Message, "no such endpoint"):
-		return nil, nil // an older relay has no entrances
-	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusForbidden):
-		return nil, errNotMember
+	case errors.As(err, &ae) && slices.Contains([]int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}, ae.Status):
+		return nil, errCannotAsk
 	case err != nil:
 		return nil, err
 	case len(l.Errors) > 0:
-		return nil, fmt.Errorf("node %s: %s", l.Errors[0].Name, l.Errors[0].Error)
+		return l.Entrances, fmt.Errorf("node %s: %s", l.Errors[0].Name, l.Errors[0].Error)
 	}
 	return l.Entrances, nil
 }

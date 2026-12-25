@@ -191,10 +191,13 @@ func (s hubDenEntrances) Create(ctx context.Context, req model.EntranceRequest) 
 		return model.Entrance{}, err
 	}
 	if req.Hold && req.CreatedBy == model.ForwardByCLI { // `den forward --into` makes it again after a cut
-		s.h.forwards.HoldPort(req.Den, req.RemotePort, req.Protocol, req.HoldPID)
+		s.h.forwards.HoldPort(req.Den, req.RemotePort, req.Protocol, listenAddr(e), req.HoldPID)
 	}
 	return denView(listen, e), nil
 }
+
+// listenAddr names a den entrance for its hold: a command makes it again on the same address, with another id.
+func listenAddr(e model.Entrance) string { return fmt.Sprintf("%s %s:%d", e.ListenDen, e.Bind, e.Port) }
 
 // needsUpgrade is the 409 of a node or relay without a feature.
 func needsUpgrade(format string, args ...any) error {
@@ -293,5 +296,9 @@ func (s hubDenEntrances) Remove(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.call(ctx, http.MethodDelete, e.ListenNode, denRest(e.ListenDen)+"/entrances/"+url.PathEscape(e.ID), nil, nil)
+	if err := s.call(ctx, http.MethodDelete, e.ListenNode, denRest(e.ListenDen)+"/entrances/"+url.PathEscape(e.ID), nil, nil); err != nil {
+		return err
+	}
+	s.h.forwards.UnholdPort(e.Den, e.RemotePort, cmp.Or(e.Protocol, model.PortProtocolTCP), listenAddr(e))
+	return nil
 }

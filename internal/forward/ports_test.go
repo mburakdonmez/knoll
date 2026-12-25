@@ -306,29 +306,31 @@ func TestUnknownUsersKeepPort(t *testing.T) {
 	})
 }
 
+// wantWait checks that the port waits for a command.
+func wantWait(t *testing.T, m *Manager, n *fakeNode) {
+	t.Helper()
+	eventually(t, "the wait starts", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return len(m.added) == 1 && !m.added[0].until.IsZero()
+	})
+	wantPort(t, n, "the command can come back")
+}
+
 // A command that holds a den entrance makes it again after a cut or a restart of the hub, and it
 // refuses a port that is not enabled.
 func TestAddedPortWaitsForHeldEntrance(t *testing.T) {
 	home, n, a := t.TempDir(), newFakeNode(t), &alivePIDs{pids: map[int]bool{7: true}}
 	m := newManager(t, home, n, a)
 	f := create(t, m, model.ForwardRequest{})
-	m.HoldPort("b1", denPort, model.PortProtocolTCP, 7)
+	m.HoldPort("b1", denPort, model.PortProtocolTCP, "c1 127.0.0.1:1", 7)
 	n.set(func(n *fakeNode) { n.entrance[denPort] = true })
 	remove(t, m, f)
 	n.set(func(n *fakeNode) { n.entrance[denPort] = false }) // a cut
-	waits := func(m *Manager) {
-		t.Helper()
-		eventually(t, "the wait starts", func() bool {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			return len(m.added) == 1 && !m.added[0].until.IsZero()
-		})
-		wantPort(t, n, "the command can come back")
-	}
-	waits(m)
+	wantWait(t, m, n)
 	m.Close()
 	m = newManager(t, home, n, a)
-	waits(m)
+	wantWait(t, m, n)
 	a.set(7, false)
 	wantGone(t, n)
 }
@@ -671,5 +673,30 @@ func TestPortReleased(t *testing.T) {
 	n.looked(t)
 	wantPort(t, n, "the node still has the entrance")
 	n.set(func(n *fakeNode) { n.entrance[denPort] = false })
+	wantGone(t, n)
+}
+
+// A user removes one of two den entrances of a command: the port still waits for the command.
+func TestUnholdPort(t *testing.T) {
+	n, a := newFakeNode(t), &alivePIDs{pids: map[int]bool{7: true}}
+	m := newManager(t, "", n, a)
+	f := create(t, m, model.ForwardRequest{})
+	m.HoldPort("b1", denPort, model.PortProtocolTCP, "c1 127.0.0.1:1", 7)
+	m.HoldPort("b1", denPort, model.PortProtocolTCP, "c1 127.0.0.1:2", 7)
+	remove(t, m, f)
+	m.UnholdPort("b1", denPort, model.PortProtocolTCP, "c1 127.0.0.1:1")
+	wantWait(t, m, n)
+	m.UnholdPort("b1", denPort, model.PortProtocolTCP, "c1 127.0.0.1:2")
+	wantGone(t, n)
+}
+
+func TestForwardsFileWithNull(t *testing.T) {
+	home, n := t.TempDir(), newFakeNode(t)
+	n.ports[denPort] = true
+	data := `{"forwards": [], "ports": [null, {"node": "n1", "den": "b1", "port": 8000, "protocol": "tcp"}]}`
+	if err := os.WriteFile(filepath.Join(home, FileName), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newManager(t, home, n, nil)
 	wantGone(t, n)
 }

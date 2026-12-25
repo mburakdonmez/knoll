@@ -108,6 +108,8 @@ type fakeRelay struct {
 
 	// failEntrances makes GET /api/v1/entrances answer 502.
 	failEntrances atomic.Bool
+	// refuseEntrances is a status that a proxy answers for it.
+	refuseEntrances atomic.Int64
 	// hangEntrances makes it accept the call and not answer.
 	hangEntrances atomic.Bool
 	// denEntrances are the den entrances of the nodes (default: none).
@@ -161,6 +163,10 @@ func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fake
 	mux.HandleFunc("GET /api/v1/entrances", authed(func(w http.ResponseWriter, r *http.Request) {
 		if fr.hangEntrances.Load() {
 			<-r.Context().Done()
+			return
+		}
+		if code := fr.refuseEntrances.Load(); code != 0 {
+			http.Error(w, "refused", int(code))
 			return
 		}
 		if fr.failEntrances.Load() {
@@ -305,7 +311,7 @@ type fakeBackend struct {
 	localID     string
 	local       http.Handler
 	links       []model.NodeLink
-	hostURL     string // of the relay in this process: link "host", team t1
+	hostURL     string // of the relay in this process: link "host", team t1; "": it is off
 	lost        []model.LostLink
 	moved       []model.MoveDensRequest
 	proofs      map[string]LinkProof // by relay URL of a link; default ProofLinkURL
@@ -336,15 +342,19 @@ func (f *fakeBackend) LinkOn(_ context.Context, p profiles.Entry, team string) (
 	if _, on := f.HostLink(context.Background(), p); on != "" && on == team {
 		return "host", ProofLinkURL
 	}
+	if proof := f.proofs[p.RelayURL]; proof != NoProof { // of a link with another URL
+		for _, l := range f.Links() {
+			if l.TeamID == team {
+				return l.ID, proof
+			}
+		}
+	}
 	return "", NoProof
 }
 func (f *fakeBackend) HostLink(_ context.Context, p profiles.Entry) (link, team string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	switch f.hostURL {
-	case "":
-		return "", ""
-	case p.RelayURL:
+	if f.hostURL != "" && f.hostURL == p.RelayURL {
 		return "host", "t1"
 	}
 	return "host", ""

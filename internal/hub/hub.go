@@ -52,8 +52,8 @@ type Backend interface {
 	// LinkOn returns the id of the link (label knoll.link of its dens) that proves that this node
 	// is the one with its id in team on the relay of profile p, or "" and NoProof.
 	LinkOn(ctx context.Context, p profiles.Entry, team string) (link string, proof LinkProof)
-	// HostLink returns the id of the link of the relay in this process ("": this process has no
-	// relay), and the team of its node when p is a profile of that relay ("": it is not).
+	// HostLink returns the id of the link of the relay in this process, also while that relay is off:
+	// it is never a lost link. team is the one of its node when p is a profile of that relay, else "".
 	HostLink(ctx context.Context, p profiles.Entry) (link, team string)
 	Links() []model.NodeLink
 	CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error)

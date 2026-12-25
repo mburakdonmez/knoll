@@ -808,14 +808,11 @@ func (s *Server) LinkOn(ctx context.Context, p profiles.Entry, team string) (str
 	return "", hub.NoProof
 }
 
-// HostLink implements hub.Backend. While the settings start the relay again, it has the link and no team.
+// HostLink implements hub.Backend. While the relay is off, or starts again, it has the link and no team.
 func (s *Server) HostLink(ctx context.Context, p profiles.Entry) (link, team string) {
 	s.mu.Lock()
-	on, host := s.cfg.RelayHost, s.host
+	host := s.host
 	s.mu.Unlock()
-	if !on {
-		return "", ""
-	}
 	if host != nil && host.isAt(p.RelayURL) {
 		team = host.relay.HostTeam(ctx, p.Session)
 	}
