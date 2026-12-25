@@ -12,9 +12,10 @@ import (
 	"os/user"
 	"runtime"
 	"strconv"
+	"syscall"
 	"time"
 
-	"golang.org/x/term"
+	"github.com/mburakdonmez/knoll/internal/tty"
 )
 
 // HostSetupSystem finds the ways to root of this machine. It runs `sudo -n true` (no prompt).
@@ -77,23 +78,25 @@ func runElevated(ctx context.Context, way string, argv []string) error {
 }
 
 const (
-	sudoEnd   = time.Second            // how long sudo can take to end after ctx
+	sudoEnd   = time.Second            // how long sudo can take to end after ctx, before Knoll says that it waits
 	signalGap = 100 * time.Millisecond // how long after sudo the same Ctrl-C can end ctx
 )
 
-// runInTerminal runs argv with this terminal. When ctx ends first, it puts back the state of the terminal, because a
-// killed sudo leaves it without echo, and returns ErrQuestionEnded. It does not wait for a sudo that this user cannot kill.
+// runInTerminal runs argv with this terminal. When ctx ends first, it returns ErrQuestionEnded, or ErrEndedAfterSetup
+// when argv was successful. It always waits until argv ends: this user cannot end a sudo that runs as root, and such a
+// sudo can still ask for the password or do the root step. Then it puts back the state of the terminal, because a sudo
+// that a signal ended can leave it without echo.
 func runInTerminal(ctx context.Context, argv []string) error {
-	fd := int(os.Stdin.Fd())
-	before, stateErr := term.GetState(fd)
+	terminal, _ := tty.Save(os.Stdin) // nil without a terminal
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
-	err := ErrQuestionEnded
+	var err error
 	select {
 	case err = <-ended:
 		if err != nil {
@@ -104,17 +107,20 @@ func runInTerminal(ctx context.Context, argv []string) error {
 		}
 	case <-ctx.Done():
 		select {
-		case err = <-ended:
+		case <-ended:
 		case <-time.After(sudoEnd):
+			fmt.Fprintln(os.Stderr, "\nsudo still runs. Knoll waits until it ends.")
+			<-ended
 		}
 	}
-	if err == nil || ctx.Err() == nil {
+	if ctx.Err() == nil {
 		return err
 	}
-	if stateErr == nil {
-		_ = term.Restore(fd, before)
-	}
+	terminal.Restore(true)
 	fmt.Fprintln(os.Stderr)
+	if cmd.ProcessState.Success() {
+		return ErrEndedAfterSetup
+	}
 	return ErrQuestionEnded
 }
 

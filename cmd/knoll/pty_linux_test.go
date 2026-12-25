@@ -8,6 +8,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const (
+	readTermios  = unix.TCGETS
+	writeTermios = unix.TCSETS
+)
+
 // openPTY opens a pseudo terminal: the side of the user, and the side of the command.
 func openPTY(t *testing.T) (user, command *os.File) {
 	t.Helper()

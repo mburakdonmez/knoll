@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +47,14 @@ func TestCtrlCBeforeTheQuestion(t *testing.T) {
 	interruptSelf(t)
 	<-ctx.Done()
 
+	for range 100 { // an answer that is ready does not win
+		ready := strings.NewReader("y\n")
+		wantExitCode(t, exitInterrupted, func() error { return confirm(askingCommand(ctx, ready), false, "Continue?") })
+		if ready.Len() != 2 {
+			t.Fatal("the question took the answer")
+		}
+	}
+
 	in, _, _ := waitingInput(t)
 	wantExitCode(t, exitInterrupted, func() error { return confirm(askingCommand(ctx, in), false, "Continue?") })
 
@@ -56,6 +65,23 @@ func TestCtrlCBeforeTheQuestion(t *testing.T) {
 	}()
 	if yes, err := askCancel(askingCommand(ctx, in), "Cancel?"); !yes || err != nil {
 		t.Fatalf("the cancel question gave %v, %v", yes, err)
+	}
+}
+
+// signalFirst is a terminal that gets Ctrl-C and an answer together: it sends the signal, then it gives the line.
+type signalFirst struct{ signal func() }
+
+func (in *signalFirst) Read(p []byte) (int, error) {
+	in.signal()
+	return copy(p, "y\n"), nil
+}
+
+func TestAnswerAfterCtrlCDoesNotCount(t *testing.T) {
+	onTerminal(t)
+	catchInterrupts(t)
+	for range 100 {
+		in := &signalFirst{func() { interruptSelf(t) }}
+		wantExitCode(t, exitInterrupted, func() error { return confirm(askingCommand(context.Background(), in), false, "Continue?") })
 	}
 }
 
