@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
@@ -98,6 +100,54 @@ func TestLocalDenNote(t *testing.T) {
 }
 
 func answer(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
+
+// A relay is no local hub: when it says that its node is this machine, and lists links, it cannot write the note.
+func TestLocalDenNoteNeedsALocalHub(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dev.den.tar.zst")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for kind, blocks := range map[string]map[string]int{
+		apiclient.TargetProfile: {"create_den": 1, "import_den": 2},
+		apiclient.TargetURL:     {"create_den": 1, "import_den": 2},
+		apiclient.TargetLocal:   {"create_den": 2, "import_den": 3},
+	} {
+		for tool, args := range map[string]map[string]any{"create_den": {"kind": "shell"}, "import_den": {"path": path}} {
+			t.Run(kind+" "+tool, func(t *testing.T) {
+				h, _, ctx := namesHub(t, model.NodeSummary{ID: "n1", Name: "laptop", Local: true, Online: true})
+				next := h.Server.Config.Handler
+				h.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/v1/me":
+						answer(w, model.Me{Context: "relay"})
+					case "/api/v1/links":
+						answer(w, model.LinkList{Links: []model.NodeLink{noteLink("https://relay.example.com")}})
+					default:
+						next.ServeHTTP(w, r)
+					}
+				})
+				cs := connectSource(t, ctx, func(context.Context) (*apiclient.Target, error) {
+					return &apiclient.Target{Kind: kind, Client: apiclient.New(h.URL(), "tok")}, nil
+				})
+				res := call(t, ctx, cs, tool, args)
+				if res.IsError || len(res.Content) != blocks[tool] {
+					t.Errorf("want %d blocks: %s", blocks[tool], text(res))
+				}
+			})
+		}
+	}
+}
+
+// No list of links shows the relay of this machine, so the note does not send its user there.
+func TestLocalDenNoteOfARelayHost(t *testing.T) {
+	const check, list = "check the relay with `knoll profile ls --check`", "knoll link ls"
+	for _, relay := range []string{"http://127.0.0.1:7000", "https://relay.example.com/a%20b"} {
+		host := &model.HostTeam{RelayURL: relay, TeamID: "fedcba9876543210", TeamName: "Home", NodeID: "n1"}
+		wantNote(t, localNote(t, host), []string{check}, []string{list})
+		wantNote(t, localNote(t, host, noteLink("https://relay.example.com")), []string{check, "for a link also with `" + list + "`"}, nil)
+	}
+	wantNote(t, localNote(t, nil, noteLink("https://relay.example.com")), []string{check, "for a link also with `" + list + "`"}, nil)
+}
 
 // The descriptions tell an agent about local dens before it calls the tool.
 func TestLocalDenInDescriptions(t *testing.T) {

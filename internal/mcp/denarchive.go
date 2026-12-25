@@ -49,7 +49,7 @@ func addArchiveTools(s *sdk.Server, src ClientSource) {
 		InputSchema: schema[importInput](func(p map[string]*jsonschema.Schema) {
 			p["runtime"].Enum = enum(model.EngineDocker, model.EngineBuiltin)
 		}),
-	}, bind(src, importDen))
+	}, bindTarget(src, importDen))
 }
 
 // localPath turns ~/ into the home folder and needs an absolute path.
@@ -104,7 +104,8 @@ func exportDen(ctx context.Context, c *apiclient.Client, in exportInput) (*sdk.C
 	return out, nil, err
 }
 
-func importDen(ctx context.Context, c *apiclient.Client, in importInput) (*sdk.CallToolResult, any, error) {
+func importDen(ctx context.Context, t *apiclient.Target, in importInput) (*sdk.CallToolResult, any, error) {
+	c := t.Client
 	path, err := localPath(in.Path)
 	if err != nil {
 		return nil, nil, err
@@ -129,7 +130,7 @@ func importDen(ctx context.Context, c *apiclient.Client, in importInput) (*sdk.C
 	out, err := jsonResult(viewOf(b, n))
 	if err == nil {
 		out.Content = append(out.Content, &sdk.TextContent{Text: archiveNote})
-		addLocalNote(ctx, c, out, "import_den", in.Node, n)
+		addLocalNote(ctx, t, out, "import_den", in.Node, n)
 	}
 	return out, nil, err
 }

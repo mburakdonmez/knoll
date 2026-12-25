@@ -60,7 +60,7 @@ func TestImportProfile(t *testing.T) {
 	h := setup(t)
 	r := h.runLocal(t, true, "", "", "--profile", "p")
 	h.wantTeam(t, r, h.acme, "n1")
-	if strings.Contains(r.stderr, "which node") || !strings.Contains(r.stderr, "into node laptop of "+titled("acme", h.relay)+"...") {
+	if strings.Contains(r.stderr, "which node") || !strings.Contains(r.stderr, `into node "laptop" of `+titled("acme", h.relay)+"...") {
 		t.Fatalf("--profile: %q", r.stderr)
 	}
 	h = setup(t)
@@ -110,7 +110,7 @@ func TestImportTeamIsTheNamedTeam(t *testing.T) {
 		h := setup(t, true, name)
 		r := h.run(t, false, "", h.archive, "--team", h.acme)
 		h.wantTeam(t, r, h.acme, "g1")
-		if !strings.Contains(r.stderr, "into node gpu of "+titled("acme", h.relay)+"...") {
+		if !strings.Contains(r.stderr, `into node "gpu" of `+titled("acme", h.relay)+"...") {
 			t.Fatalf("the line has no team: %q", r.stderr)
 		}
 		for _, tty := range []bool{true, false} {

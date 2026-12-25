@@ -436,7 +436,7 @@ A local den is in no team, and team secrets cannot attach to it. When `create_de
 2. Call `list_nodes`, and find a node of the team.
 3. Call the tool again with the ref of that node as `node`, and with another name. The local den stays.
 
-If `list_nodes` has no node of the team, ask the user to check the relay with `knoll link ls` and `knoll profile ls --check`. If the relay answers and no signed-in profile is in the team, the user must sign in. The text has the command, with `--insecure-relay` for a relay with plain HTTP. `knoll serve` must run with that setting too. When the relay URL has a character that a shell can read in another way, the text has no command and no URL, and says where the URL is. The text also says when this machine is offline in a team.
+If `list_nodes` has no node of the team, ask the user to check the relay with `knoll profile ls --check`. For a link, `knoll link ls` helps too. It does not list the team of a relay host. If the relay answers and no signed-in profile is in the team, the user must sign in. The text has the command, with `--insecure-relay` for a relay with plain HTTP. `knoll serve` must run with that setting too. When the relay URL has a character that a shell can read in another way, the text has no command and no URL, and says where the URL is. The text also says when this machine is offline in a team.
 
 ## Dev servers
 

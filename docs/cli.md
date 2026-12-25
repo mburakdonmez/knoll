@@ -477,7 +477,7 @@ An import into a team goes through the relay, so it needs a signed-in profile th
 
 `create` does the same as `import` in each of these cases. The command that it prints has the flags that you gave. If you gave `--env`, it prints only the flags to add, because an environment variable can hold a secret.
 
-The own node of a relay host is in a team of its own relay, but `knoll link ls` does not list it. `create` and `import` know this team, and the same rules apply. A profile at another URL of this relay can show the node without a proof that it is this machine. Then the text says so, and names the node ref for `--node`. The running `knoll serve` must be newer than v0.3.2. With an older one, there is no question and no warning: use `--team`.
+The own node of a relay host is in a team of its own relay, but `knoll link ls` does not list it. `create` and `import` know this team, and the same rules apply. To check its relay, use only `knoll profile ls --check`. A profile at another URL of this relay can show the node without a proof that it is this machine. Then the text says so, and names the node ref for `--node`. The running `knoll serve` must be newer than v0.3.2. With an older one, there is no question and no warning: use `--team`.
 
 #### Den archives are trusted input
 

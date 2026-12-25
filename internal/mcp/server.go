@@ -246,7 +246,7 @@ func register(s *sdk.Server, src ClientSource) {
 			p["display_width"].Minimum = new(0.0)
 			p["display_height"].Minimum = new(0.0)
 		}),
-	}, bind(src, createDen))
+	}, bindTarget(src, createDen))
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "clone_den",
@@ -811,7 +811,8 @@ func listRuntimes(ctx context.Context, c *apiclient.Client, in nodeInput) (*sdk.
 	return listResult(out, failed)
 }
 
-func createDen(ctx context.Context, c *apiclient.Client, in createInput) (*sdk.CallToolResult, any, error) {
+func createDen(ctx context.Context, t *apiclient.Target, in createInput) (*sdk.CallToolResult, any, error) {
+	c := t.Client
 	n, _, err := c.CreateNode(ctx, in.Node)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w. Give `node` (a ref from list_nodes)", err)
@@ -849,7 +850,7 @@ func createDen(ctx context.Context, c *apiclient.Client, in createInput) (*sdk.C
 	}
 	res, err := jsonResult(viewOf(b, n))
 	if err == nil {
-		addLocalNote(ctx, c, res, "create_den", in.Node, n)
+		addLocalNote(ctx, t, res, "create_den", in.Node, n)
 	}
 	return res, nil, err
 }

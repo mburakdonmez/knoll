@@ -101,6 +101,31 @@ func TestRelayHostWithoutProof(t *testing.T) {
 	})
 }
 
+// `knoll link ls` does not list the relay of a relay host: only a user of a link looks there when a session ended.
+func TestRelayHostSessionEnded(t *testing.T) {
+	const profiles, links = "Check the relay with `knoll profile ls --check`. Sign in again", "Check the relay with `knoll link ls` or `knoll profile ls --check`. Sign in again"
+	both(t, func(t *testing.T, _ string, run func(*importHub, bool, string, ...string) result) {
+		text := func(h *importHub, team string) string {
+			t.Helper()
+			r := run(h, false, "", "--team", team)
+			if local, inTeam := h.newDens(); r.err == nil || local+inTeam != 0 {
+				t.Fatalf("want an error and no den: %+v", r)
+			}
+			return r.err.Error()
+		}
+		h := newRelayHost(t, false)
+		h.signIn(t, "p", h.relay, "ended")
+		checkText(t, text(h, h.acme), []string{profiles}, []string{"knoll link ls"})
+		h.links = []model.NodeLink{{ID: "l-ops", RelayURL: "https://relay.example.com", TeamID: "t-ops", TeamName: "ops", NodeID: "n1", Connected: true}}
+		checkText(t, text(h, h.acme), []string{profiles}, []string{"knoll link ls"})
+
+		h = newImportHub(t, false, "acme")
+		h.host, h.hostURL = "0123456789abcdef", "http://127.0.0.1:1"
+		h.signIn(t, "p", h.relay, "ended")
+		checkText(t, text(h, h.acme), []string{links}, nil)
+	})
+}
+
 // Without the links, --team can mean another team than the user knows of: no den.
 func TestTeamNeedsTheLinks(t *testing.T) {
 	both(t, func(t *testing.T, _ string, run func(*importHub, bool, string, ...string) result) {
@@ -125,14 +150,14 @@ func TestCreateNamesThePlace(t *testing.T) {
 	}
 	for _, args := range [][]string{{"--team", "acme"}, {"--team", "acme", "--no-wait"}} {
 		h := setup(t)
-		checkText(t, must(t, h.create(t, false, "", args...)).stderr, []string{" on node laptop of " + titled("acme", h.relay) + "..."}, nil)
+		checkText(t, must(t, h.create(t, false, "", args...)).stderr, []string{` on node "laptop" of ` + titled("acme", h.relay) + "..."}, nil)
 	}
 	h := setup(t)
 	if r := must(t, h.create(t, false, "", "--team", "acme", "--json")); r.stderr != "" {
 		t.Errorf("--json: %q", r.stderr)
 	}
 	h = setup(t)
-	checkText(t, must(t, h.create(t, false, "", "--local")).stderr, []string{" on node laptop...\n"}, []string{"team"})
+	checkText(t, must(t, h.create(t, false, "", "--local")).stderr, []string{` on node "laptop"...` + "\n"}, []string{"team"})
 	h = setup(t)
 	if r := must(t, h.create(t, false, "", "--local", "--no-wait")); r.stderr != "" {
 		t.Errorf("--local --no-wait: %q", r.stderr)
@@ -150,7 +175,7 @@ func TestTeamIDStopsEarly(t *testing.T) {
 		var asked atomic.Int32
 		onTeams(far, func(http.ResponseWriter, *http.Request) bool { asked.Add(1); return false })
 		r := must(t, run(h, false, "", "--team", h.acme))
-		checkText(t, r.stderr, []string{"node laptop of " + titled("acme", h.relay)}, nil) // the link still selects this machine
+		checkText(t, r.stderr, []string{`node "laptop" of ` + titled("acme", h.relay)}, nil) // the link still selects this machine
 		if n := asked.Load(); n != 0 {
 			t.Errorf("%d requests to the other relay", n)
 		}

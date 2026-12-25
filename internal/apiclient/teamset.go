@@ -132,6 +132,13 @@ func (s *TeamSet) AddHost() bool {
 	return true
 }
 
+// OnlyHost reports whether `knoll link ls` cannot help with relay: this node is on a relay host, and no link uses relay.
+func (s *TeamSet) OnlyHost(relay string) bool {
+	return s.host != nil && !slices.ContainsFunc(s.links, func(l model.NodeLink) bool {
+		return l.ID != model.HostLinkID && tunnel.SameRelay(l.RelayURL, relay)
+	})
+}
+
 // MaxTeams is how many teams a text about this node lists.
 const MaxTeams = 5
 

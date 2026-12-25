@@ -20,13 +20,14 @@ const localDenHint = "Without `node`, it can make a local den: a den in no team,
 const maxRelayURL = 200
 
 // addLocalNote adds a text to the result of tool when it made a local den on a node that is in a team, and the
-// caller gave no node. A failure to read the teams adds nothing: the den is there.
-func addLocalNote(ctx context.Context, c *apiclient.Client, res *sdk.CallToolResult, tool, node string, n *model.NodeSummary) {
-	if node != "" || !n.Local {
+// caller gave no node. A failure to read the teams adds nothing: the den is there. A relay makes no local den, also
+// when it says so.
+func addLocalNote(ctx context.Context, t *apiclient.Target, res *sdk.CallToolResult, tool, node string, n *model.NodeSummary) {
+	if node != "" || !n.Local || !t.LocalHub(ctx) {
 		return
 	}
 	s := &apiclient.TeamSet{}
-	_ = s.ReadLinks(ctx, c)
+	_ = s.ReadLinks(ctx, t.Client)
 	s.AddHost()
 	if len(s.Teams) == 0 {
 		return
@@ -52,6 +53,10 @@ func addLocalNote(ctx context.Context, c *apiclient.Client, res *sdk.CallToolRes
 			add(&signIns, "`knoll login --relay "+relay+"`")
 		}
 	}
+	check := "`knoll profile ls --check`"
+	if slices.ContainsFunc(s.Teams, func(t *apiclient.LinkedTeam) bool { return !t.Host() }) {
+		check += " (for a link also with `knoll link ls`)"
+	}
 	signIn := "the user must sign in to its relay"
 	if len(signIns) > 0 {
 		signIn += ": " + strings.Join(signIns, ", ")
@@ -60,9 +65,9 @@ func addLocalNote(ctx context.Context, c *apiclient.Client, res *sdk.CallToolRes
 		"That is correct when the task needs no team. This machine is in %s. "+
 		"People in a team can see its dens, so ask the user before you make the den in a team or delete a den. "+
 		"To make a den in a team, call %s with another name and with `node`: a ref from list_nodes of a node in that team. "+
-		"If list_nodes has no such node, ask the user to check the relay with `knoll link ls` and `knoll profile ls --check`. "+
+		"If list_nodes has no such node, ask the user to check the relay with %s. "+
 		"If the relay answers and no signed-in profile is in the team, %s.%s",
-		strings.Join(teams, ", ")+apiclient.MoreTeams(len(s.Teams)), tool, signIn, strings.Join(notes, ""))})
+		strings.Join(teams, ", ")+apiclient.MoreTeams(len(s.Teams)), tool, check, signIn, strings.Join(notes, ""))})
 }
 
 // noteTeam names t in a note, and gives its relay URL for a sign-in, or "". An agent can put each value into a

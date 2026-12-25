@@ -71,7 +71,7 @@ func (pl *placer) give(t *apiclient.LinkedTeam) string {
 
 // place is where the den goes, with the relay of the team when it is known.
 func (pl *placer) place(n *model.NodeSummary) string {
-	where := "node " + label(n.Name)
+	where := "node " + model.Quoted(n.Name, maxLabel)
 	if n.TeamID == "" {
 		return where
 	}
@@ -168,7 +168,11 @@ func (pl *placer) silentSteps(silent []apiclient.SilentProfile) string {
 		case p.NotUsed:
 			steps += "\n" + serveHTTP
 		case p.Refused == nil:
-			steps += "\nCheck the relay with `knoll link ls` or `knoll profile ls --check`. Sign in again only if the session ended:\n" + pl.login(p.RelayURL, p.Name)
+			look := "`knoll link ls` or "
+			if pl.OnlyHost(p.RelayURL) {
+				look = ""
+			}
+			steps += "\nCheck the relay with " + look + "`knoll profile ls --check`. Sign in again only if the session ended:\n" + pl.login(p.RelayURL, p.Name)
 		}
 	}
 	return steps
