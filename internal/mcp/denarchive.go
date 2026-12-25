@@ -44,7 +44,7 @@ func addArchiveTools(s *sdk.Server, src ClientSource) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "import_den",
 		Description: "Make a den from an archive file of export_den on the machine of this server, and start it. Knoll checks the SHA-256 of each part and refuses an unknown format version; " +
-			"a refused archive leaves nothing. The isolation is the default of the runtime, or runsc when the archive has runsc: runc never comes from an archive. " + archiveNote,
+			"a refused archive leaves nothing. The isolation is the default of the runtime, or runsc when the archive has runsc: runc never comes from an archive. " + localDenHint + " " + archiveNote,
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)},
 		InputSchema: schema[importInput](func(p map[string]*jsonschema.Schema) {
 			p["runtime"].Enum = enum(model.EngineDocker, model.EngineBuiltin)
@@ -129,6 +129,7 @@ func importDen(ctx context.Context, c *apiclient.Client, in importInput) (*sdk.C
 	out, err := jsonResult(viewOf(b, n))
 	if err == nil {
 		out.Content = append(out.Content, &sdk.TextContent{Text: archiveNote})
+		addLocalNote(ctx, c, out, "import_den", in.Node, n)
 	}
 	return out, nil, err
 }

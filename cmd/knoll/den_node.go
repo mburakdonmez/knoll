@@ -16,17 +16,8 @@ import (
 // inputTTY reports whether a command may ask a question; tests replace it.
 var inputTTY = inputIsTerminal
 
-// createNode is the node of `den create`: --node, else the only node that
-// can create, else a choice on a terminal.
-func createNode(ctx context.Context, cmd *cobra.Command, c *apiclient.Client) (*model.NodeSummary, error) {
-	l, err := c.NodeList(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return chooseNode(ctx, cmd, c, l, !cli.json && inputTTY(cmd))
-}
-
-// chooseNode is createNode in the list l. ask allows the question.
+// chooseNode is the node of a new den in the list l: --node, else the only node that
+// can create, else a choice on a terminal. ask allows the question.
 func chooseNode(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, l model.NodeList, ask bool) (*model.NodeSummary, error) {
 	n, can, err := c.CreateNodeIn(ctx, l, cli.node)
 	if err == nil || len(can) < 2 || !ask {

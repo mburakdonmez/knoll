@@ -27,21 +27,25 @@ func (c *Client) nodeList(ctx context.Context) (model.NodeList, error) {
 			return *l, nil
 		}
 	}
-	var raw json.RawMessage
 	var out model.NodeList
-	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/nodes", url.Values{"missing": {"true"}}, nil, &raw); err != nil {
-		return out, err
+	err := c.listOrMore(ctx, "/api/v1/nodes", "missing", &out.Nodes, &out)
+	return out, err
+}
+
+// listOrMore reads a list of a hub with ?option=true into all. A server that does not know the option
+// answers only the list, as an array.
+func (c *Client) listOrMore(ctx context.Context, path, option string, list, all any) error {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, path, url.Values{option: {"true"}}, nil, &raw); err != nil {
+		return err
 	}
-	var err error
 	if bytes.HasPrefix(raw, []byte("[")) {
-		err = json.Unmarshal(raw, &out.Nodes)
-	} else {
-		err = json.Unmarshal(raw, &out)
+		all = list
 	}
-	if err != nil {
-		return out, fmt.Errorf("decode GET /api/v1/nodes response: %w", err)
+	if err := json.Unmarshal(raw, all); err != nil {
+		return fmt.Errorf("decode GET %s response: %w", path, err)
 	}
-	return out, nil
+	return nil
 }
 
 // missingNodes returns the profiles and teams of the --profile and --team of c whose

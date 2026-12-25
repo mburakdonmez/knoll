@@ -17,7 +17,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
-// TeamsTimeout bounds the wait for the teams of the profiles; tests change it.
+// TeamsTimeout bounds the wait for the teams of the profiles, and for the links in ReadLinks; tests change it.
 var TeamsTimeout = 10 * time.Second
 
 // LinkedTeam is a relay team that a signed-in profile is in, or that this node has a link to. Its relay URL and
@@ -36,6 +36,9 @@ func (t *LinkedTeam) String() string {
 	}
 	return text
 }
+
+// Host reports whether this node is in the team because the relay runs in the process of the hub: no link shows it.
+func (t *LinkedTeam) Host() bool { return t.Link != nil && t.Link.ID == model.HostLinkID }
 
 // Has reports whether n is a node of the team. The local node is in no team: its copy with via "self" is.
 func (t *LinkedTeam) Has(n model.NodeSummary) bool {
@@ -62,6 +65,7 @@ type TeamSet struct {
 
 	profiles []model.Profile
 	links    []model.NodeLink
+	host     *model.NodeLink // stands for the HostTeam of the hub (ReadLinks)
 }
 
 // team returns the team with this id on this relay, and adds it when it is new. An empty id is no team.
@@ -88,6 +92,36 @@ func (s *TeamSet) AddLinks(links []model.NodeLink) {
 			t.Name, t.Link = l.TeamName, &links[i]
 		}
 	}
+}
+
+// ReadLinks adds the teams of the links of the local hub c, before the profiles. The links are for messages and for
+// more choices, so an error adds nothing. The team of the relay in the process of c is only noted: see AddHost.
+func (s *TeamSet) ReadLinks(ctx context.Context, c *Client) {
+	ctx, cancel := context.WithTimeout(ctx, TeamsTimeout)
+	defer cancel()
+	l, err := c.LinkList(ctx)
+	if err != nil {
+		return
+	}
+	s.AddLinks(l.Links)
+	if h := l.Host; h != nil && h.TeamID != "" {
+		s.host = &model.NodeLink{ID: model.HostLinkID, RelayURL: h.RelayURL, TeamID: h.TeamID, TeamName: h.TeamName, NodeID: h.NodeID, Connected: true}
+		s.links = append(slices.Clone(s.links), *s.host) // the proof for the node of a profile
+	}
+}
+
+// AddHost adds the team of the relay in the process of the hub, when no profile and no link shows it, and reports
+// whether it did. A caller of Find adds it only after TeamUnknown: it must not make another value unclear.
+func (s *TeamSet) AddHost() bool {
+	if s.host == nil || slices.ContainsFunc(s.Teams, (*LinkedTeam).Host) {
+		return false
+	}
+	t := s.team(s.host.RelayURL, s.host.TeamID)
+	if t.Link != nil {
+		return false
+	}
+	t.Name, t.Link = cmp.Or(t.Name, s.host.TeamName), s.host
+	return true
 }
 
 // addTeams adds the teams that the relay of a profile gives.

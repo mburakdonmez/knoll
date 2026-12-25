@@ -56,7 +56,7 @@ Notes:
 - With `--secret-env` or `--secret-file`, `knoll den secrets` replaces the whole list. Give all secrets that the den needs. MCP `attach_secret_to_den` adds one and keeps the others.
 - `knoll den secrets dev` without flags shows what is attached. `--clear` detaches all.
 - `name@2` pins version 2. Without a version, the den gets the current version at each start.
-- Secrets need a relay. A den on a node without a relay cannot use secrets.
+- Secrets need a relay. A local den is in no team and cannot use secrets, also on a node that is in a team. Create the den with `--team TEAM`, or with `--node` and the `ref` of a team node (MCP: `node`).
 
 ## Use a secret in a running den
 

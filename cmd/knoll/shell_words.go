@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // commandLine is cmd with flags, as a line to copy into the shell of goos. A flag is a name and a
 // value: an empty value leaves it out, and an empty name is the file argument. note is about the words
@@ -22,7 +25,9 @@ func commandLine(goos, cmd string, flags [][2]string) (line, note string) {
 			if name != "" {
 				word = strings.ToUpper(strings.TrimLeft(name, "-"))
 			}
-			missing = append(missing, word)
+			if !slices.Contains(missing, word) {
+				missing = append(missing, word)
+			}
 		}
 		if name != "" {
 			words = append(words, name)

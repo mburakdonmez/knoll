@@ -62,7 +62,7 @@ func TestImportNextCommands(t *testing.T) {
 		t.Helper()
 		cli = clientFlags{token: "s3cret", url: "http://ann:hunter2@127.0.0.1:7000", home: "/srv/my knoll"}
 		t.Cleanup(func() { cli = clientFlags{} })
-		pl := &placer{goos: goos, file: "-dev%.den.tar.zst"}
+		pl := &placer{placeWords: importWords, cmd: denImportCmd(), goos: goos, file: "-dev%.den.tar.zst"}
 		pl.AddLinks([]model.NodeLink{{RelayURL: "http://relay.example.com", TeamID: "t1", TeamName: "Acme"}})
 		_, err := pl.problem(pl.Teams[0])
 		if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "hunter2") {

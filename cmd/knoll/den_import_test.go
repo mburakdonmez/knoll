@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -38,6 +39,9 @@ func (b linkedBackend) LinkOn(_ context.Context, p profiles.Entry, team string) 
 			return l.ID, hub.ProofLinkURL
 		}
 	}
+	if b.h.host != "" && team == b.h.host && p.RelayURL == b.h.relay.URL() {
+		return "host", hub.ProofLinkURL
+	}
 	return "", hub.NoProof
 }
 
@@ -53,6 +57,9 @@ type importHub struct {
 	session     string
 	archive     string
 	linksDown   bool
+	host        string // the relay runs in the process of the hub, and its team with this id has the node
+	hostName    string // "": acme
+	oldLinks    bool   // the hub does not know ?host=true
 	meDown      bool
 	noProfiles  bool // the request for the profiles fails
 	oldNodes    bool // the node list of a hub 0.3.1: it does not say what is missing
@@ -95,6 +102,12 @@ func newImportHub(t *testing.T, signedIn bool, links ...string) *importHub {
 		case r.URL.Path == "/healthz":
 		case r.URL.Path == "/api/v1/links" && h.linksDown:
 			http.Error(w, "no", http.StatusInternalServerError)
+		case r.URL.Path == "/api/v1/links" && h.host != "" && !h.oldLinks && r.URL.Query().Get("host") == "true":
+			_ = json.NewEncoder(w).Encode(map[string]any{"links": slices.Concat([]model.NodeLink{}, h.links),
+				"host": map[string]string{"relay_url": h.relay.URL(), "team_id": h.host, "team_name": cmp.Or(h.hostName, "acme"), "node_id": "n1"}})
+		case r.URL.Path == "/api/v1/links" && h.oldLinks:
+			r.URL.RawQuery = ""
+			lh.ServeHTTP(w, r)
 		case r.URL.Path == "/api/v1/profiles" && h.noProfiles:
 			http.Error(w, "no", http.StatusInternalServerError)
 		case r.URL.Path == "/api/v1/nodes" && h.oldNodes:

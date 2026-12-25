@@ -50,7 +50,7 @@ func (h *importHub) copyProposal(t *testing.T, r result, base, args []string, re
 		}
 		return h.command(t, append(append(append([]string{}, base...), "--node", ref), args...)...)
 	}
-	if args[1] == "import" {
+	if args[1] == "import" || args[1] == "create" {
 		again, env := proposedImport(t, r, "")
 		return runCLIEnv(t, h.home, strings.TrimPrefix(h.url, "http://"), env, "", again...)
 	}

@@ -634,6 +634,23 @@ func (rl *Relay) HostTeam(ctx context.Context, token string) string {
 	return key.team
 }
 
+// LocalTeam is the team of the node of this relay process, for the user of this machine: it asks for no token.
+// ok is false when the node is in no team.
+func (rl *Relay) LocalTeam(ctx context.Context) (id, name string, ok bool) {
+	rl.mu.Lock()
+	key := rl.localKey
+	rl.mu.Unlock()
+	if key == nil {
+		return "", "", false
+	}
+	t, err := rl.store.team(ctx, key.team)
+	if err != nil {
+		rl.log.Warn("read the team of the host node", "team", key.team, "err", err)
+		return "", "", false
+	}
+	return t.ID, t.Name, true
+}
+
 func (rl *Relay) bindLocal(ctx context.Context) error {
 	rl.mu.Lock()
 	n := rl.local

@@ -266,12 +266,14 @@ knoll den ls                                          # the dens of every node, 
 knoll den ls --node build-box                         # one node
 knoll den create --kind desktop --node build-box      # on the default runtime of build-box
 knoll den create --kind shell --runtime builtin --isolation runsc
+knoll den create --kind shell --team acme             # in a team
+knoll den create --kind shell --local                 # on this machine, in no team
 knoll den create --kind desktop --prepare --source release   # prepare a missing image first
 ```
 
 `ls` shows NAME, NODE, TEAM (`local` for a den made on this machine), STATE, KIND, RUNTIME and AGE. A node that does not answer prints one line on stderr, and the others still list. A den argument is an id or a name: see [How Knoll finds a den or a node](#how-knoll-finds-a-den-or-a-node).
 
-`create` needs `--node` when more than one node lets you create dens. On a terminal it asks for the node. It also needs `--node` when the only node that can create is not this machine and a relay did not answer, or another node on which you can create dens is offline. `import` has the same rule. `--runtime` picks the runtime (`docker`, `builtin`). A den stays on the runtime it was created on: to use another runtime, [clone it](#clone-a-den). `--isolation` picks the OCI runtime (`auto`, `runc`, `runsc`). When the image of the kind is not ready, `create` stops, creates nothing and prints both options with their size and time:
+`create` needs `--node` when more than one node lets you create dens. On a terminal it asks for the node. It also needs `--node` when the only node that can create is not this machine and a relay did not answer, or another node on which you can create dens is offline. `import` has the same rule. When this node is in a team and you do not say where the den goes, `create` asks, or it writes a warning before it makes a local den: see [Import into a team or as a local den](#import-into-a-team-or-as-a-local-den). `--runtime` picks the runtime (`docker`, `builtin`). A den stays on the runtime it was created on: to use another runtime, [clone it](#clone-a-den). `--isolation` picks the OCI runtime (`auto`, `runc`, `runsc`). When the image of the kind is not ready, `create` stops, creates nothing and prints both options with their size and time:
 
 ```text
   Download (870 MB):       knoll image prepare desktop --node work:t1a2:n3b4 --source release
@@ -445,15 +447,15 @@ It holds no attached team secrets, forwards, entrances or routes. Attach the sec
 
 #### Import into a team or as a local den
 
-A local den is in no team, and [team secrets](secrets.md) cannot attach to it. When the node has links to teams (`knoll link ls`) and you give no `--local`, `--node`, `--team` or `--profile` (or `KNOLL_PROFILE`), `import` makes sure that you know where the den goes:
+A local den is in no team, and [team secrets](secrets.md) cannot attach to it. These rules are for `knoll den import` and for `knoll den create`. When the node has links to teams (`knoll link ls`) and you give no `--local`, `--node`, `--team` or `--profile` (or `KNOLL_PROFILE`), the command makes sure that you know where the den goes:
 
-- On a terminal, it asks before it sends the archive. The list has the nodes that can create a den for you, this machine as a local den, and each linked team that you cannot use now, with the reason.
-- Without a terminal, with `--json` and with `-` as the file, it does not ask. It writes a warning to stderr before it makes a local den. The warning lists each linked team with [what selects it](#how-knoll-finds-a-team). It does not wait for a relay. To ask, `import` needs a terminal for stdin and for stderr, because the question goes to stderr.
+- On a terminal, it asks before it makes the den or sends the archive. The list has the nodes that can create a den for you, this machine as a local den, and each linked team that you cannot use now, with the reason.
+- Without a terminal, with `--json` and with `-` as the file, it does not ask. It writes a warning to stderr before it makes a local den. The warning lists each linked team with [what selects it](#how-knoll-finds-a-team). It does not wait for a relay. The den, stdout and the exit code are the same as without the warning. To ask, the command needs a terminal for stdin and for stderr, because the question goes to stderr.
 
 | Flag | Where the den goes |
 |---|---|
 | `--local` | This machine, in no team. No question and no warning. Do not use it with `--team`, `--profile` or `--node`. `KNOLL_PROFILE` has no effect. |
-| `--team TEAM` | A node of the team. When several nodes of the team can create, `import` asks. When it does not ask (no terminal, `--json` or `-`), this machine gets the den if it has a connected link to the team and can create there. One link that works is sufficient. If the link and the profile use two URLs, Knoll must also have the [proof](#how-knoll-finds-a-team) that they are one relay. In all other cases, `import` stops: choose with `--node`. It also stops when only one other node of the team can create, and a node of the team on which you can create dens is offline. |
+| `--team TEAM` | A node of the team. When several nodes of the team can create, the command asks. When it does not ask (no terminal, `--json` or `-`), this machine gets the den if it has a connected link to the team and can create there. One link that works is sufficient. If the link and the profile use two URLs, Knoll must also have the [proof](#how-knoll-finds-a-team) that they are one relay. In all other cases, the command stops: choose with `--node`. It also stops when only one other node of the team can create, and a node of the team on which you can create dens is offline. |
 | `--node NODE` | That node. |
 
 `--team` finds the team as [other commands for dens do](#how-knoll-finds-a-team). When `knoll serve` runs, there is no default team. When a team is not clear, `import` also shows the command that selects the team that it found. The command has `--profile` when you have a profile on another relay, or when you gave a profile. When Knoll knows no profile for the team, it says what to add. With `--url` and a profile on another relay, it asks for a node ref in `--node`. A team that is not usable now is an error: `import` never goes on to another team. The line that starts the import names the node, the team and the relay.
@@ -471,7 +473,9 @@ An import into a team goes through the relay, so it needs a signed-in profile th
 - The profile may not create: ask a team manager for the permission.
 - The relay did not list this node in the team: try again. If the relay still does not list it, look at `knoll link ls` or ask a team manager.
 
-The own node of a relay host is not in `knoll link ls`, so `import` gives no question and no warning there. Use `--team` with `--node`.
+`create` does the same as `import` in each of these cases. The command that it prints has the flags that you gave. If you gave `--env`, it prints only the flags to add, because an environment variable can hold a secret.
+
+The own node of a relay host is in a team of its own relay, but `knoll link ls` does not list it. `create` and `import` know this team, and the same rules apply. The running `knoll serve` must be newer than v0.3.2. With an older one, there is no question and no warning: use `--team`.
 
 #### Den archives are trusted input
 

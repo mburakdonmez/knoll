@@ -44,7 +44,7 @@ The relay writes the code to `relay-setup-code` in `$KNOLL_HOME` (mode 0600). It
 
 Give the code in the **Owner setup code** field of the sign-up form, or with `knoll login --relay <url> --email <you> --signup --setup-code <code>`. After the owner account, the relay deletes the file, and the code does not work again. A relay that already has its operator needs no code.
 
-When a relay host also runs dens, its own node joins the team of the relay operator (`--owner-email`, else the first user).
+When a relay host also runs dens, its own node joins the team of the relay operator (`--owner-email`, else the first user). `knoll link ls` does not list this team. On that machine, `knoll den create` and `knoll den import` ask if the den goes into this team or is local: see [Import into a team or as a local den](cli.md#import-into-a-team-or-as-a-local-den).
 
 Important options of a relay:
 

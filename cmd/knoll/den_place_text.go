@@ -9,18 +9,38 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/spf13/pflag"
+
 	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
-// textError is an error of `den import` with safe text, also of several lines.
+// textError is an error of a placer with safe text, also of several lines.
 func textError(text string) error { return ownLines{errors.New(text)} }
 
+// placeWords are the parts of the texts of a placer that depend on its command.
+type placeWords struct {
+	name    string // after `knoll den`
+	noun    string // "run the same …", "add your --token to the …"
+	into    string // before the team, for the command to run now
+	nothing string // what an error did not do
+}
+
+var (
+	createWords = placeWords{"create", "command", "create the den in", "Knoll made no den"}
+	importWords = placeWords{"import", "import", "import into", "Knoll made no den and sent no data"}
+)
+
 func (pl *placer) warnLocal() {
+	in := func(t *apiclient.LinkedTeam) bool { return t.Link != nil }
+	is := "is linked to"
+	if slices.ContainsFunc(pl.Teams, (*apiclient.LinkedTeam).Host) {
+		is = "is in"
+	}
 	say(pl.cmd.ErrOrStderr(), "warning: this makes a local den: it is in no team, and team secrets cannot attach to it.\n"+
-		"To make the den in a team that this node is linked to, add its flag: %s.\n"+
-		"To make a local den without this warning, add --local.\n", pl.choices(func(t *apiclient.LinkedTeam) bool { return t.Link != nil }))
+		"To make the den in a team that this node %s, add its flag: %s.\n"+
+		"To make a local den without this warning, add --local.\n", is, pl.choices(in))
 }
 
 // choices lists the teams that show accepts, each with its flags.
@@ -44,8 +64,8 @@ func (pl *placer) give(t *apiclient.LinkedTeam) string {
 	return strings.TrimSuffix(pl.Give(t), " <team id>")
 }
 
-// into is the place of the den, with the relay that gets the archive when it is known.
-func (pl *placer) into(n *model.NodeSummary) string {
+// place is where the den goes, with the relay that gets the archive when it is known.
+func (pl *placer) place(n *model.NodeSummary) string {
 	where := "node " + label(n.Name)
 	if n.TeamID == "" {
 		return where
@@ -62,7 +82,7 @@ func (pl *placer) severalTeams(e *apiclient.TeamError) error {
 	if pl.Profile == "" && !pl.AtURL && !strings.Contains(use, "--profile") && slices.ContainsFunc(teams, func(t *apiclient.LinkedTeam) bool { return len(t.Profiles) > 0 }) {
 		use += ", or add --profile"
 	}
-	msg := fmt.Sprintf("--team %q matches several teams. Knoll made no den and sent no data. %s:\n  %s", cli.team, use, strings.Join(e.Choices(), "\n  "))
+	msg := fmt.Sprintf("--team %q matches several teams. %s. %s:\n  %s", cli.team, pl.nothing, use, strings.Join(e.Choices(), "\n  "))
 	silent := pl.silentFor(teams...)
 	if len(silent) == 0 && slices.ContainsFunc(teams, func(t *apiclient.LinkedTeam) bool { return len(t.Profiles) == 0 }) {
 		msg += pl.notKnown("one of these teams")
@@ -72,7 +92,7 @@ func (pl *placer) severalTeams(e *apiclient.TeamError) error {
 
 // unknownTeam names the teams that --team can mean: a link has no slug, and a silent profile gave no teams.
 func (pl *placer) unknownTeam() error {
-	msg := fmt.Sprintf("team %q is not known. Knoll made no den and sent no data. See `knoll team ls` and `knoll link ls`.", cli.team)
+	msg := fmt.Sprintf("team %q is not known. %s. See `knoll team ls` and `knoll link ls`.", cli.team, pl.nothing)
 	return textError(msg + pl.linkedOnly() + pl.silentSteps(slices.DeleteFunc(slices.Clone(pl.Silent), func(p apiclient.SilentProfile) bool {
 		return pl.Profile != "" && p.Name != pl.Profile
 	})))
@@ -121,9 +141,9 @@ func (pl *placer) notKnown(team string) string {
 	return lines
 }
 
-// nextSteps is an error about t with what to do: steps, then the same import into t.
+// nextSteps is an error about t with what to do: steps, then the same command for t.
 func (pl *placer) nextSteps(t *apiclient.LinkedTeam, problem, steps string) error {
-	return textError(fmt.Sprintf("%s. Knoll made no den and sent no data.%s\nTo import into %s:\n%s", problem, steps, t, pl.again(t)))
+	return textError(fmt.Sprintf("%s. %s.%s\nTo %s %s:\n%s", problem, pl.nothing, steps, pl.into, t, pl.again(t)))
 }
 
 // silentSteps are the steps for each profile that gave no teams.
@@ -153,9 +173,13 @@ func (pl *placer) problem(t *apiclient.LinkedTeam) (string, error) {
 	}
 	if len(t.Profiles) == 0 {
 		why, steps := "sign in first", pl.notKnown("the team")
-		problem := fmt.Sprintf("no signed-in profile is in %s, but this node is linked to it", t)
+		is := "linked to"
+		if t.Host() {
+			is = "in"
+		}
+		problem := fmt.Sprintf("no signed-in profile is in %s, but this node is %s it", t, is)
 		if steps != "" {
-			problem = fmt.Sprintf("sign in first: this node is linked to %s", t)
+			problem = fmt.Sprintf("sign in first: this node is %s %s", is, t)
 		}
 		if !t.Link.Connected { // no profile: the team comes from a link
 			why += ", and this node is offline there"
@@ -180,11 +204,17 @@ func (pl *placer) problem(t *apiclient.LinkedTeam) (string, error) {
 	switch {
 	case t.Link == nil:
 		msg = fmt.Sprintf("no node of %s can create dens for you: connect a node to the team, or ask a team manager for the create permission", t)
+	case t.Host() && self >= 0 && !pl.nodes[self].Online:
+		return "this node is offline there", fmt.Errorf("this node is in %s, but it is offline there. Try again", t)
 	case !t.Link.Connected || self >= 0 && !pl.nodes[self].Online:
-		return "this node is offline there", fmt.Errorf("this node is linked to %s, but it is offline there. See `knoll link ls`, then import again", t)
+		return "this node is offline there", fmt.Errorf("this node is linked to %s, but it is offline there. See `knoll link ls`, then %s again", t, pl.name)
 	case self < 0:
 		why = "the relay did not list this node"
-		msg = fmt.Sprintf("the relay did not list this node in %s for profile %s. Try again. If the relay still does not list it, look at `knoll link ls` or ask a team manager", t, label(profile))
+		look := "look at `knoll link ls` or "
+		if t.Host() {
+			look = ""
+		}
+		msg = fmt.Sprintf("the relay did not list this node in %s for profile %s. Try again. If the relay still does not list it, %sask a team manager", t, label(profile), look)
 	}
 	can := apiclient.CreateNodes(pl.nodes)
 	if i := slices.IndexFunc(can, t.Has); i >= 0 { // of a profile that is not selected
@@ -225,7 +255,32 @@ func (pl *placer) login(relay, profile string) string {
 	return "  " + cmp.Or(line, "Sign in to the relay of the team with `knoll login`.") + unset + notes
 }
 
-// again is the same import into t as a line to copy, with notes.
+// ownFlags are the flags of only this command that the user gave, for a command to copy. ok is false when a value can
+// be secret: the values of --env.
+func (pl *placer) ownFlags() (flags [][2]string, ok bool) {
+	ok = true
+	pl.cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
+		list, isList := f.Value.(pflag.SliceValue)
+		switch {
+		case !f.Changed:
+		case f.Name == "env":
+			ok = false
+		case isList:
+			for _, v := range list.GetSlice() {
+				flags = append(flags, [2]string{"--" + f.Name, v})
+			}
+		case f.Value.Type() == "bool" && f.Value.String() == "true":
+			flags = append(flags, [2]string{"", "--" + f.Name})
+		case f.Value.Type() == "bool":
+			flags = append(flags, [2]string{"", "--" + f.Name + "=false"})
+		default:
+			flags = append(flags, [2]string{"--" + f.Name, f.Value.String()})
+		}
+	})
+	return flags, ok
+}
+
+// again is the same command for t as a line to copy, with notes.
 func (pl *placer) again(t *apiclient.LinkedTeam) string {
 	file, hub, password := pl.file, cli.url, ""
 	if strings.HasPrefix(file, "-") && file != "-" {
@@ -236,9 +291,10 @@ func (pl *placer) again(t *apiclient.LinkedTeam) string {
 		hub = u.String()
 	}
 	team, profile, ok := pl.Flags(t)
-	line, notes := commandLine(pl.goos, "knoll den import", [][2]string{{"", file}, {"--home", cli.home}, {"--url", hub},
-		{"--team", team}, {"--profile", profile}, {"--node", cli.node}, {"--name", pl.req.Name}, {"--runtime", pl.req.Engine}})
-	if !ok { // the line makes a den in another place
+	own, complete := pl.ownFlags()
+	line, notes := commandLine(pl.goos, "knoll den "+pl.name, append([][2]string{{"", file}, {"--home", cli.home}, {"--url", hub},
+		{"--team", team}, {"--profile", profile}, {"--node", cli.node}}, own...))
+	if !ok || !complete { // the line makes a den in another place, or another den
 		line, notes = "", ""
 	}
 	with := pl.give(t)
@@ -249,9 +305,9 @@ func (pl *placer) again(t *apiclient.LinkedTeam) string {
 		line += " --json"
 	}
 	if cli.token != "" {
-		notes += "\nAdd your --token to the import."
+		notes += "\nAdd your --token to the " + pl.noun + "."
 	}
-	return "  " + cmp.Or(line, "Run the same import again, with "+with+".") + notes + password
+	return "  " + cmp.Or(line, "Run the same "+pl.noun+" again, with "+with+".") + notes + password
 }
 
 // flag is a flag with its value for the shell. A value with no safe form is left out, or a word in capitals.

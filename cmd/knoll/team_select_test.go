@@ -438,11 +438,11 @@ func TestImportTeamIDOnTwoRelays(t *testing.T) {
 	wantFar(t, h, far, h.runLocal(t, false, "", "q", "--team", h.acme))
 }
 
-// proposedImport returns the arguments and the KNOLL_PROFILE of the import that an error proposes. env is the value of
+// proposedImport returns the arguments and the KNOLL_PROFILE of the import or create that an error proposes. env is the value of
 // the terminal: a prefix in the line replaces it.
 func proposedImport(t *testing.T, r result, env string) (args []string, profile string) {
 	t.Helper()
-	_, line, ok := strings.Cut(r.err.Error(), "\nTo import into ")
+	_, line, ok := strings.Cut(strings.Replace(r.err.Error(), "\nTo create the den in ", "\nTo import into ", 1), "\nTo import into ")
 	_, line, ok2 := strings.Cut(line, ":\n  ")
 	line, _, _ = strings.Cut(line, "\n")
 	line, prefix := strings.CutPrefix(line, "KNOLL_PROFILE= ")

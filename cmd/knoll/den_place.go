@@ -16,9 +16,11 @@ import (
 // questionTTY reports whether the user can see a question on stderr; tests replace it.
 var questionTTY = func(cmd *cobra.Command) bool { return isTerminal(cmd.ErrOrStderr()) }
 
+const localUsage = "make the den on this machine with no team: team secrets cannot attach to it"
+
 var errNoLocalNode = errors.New("--local needs a node on this machine: start `knoll serve` with the runner on")
 
-// placeTarget resolves where `den import` goes. --local makes KNOLL_PROFILE of no effect.
+// placeTarget resolves where `den create` and `den import` go. --local makes KNOLL_PROFILE of no effect.
 func placeTarget(ctx context.Context, local bool) (*apiclient.Target, error) {
 	o, err := options()
 	if err != nil {
@@ -38,15 +40,15 @@ func placeTarget(ctx context.Context, local bool) (*apiclient.Target, error) {
 	return t, err
 }
 
-// placer picks the node of `den import`. A local den has no team, so on a node with team links it
-// asks first, or warns when it cannot ask.
+// placer picks the node of `den create` and `den import`. A local den has no team, so on a node that is in a
+// team it asks first, or warns when it cannot ask.
 type placer struct {
+	placeWords
 	cmd  *cobra.Command
 	t    *apiclient.Target
 	goos string // the printed commands are for its shell
-	file string
-	req  model.ImportDenRequest
-	ask  bool // a terminal answers, and stdin is not the archive
+	file string // the archive of `den import`
+	ask  bool   // the command may ask for one of several nodes
 
 	apiclient.TeamSet // Profile is --profile or KNOLL_PROFILE; a --url target has none
 	list              model.NodeList
@@ -54,7 +56,6 @@ type placer struct {
 }
 
 func (pl *placer) node(ctx context.Context, local bool) (*model.NodeSummary, error) {
-	pl.ask = pl.file != "-" && !cli.json && inputTTY(pl.cmd) && questionTTY(pl.cmd)
 	hub, err := pl.t.IsLocalHub(ctx)
 	switch {
 	case cli.team != "" && apiclient.IsNotFound(err): // a relay looks for the team first
@@ -80,17 +81,16 @@ func (pl *placer) node(ctx context.Context, local bool) (*model.NodeSummary, err
 	if pl.AtURL = pl.t.Kind == apiclient.TargetURL; !pl.AtURL {
 		pl.Profile = profileName()
 	}
-	// An import that works without the links must not fail on them.
-	links, _ := pl.t.Client.Links(ctx)
-	pl.AddLinks(links)
+	pl.ReadLinks(ctx, pl.t.Client)
 	if cli.team != "" {
 		if err := pl.addProfiles(ctx); err != nil {
 			return nil, err
 		}
 		return pl.teamNode(ctx)
 	}
+	pl.AddHost()
 	unclear := len(pl.Teams) > 0 && cli.node == "" && pl.Profile == ""
-	if unclear && pl.ask {
+	if unclear && pl.ask && questionTTY(pl.cmd) {
 		if pl.addProfiles(ctx) != nil {
 			pl.addKnown()
 		}
@@ -194,10 +194,14 @@ func (pl *placer) teamNode(ctx context.Context) (*model.NodeSummary, error) {
 	return chooseNode(ctx, pl.cmd, pl.t.Client.InTeam(&pl.TeamSet, t), pl.list, pl.ask)
 }
 
-// findTeam is the team of --team, with the texts of `den import` for a value that selects none.
+// findTeam is the team of --team, with the texts of the command for a value that selects none.
 func (pl *placer) findTeam() (*apiclient.LinkedTeam, error) {
 	t, err := pl.Find(cli.team)
 	e, ok := errors.AsType[*apiclient.TeamError](err)
+	if ok && e.Problem == apiclient.TeamUnknown && pl.AddHost() {
+		t, err = pl.Find(cli.team)
+		e, ok = errors.AsType[*apiclient.TeamError](err)
+	}
 	switch {
 	case !ok:
 		return t, err
@@ -206,7 +210,7 @@ func (pl *placer) findTeam() (*apiclient.LinkedTeam, error) {
 	case e.Problem == apiclient.TeamSeveral:
 		return nil, pl.severalTeams(e)
 	case e.Problem == apiclient.TeamOnRelays:
-		return nil, textError(e.OneID() + ". Knoll made no den and sent no data. Use " + e.UseID() + ":\n  " +
+		return nil, textError(e.OneID() + ". " + pl.nothing + ". Use " + e.UseID() + ":\n  " +
 			strings.Join(e.Choices(), "\n  "))
 	}
 	return nil, pl.nextSteps(e.Teams[0], fmt.Sprintf("it is not clear which team %q is", cli.team), pl.linkedOnly()+pl.silentSteps(pl.Silent))

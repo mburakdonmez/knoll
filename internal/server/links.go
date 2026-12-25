@@ -39,7 +39,7 @@ type StoredLink struct {
 }
 
 // HostLinkID is the link scope of the host's own node in its in-process relay.
-const HostLinkID = "host"
+const HostLinkID = model.HostLinkID
 
 func (l StoredLink) public() model.NodeLink {
 	return model.NodeLink{ID: l.ID, RelayURL: l.RelayURL, TeamID: l.TeamID, TeamName: l.TeamName,

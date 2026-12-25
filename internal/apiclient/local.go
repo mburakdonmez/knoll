@@ -55,6 +55,14 @@ func (c *Client) Links(ctx context.Context) ([]model.NodeLink, error) {
 	return list[model.NodeLink](ctx, c, "/api/v1/links")
 }
 
+// LinkList is Links with the team of this node on the relay in the process of the hub (local hub only). An
+// older hub does not tell that team.
+func (c *Client) LinkList(ctx context.Context) (model.LinkList, error) {
+	var out model.LinkList
+	err := c.listOrMore(ctx, "/api/v1/links", "host", &out.Links, &out)
+	return out, err
+}
+
 // CreateLink registers this node in a team and connects its tunnel (local hub only).
 func (c *Client) CreateLink(ctx context.Context, req model.LinkRequest) (*model.NodeLink, error) {
 	return one[model.NodeLink](ctx, c, http.MethodPost, "/api/v1/links", req)

@@ -331,8 +331,9 @@ func (f *fakeBackend) Settings() model.Settings { return model.Settings{NodeName
 func (f *fakeBackend) UpdateSettings(_ context.Context, s model.Settings) (model.Settings, error) {
 	return s, nil
 }
-func (f *fakeBackend) LocalNode() (string, http.Handler) { return f.localID, f.local }
-func (f *fakeBackend) Links() []model.NodeLink           { f.mu.Lock(); defer f.mu.Unlock(); return f.links }
+func (f *fakeBackend) LocalNode() (string, http.Handler)        { return f.localID, f.local }
+func (f *fakeBackend) Links() []model.NodeLink                  { f.mu.Lock(); defer f.mu.Unlock(); return f.links }
+func (f *fakeBackend) HostTeam(context.Context) *model.HostTeam { return nil }
 func (f *fakeBackend) LinkOn(_ context.Context, p profiles.Entry, team string) (string, LinkProof) {
 	for _, l := range f.Links() {
 		if l.RelayURL == p.RelayURL && l.TeamID == team {

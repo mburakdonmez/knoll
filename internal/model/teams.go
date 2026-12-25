@@ -364,6 +364,24 @@ type NodeLink struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// HostLinkID is the link id of the node of a relay in the process of that relay. No NodeLink has it.
+const HostLinkID = "host"
+
+// LinkList is GET /api/v1/links?host=true of a local hub: the links, and the team that this node is in without
+// a link. An older hub answers only the links, as an array.
+type LinkList struct {
+	Links []NodeLink `json:"links"`
+	Host  *HostTeam  `json:"host,omitempty"`
+}
+
+// HostTeam is the team of this node on the relay in the same process. It is no link: nobody can remove it.
+type HostTeam struct {
+	RelayURL string `json:"relay_url"`
+	TeamID   string `json:"team_id"`
+	TeamName string `json:"team_name"`
+	NodeID   string `json:"node_id"`
+}
+
 // LinkRequest is POST /api/v1/links: join a team with a profile session, or
 // with a pairing code (RelayURL + Code).
 type LinkRequest struct {

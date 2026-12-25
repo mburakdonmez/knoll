@@ -34,6 +34,8 @@ echo "$DB_PASSWORD"
 cat /run/knoll/secrets/tls-key
 ```
 
+The den must be in the team of the secret. Team secrets cannot attach to a local den. If the node of this machine is in a team, add `--team <team>` to `knoll den create`.
+
 ## What a secret is
 
 | Part | Meaning |
