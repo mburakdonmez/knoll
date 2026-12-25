@@ -103,7 +103,7 @@ func (rl *Relay) renewQuick(w http.ResponseWriter, r *http.Request, tc *teamCall
 		writeError(w, http.StatusBadGateway, model.ErrUnavailable, err.Error())
 		return
 	}
-	if err := rl.saveEntrance(ctx, old, e, nil); err != nil {
+	if err := rl.saveEntrance(ctx, old, e); err != nil {
 		rl.writeEntranceErr(w, err)
 		return
 	}

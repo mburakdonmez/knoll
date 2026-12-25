@@ -139,8 +139,8 @@ func TestSyncForgetsDensDeletedOnTheNode(t *testing.T) {
 		VALUES('bs_1', ?, 'n1', '0123456789ab', '[]', ?, 0, 0)`, team.ID, owner.User.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.syncDens(ctx, team.ID, "n1", nil, time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	if gone, err := s.syncDens(ctx, team.ID, "n1", nil, time.Now().Add(time.Hour)); err != nil || len(gone) != 1 || gone[0] != "0123456789ab" {
+		t.Fatalf("sync = %v %v", gone, err)
 	}
 	if _, err := s.denMeta(ctx, team.ID, "n1", "0123456789ab"); !errors.Is(err, errNotFound) {
 		t.Fatalf("den_meta left: %v", err)

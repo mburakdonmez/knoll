@@ -220,7 +220,9 @@ func denExposeCmd() *cobra.Command {
 			"  --relay-port <N|any> a TCP or UDP port of the relay, from the range of the operator. It is public: it\n" +
 			"                      needs --yes-public with the den name, and takes --allow-ip and --expires.\n" +
 			"  --connect <name>    team members open it on their machine with `knoll connect <team>/<name>`.\n" +
-			"Without --persist the entrance ends with this command (Ctrl-C). The port is enabled first. See ports.md.",
+			"Without --persist the entrance ends with this command (Ctrl-C). The command exits with an error when the\n" +
+			"entrance is removed elsewhere, or when the connection to the relay ends.\n" +
+			"The port is enabled first. See ports.md.",
 		Example: `  knoll den expose dev 3000 --route app                        # team members, until Ctrl-C
   knoll den expose dev 3000 --route app --who link --persist    # prints the secret link one time
   knoll den expose dev 8443 --route admin --origin https --user ann@example.com
@@ -275,19 +277,21 @@ func denExposeCmd() *cobra.Command {
 				say(out, "The relay keeps it. Remove it with `knoll den forwards rm %s`.\n", model.CommandArg(e.Ref, "<ref>"))
 				return nil
 			}
-			done, err := c.HoldEntrance(ctx, e)
+			hold, err := c.HoldEntrance(ctx, e)
 			if err != nil {
 				_ = c.RemoveEntrance(ctx, e.Ref)
 				return err
 			}
 			sayln(out, "Ctrl-C stops it.")
-			select {
-			case <-ctx.Done():
-				<-done
+			<-hold.Done() // Ctrl-C ends it too
+			switch {
+			case ctx.Err() != nil:
 				return nil
-			case <-done:
-				return errors.New("the relay ended the entrance")
+			case hold.Ended():
+				return fmt.Errorf("the entrance %s is gone: somebody removed it, or its den, node, team or creator", e.Ref)
 			}
+			return fmt.Errorf("the connection that keeps the entrance %s ended: the hub or the relay stopped, or the network had a cut. "+
+				"The entrance can still exist: look at `knoll den forwards` before you run the command again", e.Ref)
 		},
 	}
 	fl := cmd.Flags()

@@ -38,10 +38,77 @@ const (
 // ephemeral rows, their holds, and the counters and transports of all rows.
 type entranceRuntime struct {
 	mu    sync.Mutex
-	mem   map[string]*entranceRow // ephemeral entrances by id
-	holds map[string]int
+	mem   map[string]*entranceRow  // ephemeral entrances by id
+	holds map[string]*entranceHold // open holds by entrance id
 	grace map[string]*time.Timer
 	run   map[string]*entranceRun
+}
+
+// entranceHold is the open hold WebSockets of one entrance. The entrance can
+// become persistent while they are open.
+type entranceHold struct {
+	row   entranceRow // as it was at the first hold: only the ids stay true
+	n     int
+	ended chan struct{} // closes when the entrance is gone
+}
+
+// initLocked makes the maps of the ephemeral entrances. rt.mu is held.
+func (rt *entranceRuntime) initLocked() {
+	if rt.mem == nil {
+		rt.mem, rt.holds, rt.grace = map[string]*entranceRow{}, map[string]*entranceHold{}, map[string]*time.Timer{}
+	}
+}
+
+func (rt *entranceRuntime) stopGraceLocked(id string) {
+	if t := rt.grace[id]; t != nil {
+		t.Stop()
+		delete(rt.grace, id)
+	}
+}
+
+// forgetLocked drops the memory of entrance id and ends its holds. rt.mu is held.
+func (rt *entranceRuntime) forgetLocked(id string) {
+	delete(rt.mem, id)
+	rt.stopGraceLocked(id)
+	if h := rt.holds[id]; h != nil {
+		delete(rt.holds, id)
+		close(h.ended)
+	}
+}
+
+// forgetAllLocked does forgetLocked for the ephemeral and the held entrances
+// that match, and returns their ids. gone may read only the ids of a row.
+// rt.mu is held.
+func (rt *entranceRuntime) forgetAllLocked(gone func(entranceRow) bool) (ids []string) {
+	for id, h := range rt.holds {
+		if gone(h.row) {
+			ids = append(ids, id)
+		}
+	}
+	for id, e := range rt.mem {
+		if rt.holds[id] == nil && gone(*e) {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range ids {
+		rt.forgetLocked(id)
+	}
+	return ids
+}
+
+// releaseLocked ends one hold of h. When it was the last hold of an ephemeral
+// entrance, it forgets the entrance in the same step and reports true. rt.mu is held.
+func (rt *entranceRuntime) releaseLocked(id string, h *entranceHold) bool {
+	h.n--
+	if h.n > 0 || rt.holds[id] != h {
+		return false
+	}
+	delete(rt.holds, id)
+	if rt.mem[id] == nil {
+		return false
+	}
+	rt.forgetLocked(id)
+	return true
 }
 
 // entranceRun is the live state of one entrance.
@@ -790,9 +857,7 @@ func (rl *Relay) saveNewEntrance(ctx context.Context, e entranceRow) error {
 	} else if !errors.Is(err, errNotFound) {
 		return err
 	}
-	if rl.entr.mem == nil {
-		rl.entr.mem, rl.entr.holds, rl.entr.grace = map[string]*entranceRow{}, map[string]int{}, map[string]*time.Timer{}
-	}
+	rl.entr.initLocked()
 	cp := e
 	rl.entr.mem[e.ID] = &cp
 	rl.startGraceLocked(e.ID)
@@ -802,41 +867,75 @@ func (rl *Relay) saveNewEntrance(ctx context.Context, e entranceRow) error {
 // startGraceLocked removes the ephemeral entrance id when no hold comes
 // within holdGrace. rl.entr.mu is held.
 func (rl *Relay) startGraceLocked(id string) {
-	if t := rl.entr.grace[id]; t != nil {
-		t.Stop()
-	}
-	rl.entr.grace[id] = time.AfterFunc(holdGrace, func() {
-		rl.entr.mu.Lock()
-		held := rl.entr.holds[id] > 0
-		rl.entr.mu.Unlock()
-		if !held {
-			rl.dropEntrance(context.Background(), id)
-		}
-	})
+	rl.entr.stopGraceLocked(id)
+	rl.entr.grace[id] = time.AfterFunc(holdGrace, func() { rl.dropUnheld(id) })
 }
 
-// dropEntrance forgets an entrance: relay.db or memory, its sessions and
-// its transport.
+// dropEntrance forgets an entrance: relay.db or memory, its holds, its
+// sessions and its transport.
 func (rl *Relay) dropEntrance(ctx context.Context, id string) error {
 	rl.entr.mu.Lock()
-	_, inMem := rl.entr.mem[id]
-	delete(rl.entr.mem, id)
-	if t := rl.entr.grace[id]; t != nil {
-		t.Stop()
-		delete(rl.entr.grace, id)
+	if rl.entr.mem[id] == nil {
+		if err := rl.store.deleteEntrance(ctx, id); err != nil {
+			rl.entr.mu.Unlock()
+			return err
+		}
 	}
-	delete(rl.entr.holds, id)
+	rl.entr.forgetLocked(id)
 	rl.entr.mu.Unlock()
+	rl.stopEntrance(id)
+	return nil
+}
+
+// dropUnheld forgets the ephemeral entrance id when it has no hold.
+func (rl *Relay) dropUnheld(id string) {
+	rl.entr.mu.Lock()
+	if rl.entr.mem[id] == nil || rl.entr.holds[id] != nil {
+		rl.entr.mu.Unlock()
+		return
+	}
+	rl.entr.forgetLocked(id)
+	rl.entr.mu.Unlock()
+	rl.stopEntrance(id)
+}
+
+// dropEntrancesOf forgets the ephemeral and the held entrances of a removed node, team
+// or user. relay.db deletes the stored rows itself. gone may read only the ids of a row.
+func (rl *Relay) dropEntrancesOf(gone func(entranceRow) bool) {
+	rl.entr.mu.Lock()
+	ids := rl.entr.forgetAllLocked(gone)
+	rl.entr.mu.Unlock()
+	for _, id := range ids {
+		rl.stopEntrance(id)
+	}
+}
+
+// forgetDen deletes what the relay keeps of a den: its entrances and its rows.
+// It is one step under the lock: a mode change can move no entrance of the den
+// between memory and relay.db meanwhile. The holds end also when the delete of
+// the rows fails, because the den is gone.
+func (rl *Relay) forgetDen(ctx context.Context, teamID, nodeID, denID string) error {
+	rl.entr.mu.Lock()
+	ids := rl.entr.forgetAllLocked(func(e entranceRow) bool {
+		return e.TeamID == teamID && e.NodeID == nodeID && e.DenID == denID
+	})
+	err := rl.store.forgetDen(ctx, teamID, nodeID, denID)
+	rl.entr.mu.Unlock()
+	for _, id := range ids {
+		rl.stopEntrance(id)
+	}
+	return err
+}
+
+// stopEntrance ends the live state of a forgotten entrance: its relay port,
+// its transport and its sessions.
+func (rl *Relay) stopEntrance(id string) {
 	rl.stopRelayPort(id)
 	rl.resetRun(id)
 	rl.entr.mu.Lock()
 	delete(rl.entr.run, id)
 	rl.entr.mu.Unlock()
 	rl.dropSessions(id)
-	if inMem {
-		return nil
-	}
-	return rl.store.deleteEntrance(ctx, id)
 }
 
 // entranceOf finds the entrance id of the team of tc, with the caller's
@@ -966,7 +1065,10 @@ func (rl *Relay) patchEntrance(w http.ResponseWriter, r *http.Request, tc *teamC
 		}
 		e.IdleTimeoutSec, e.Options.IdleTimeoutSec = *p.IdleTimeoutSec, *p.IdleTimeoutSec
 	}
-	if err := rl.saveEntrance(ctx, old, e, p.Mode); err != nil {
+	if p.Mode != nil {
+		e.Ephemeral = *p.Mode == model.ForwardEphemeral
+	}
+	if err := rl.saveEntrance(ctx, old, e); err != nil {
 		rl.writeEntranceErr(w, err)
 		return
 	}
@@ -993,50 +1095,38 @@ func (rl *Relay) patchEntrance(w http.ResponseWriter, r *http.Request, tc *teamC
 }
 
 // saveEntrance writes a changed entrance, and moves it between memory and
-// relay.db when mode changes.
-func (rl *Relay) saveEntrance(ctx context.Context, old, e entranceRow, mode *string) error {
-	if mode != nil {
-		e.Ephemeral = *mode == model.ForwardEphemeral
+// relay.db when its mode changes.
+func (rl *Relay) saveEntrance(ctx context.Context, old, e entranceRow) error {
+	if !old.Ephemeral && !e.Ephemeral {
+		return rl.store.updateEntrance(ctx, e)
 	}
-	switch {
-	case old.Ephemeral && !e.Ephemeral:
+	// One step under the lock: a removal at the same time sees the entrance in one place.
+	rl.entr.mu.Lock()
+	defer rl.entr.mu.Unlock()
+	if old.Ephemeral && rl.entr.mem[e.ID] == nil {
+		return errNotFound
+	}
+	if !e.Ephemeral {
+		// Its holds stay open, but they no longer keep it.
 		if err := rl.store.insertEntrance(ctx, e); err != nil {
 			return err
 		}
-		rl.entr.mu.Lock()
 		delete(rl.entr.mem, e.ID)
-		if t := rl.entr.grace[e.ID]; t != nil {
-			t.Stop()
-			delete(rl.entr.grace, e.ID)
-		}
-		rl.entr.mu.Unlock()
+		rl.entr.stopGraceLocked(e.ID)
 		return nil
-	case !old.Ephemeral && e.Ephemeral:
+	}
+	if !old.Ephemeral {
 		if err := rl.store.deleteEntrance(ctx, e.ID); err != nil {
 			return err
 		}
-		rl.entr.mu.Lock()
-		if rl.entr.mem == nil {
-			rl.entr.mem, rl.entr.holds, rl.entr.grace = map[string]*entranceRow{}, map[string]int{}, map[string]*time.Timer{}
-		}
-		cp := e
-		rl.entr.mem[e.ID] = &cp
-		if rl.entr.holds[e.ID] == 0 {
+		rl.entr.initLocked()
+		if rl.entr.holds[e.ID] == nil {
 			rl.startGraceLocked(e.ID)
 		}
-		rl.entr.mu.Unlock()
-		return nil
-	case e.Ephemeral:
-		rl.entr.mu.Lock()
-		defer rl.entr.mu.Unlock()
-		if _, ok := rl.entr.mem[e.ID]; !ok {
-			return errNotFound
-		}
-		cp := e
-		rl.entr.mem[e.ID] = &cp
-		return nil
 	}
-	return rl.store.updateEntrance(ctx, e)
+	cp := e
+	rl.entr.mem[e.ID] = &cp
+	return nil
 }
 
 // handleEntranceDelete is DELETE /api/v1/teams/{team}/entrances/{id}.
@@ -1058,8 +1148,8 @@ func (rl *Relay) deleteEntrance(w http.ResponseWriter, r *http.Request, tc *team
 }
 
 // handleEntranceHold is GET /api/v1/teams/{team}/entrances/{id}/hold: a
-// WebSocket that keeps an ephemeral entrance. The entrance ends when the
-// last hold closes. The relay sends nothing.
+// WebSocket that keeps an ephemeral entrance until the last hold closes. When the
+// entrance goes in another way, each hold closes with status 1000, as on a node.
 func (rl *Relay) handleEntranceHold(w http.ResponseWriter, r *http.Request, tc *teamCaller) {
 	e, _, ok := rl.entranceOf(w, r, tc, r.PathValue("id"))
 	if !ok {
@@ -1074,29 +1164,53 @@ func (rl *Relay) handleEntranceHold(w http.ResponseWriter, r *http.Request, tc *
 		return
 	}
 	defer c.CloseNow()
-	rl.entr.mu.Lock()
-	if _, ok := rl.entr.mem[e.ID]; !ok {
-		rl.entr.mu.Unlock()
-		c.Close(websocket.StatusNormalClosure, "entrance removed")
+	const reason = "the entrance ended"
+	h := rl.openHold(rl.ctx, e)
+	if h == nil {
+		c.Close(websocket.StatusNormalClosure, reason)
 		return
 	}
-	rl.entr.holds[e.ID]++
-	if t := rl.entr.grace[e.ID]; t != nil {
-		t.Stop()
-		delete(rl.entr.grace, e.ID)
-	}
-	rl.entr.mu.Unlock()
 	ctx := c.CloseRead(rl.ctx)
-	<-ctx.Done()
-	rl.entr.mu.Lock()
-	rl.entr.holds[e.ID]--
-	last := rl.entr.holds[e.ID] <= 0
-	_, stillEphemeral := rl.entr.mem[e.ID]
-	rl.entr.mu.Unlock()
-	if last && stillEphemeral {
-		_ = rl.dropEntrance(context.Background(), e.ID)
+	select {
+	case <-ctx.Done():
+	case <-h.ended:
+		c.Close(websocket.StatusNormalClosure, reason)
+	}
+	if rl.releaseHold(e.ID, h) {
 		rl.reportEntrance(r, tc, "entrance.remove", e)
 	}
+}
+
+// openHold adds a hold to entrance e. It returns nil when e is gone.
+func (rl *Relay) openHold(ctx context.Context, e entranceRow) *entranceHold {
+	rl.entr.mu.Lock()
+	defer rl.entr.mu.Unlock()
+	if rl.entr.mem[e.ID] == nil {
+		// Gone, or persistent since the caller read it.
+		if _, err := rl.store.entrance(ctx, e.ID); errors.Is(err, errNotFound) {
+			return nil
+		}
+	}
+	rl.entr.stopGraceLocked(e.ID)
+	h := rl.entr.holds[e.ID]
+	if h == nil {
+		h = &entranceHold{row: e, ended: make(chan struct{})}
+		rl.entr.holds[e.ID] = h
+	}
+	h.n++
+	return h
+}
+
+// releaseHold ends one hold of h. It reports whether the entrance went with
+// it: h was the last hold of an ephemeral entrance.
+func (rl *Relay) releaseHold(id string, h *entranceHold) bool {
+	rl.entr.mu.Lock()
+	gone := rl.entr.releaseLocked(id, h)
+	rl.entr.mu.Unlock()
+	if gone {
+		rl.stopEntrance(id)
+	}
+	return gone
 }
 
 // reportEntrance sends an entrance.* action to the activity log of the

@@ -208,6 +208,7 @@ func (rl *Relay) deleteTeam(ctx context.Context, t teamRow, by string) error {
 	if err := rl.store.deleteTeam(ctx, t.ID); err != nil {
 		return err
 	}
+	rl.dropEntrancesOf(func(e entranceRow) bool { return e.TeamID == t.ID })
 	rl.log.Info("team deleted", "team", t.ID, "by", by)
 	return nil
 }

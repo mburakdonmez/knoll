@@ -1,11 +1,152 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/apiclient"
+	"github.com/mburakdonmez/knoll/internal/apiclient/apiclienttest"
+	"github.com/mburakdonmez/knoll/internal/hub"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/profiles"
+	relayhost "github.com/mburakdonmez/knoll/internal/relay"
+	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
+
+// exposeRelay is a real relay with the den web, and the ways to it: direct, and through a real local hub.
+func exposeRelay(t *testing.T) (rl *relayhost.Relay, vias map[string]*apiclient.Client) {
+	t.Helper()
+	rl, err := relayhost.New(relayhost.Config{Home: tempDir(t), Version: "test", SecretsStore: "file:plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(rl.Handler())
+	t.Cleanup(func() { rl.Close(); srv.Close() })
+	home := tempDir(t)
+	must(t, runCLI(t, home, "password1\n", "login", "--relay", srv.URL, "--password", "--email", "ann@example.com", "--signup", "--setup-code", rl.SetupCode()))
+	ps, err := profiles.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := ps.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := apiclient.New(srv.URL, entry.Session)
+	me, err := direct.Me(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	node := apiclienttest.New(t, "tok")
+	node.AddNode(model.NodeSummary{ID: "n9", Name: "server", Local: true, Online: true})
+	node.AddDen("n9", model.Den{ID: "cccccccccccc", Name: "web", Kind: model.KindShell, State: model.StateRunning})
+	var reg model.RegisterNodeResponse
+	postJSON(t, srv.URL+"/api/v1/nodes/register", entry.Session, model.RegisterNodeRequest{NodeID: "n9", Name: "server", TeamID: me.Team.ID}, &reg)
+	tc, err := tunnel.New(tunnel.Config{RelayURL: srv.URL, NodeToken: reg.NodeToken, Handler: node.NodeAPI("n9"), Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); tc.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	h, err := hub.New(hub.Config{Backend: hubBackend{newHub(t)}, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hsrv := httptest.NewServer(h)
+	t.Cleanup(func() { hsrv.Close(); h.Close() })
+	return rl, map[string]*apiclient.Client{"direct": direct.WithTeam(me.Team.ID), "through the hub": apiclient.New(hsrv.URL, "x")}
+}
+
+func postJSON(t *testing.T, url, token string, in, out any) {
+	t.Helper()
+	body, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 || json.NewDecoder(resp.Body).Decode(out) != nil {
+		t.Fatalf("POST %s = %d", url, resp.StatusCode)
+	}
+}
+
+func TestExposeEnds(t *testing.T) {
+	rl, vias := exposeRelay(t)
+	expose := func(c *apiclient.Client, name string) (ref string, cancel context.CancelFunc, done <-chan error) {
+		t.Helper()
+		out := &lineBuffer{}
+		root := portsRootURL(t, c.BaseURL(), c.Token(), out, io.Discard, "expose", "web", "5432", "--connect", name)
+		root.Commands()[0].AddCommand(denExposeCmd())
+		cancel, done = background(t, root)
+		waitUp(t, out, done)
+		return out.waitMatch(t, `ref (r:[^)\s]+)\)`)[1], cancel, done
+	}
+	for via, c := range vias {
+		t.Run("removed "+via, func(t *testing.T) {
+			ref, _, done := expose(c, "db")
+			if err := c.RemoveEntrance(t.Context(), ref); err != nil {
+				t.Fatal(err)
+			}
+			wantError(t, done, "the entrance "+ref+" is gone: somebody removed it")
+		})
+		t.Run("Ctrl-C "+via, func(t *testing.T) {
+			ref, cancel, done := expose(c, "db")
+			cancel()
+			if err := waitDone(t, done); err != nil {
+				t.Fatalf("Ctrl-C = %v", err)
+			}
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+				_, err := c.Entrance(t.Context(), ref)
+				if apiclient.IsNotFound(err) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the entrance is still there: %v", err)
+				}
+			}
+		})
+		// Ctrl-C and the end of the entrance come together: Ctrl-C wins.
+		t.Run("Ctrl-C and removed "+via, func(t *testing.T) {
+			ref, cancel, done := expose(c, "db")
+			cancel()
+			if err := c.RemoveEntrance(t.Context(), ref); err != nil && !apiclient.IsNotFound(err) {
+				t.Fatal(err)
+			}
+			if err := waitDone(t, done); err != nil {
+				t.Fatalf("Ctrl-C = %v", err)
+			}
+		})
+	}
+	ends := map[string]<-chan error{}
+	for via, c := range vias {
+		_, _, ends[via] = expose(c, strings.ReplaceAll(via, " ", "-"))
+	}
+	rl.Close() // the relay stops: nobody removed the entrance
+	for _, done := range ends {
+		wantError(t, done, "the connection that keeps the entrance r:", "can still exist: look at `knoll den forwards`")
+	}
+}
 
 func TestExposeRequest(t *testing.T) {
 	b := &model.Den{ID: "b1", Name: "dev"}

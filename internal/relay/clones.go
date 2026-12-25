@@ -413,7 +413,7 @@ func (rl *Relay) cloneForward(ctx context.Context, teamID, nodeID, cid string, o
 		rl.mu.Unlock()
 		g.release()
 	case op == cloneAbort && (ok || resp.StatusCode == http.StatusNotFound):
-		if err := rl.store.forgetDen(context.WithoutCancel(ctx), g.Team, g.TargetNode, cid); err != nil {
+		if err := rl.forgetDen(context.WithoutCancel(ctx), g.Team, g.TargetNode, cid); err != nil {
 			rl.log.Warn("forget an aborted clone", "node", g.TargetNode, "clone", cid, "err", err)
 		}
 	}

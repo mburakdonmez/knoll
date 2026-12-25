@@ -403,6 +403,7 @@ func (rl *Relay) deleteRegistration(w http.ResponseWriter, r *http.Request, team
 	}
 	rl.mu.Unlock()
 	rl.closeRegistration(key)
+	rl.dropEntrancesOf(func(e entranceRow) bool { return e.TeamID == teamID && e.NodeID == nodeID })
 	rl.log.Info("node removed", "team", teamID, "node", nodeID, "by", by)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -724,7 +725,7 @@ func (rl *Relay) handleProxy(w http.ResponseWriter, r *http.Request, tc *teamCal
 	modify := func(resp *http.Response) error {
 		ok := resp.StatusCode >= 200 && resp.StatusCode < 300
 		if deleting && (ok || resp.StatusCode == http.StatusNotFound) {
-			if err := rl.store.forgetDen(ctx, tc.Team.ID, n.NodeID, route.DenID); err != nil {
+			if err := rl.forgetDen(ctx, tc.Team.ID, n.NodeID, route.DenID); err != nil {
 				return err
 			}
 		}
@@ -782,7 +783,7 @@ func (rl *Relay) handleProxy(w http.ResponseWriter, r *http.Request, tc *teamCal
 		default:
 			if r.Method == http.MethodPost && strings.HasSuffix(path, "/stop") && stopDeleted(body) {
 				// The node deleted the den when it stopped (delete_on_stop).
-				if err := rl.store.forgetDen(ctx, tc.Team.ID, n.NodeID, route.DenID); err != nil {
+				if err := rl.forgetDen(ctx, tc.Team.ID, n.NodeID, route.DenID); err != nil {
 					return err
 				}
 			}
