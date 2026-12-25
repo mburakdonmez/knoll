@@ -224,11 +224,14 @@ func (r *releaseRepo) ghChanges() []string {
 const (
 	me   = "Release Owner <owner@example.org>"
 	work = "Release Owner <owner@work.example.com>"
+	// The committer of a merge on GitHub, and the author of a Dependabot commit.
+	github     = "GitHub <noreply@github.com>"
+	dependabot = "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>"
 )
 
 // TestReleaseIdentityGuard: release.sh refuses to publish when a commit since the last release
 // tag has another author or committer email than the release identity, before it builds or
-// changes anything on GitHub.
+// changes anything on GitHub. A merge on GitHub of the release identity or of Dependabot passes.
 func TestReleaseIdentityGuard(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
@@ -241,6 +244,16 @@ func TestReleaseIdentityGuard(t *testing.T) {
 		{"same identity", me, me, nil, false},
 		{"KNOLL_RELEASE_EMAIL allows another address", work, work, []string{"KNOLL_RELEASE_EMAIL=owner@work.example.com"}, false},
 		{"KNOLL_RELEASE_EMAIL refuses the address of the tag", me, me, []string{"KNOLL_RELEASE_EMAIL=owner@work.example.com"}, true},
+		{"merge on GitHub", me, github, nil, false},
+		{"merge of Dependabot on GitHub", dependabot, github, nil, false},
+		{"KNOLL_RELEASE_EMAIL allows its merge on GitHub", work, github, []string{"KNOLL_RELEASE_EMAIL=owner@work.example.com"}, false},
+		{"KNOLL_RELEASE_EMAIL refuses another merge on GitHub", me, github, []string{"KNOLL_RELEASE_EMAIL=owner@work.example.com"}, true},
+		{"merge of another author on GitHub", work, github, nil, true},
+		{"GitHub as author", github, github, nil, true},
+		{"Dependabot with the release committer", dependabot, me, nil, true},
+		{"Dependabot as committer", dependabot, dependabot, nil, true},
+		{"address similar to GitHub", me, "GitHub <noreply@github.com.example.org>", nil, true},
+		{"address similar to Dependabot", "dependabot[bot] <1+dependabot[bot]@users.noreply.github.com>", github, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newReleaseRepo(t)
