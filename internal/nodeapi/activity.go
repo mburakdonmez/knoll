@@ -3,6 +3,7 @@ package nodeapi
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -256,9 +257,29 @@ func (a *api) activityExport(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-activity.%s"`, name, format))
-	if err := a.r.Activity().Export(req.Context(), id, q, format, w); err != nil {
-		a.log.Warn("activity export ended early", "den", id, "err", err)
+	body := &startedWriter{w: w}
+	if err := a.r.Activity().Export(req.Context(), id, q, format, body); err != nil {
+		if !body.started {
+			w.Header().Del("Content-Disposition")
+			a.actFail(w, req, err)
+			return
+		}
+		if req.Context().Err() == nil {
+			a.log.Warn("activity export cut", "den", id, "err", err)
+		}
+		panic(http.ErrAbortHandler) // tell the client that the file is incomplete
 	}
+}
+
+// startedWriter knows if the answer has a first byte.
+type startedWriter struct {
+	w       io.Writer
+	started bool
+}
+
+func (s *startedWriter) Write(p []byte) (int, error) {
+	s.started = true
+	return s.w.Write(p)
 }
 
 func (a *api) activityVerify(w http.ResponseWriter, req *http.Request) {

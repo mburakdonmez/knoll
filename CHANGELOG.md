@@ -16,6 +16,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - The MCP tools `create_den` and `import_den` say in their result when the den is local on a node that is in a team, and how to choose a team node (#14).
 - `knoll den create` names the team and the relay of a team den on stderr. The question for the node marks this machine (#14).
 - Ctrl-C at a question gives the exit code 130, and SIGTERM gives 143. Before, the exit code was 1, or 0 at the question that cancels the install or start of a runtime. The exit codes of the answer no stay the same. See `docs/cli.md`, "Questions" (#15).
+- The export of an activity log reads the log in pages. An export that cannot be complete now ends with an error and not with a short file. For example, the node can remove entries before the export reads them.
 
 ### Fixed
 

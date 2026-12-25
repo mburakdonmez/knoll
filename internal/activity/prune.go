@@ -10,7 +10,8 @@ import (
 
 const mb = 1 << 20
 
-// housekeeping applies retention, caps and the disk guard in the background.
+// housekeeping applies retention, caps and the disk guard in the background. Its reads have a connection of their own:
+// they can read many entries that stay, and no write waits for them.
 func (l *Log) housekeeping(every time.Duration) {
 	defer l.wg.Done()
 	l.Housekeep()
@@ -127,7 +128,7 @@ func (l *Log) retain(id string, s model.ActivitySettings, now time.Time) {
 	counts := map[int]int64{}
 	for c, before := range limits {
 		var n int64
-		if err := l.db.QueryRow(`SELECT COUNT(*) FROM events WHERE den = ? AND chain = ? AND ts < ?`, id, c, before.UnixMilli()).Scan(&n); err != nil {
+		if err := l.hdb.QueryRow(`SELECT COUNT(*) FROM events WHERE den = ? AND chain = ? AND ts < ?`, id, c, before.UnixMilli()).Scan(&n); err != nil {
 			l.log.Warn("activity retention", "den", id, "err", err)
 			return
 		}
@@ -189,7 +190,7 @@ func (l *Log) trimBasic(id string, need int64) {
 		if need <= 0 {
 			break
 		}
-		rows, err := l.db.Query(`SELECT size FROM events WHERE den = ? AND chain = ? ORDER BY cseq`, id, c)
+		rows, err := l.hdb.Query(`SELECT size FROM events WHERE den = ? AND chain = ? ORDER BY cseq`, id, c)
 		if err != nil {
 			l.log.Warn("activity cap", "den", id, "err", err)
 			return

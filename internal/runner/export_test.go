@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 
 	"github.com/mburakdonmez/knoll/internal/backend"
@@ -36,6 +38,19 @@ func WaitState(t *testing.T, r *Runner, id string, want model.DenState) model.De
 
 // LogRecordingEnd is logRecordingEnd for the tests of package runner_test.
 func (r *Runner) LogRecordingEnd(rc model.Recording) { r.logRecordingEnd(rc) }
+
+// DamageLog makes the entries of den id in the activity log unreadable.
+func DamageLog(t *testing.T, r *Runner, id string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(r.cfg.Home, "activity.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE events SET fmt = 99 WHERE den = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // SetSecrets gives a runner the answers of a relay.
 func SetSecrets(r *Runner, s SecretResolver) { r.cfg.Secrets = s }

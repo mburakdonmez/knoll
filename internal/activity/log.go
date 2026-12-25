@@ -133,7 +133,10 @@ type Options struct {
 // Log is the activity log of a node. It is safe for concurrent use. One
 // goroutine writes; Add never waits for the disk.
 type Log struct {
-	db        *sql.DB
+	// Each user of the database has its own connections, so it never waits for a connection of another one.
+	wdb       *sql.DB // the writer: one connection
+	hdb       *sql.DB // the reads of the housekeeping: one connection
+	db        *sql.DB // the reads of callers
 	now       func() time.Time
 	diskBytes func() (uint64, uint64)
 	log       *slog.Logger
@@ -162,22 +165,8 @@ type op struct {
 
 // Open opens or creates the log database and starts its writer.
 func Open(o Options) (*Log, error) {
-	dsn := "file:" + o.Path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", o.Path, err)
-	}
-	db.SetMaxOpenConns(4)
-	if _, err := db.Exec(schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("init %s: %w", o.Path, err)
-	}
-	if err := addColumns(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("init %s: %w", o.Path, err)
-	}
 	l := &Log{
-		db: db, now: o.Now, diskBytes: o.DiskBytes, log: o.Logger,
+		now: o.Now, diskBytes: o.DiskBytes, log: o.Logger,
 		ops: make(chan op, 8192), done: make(chan struct{}),
 		dens: map[string]*denState{}, defaults: Defaults, waiters: map[string]chan struct{}{},
 		diskPct: 100,
@@ -192,8 +181,8 @@ func Open(o Options) (*Log, error) {
 		dir := filepath.Dir(o.Path)
 		l.diskBytes = func() (uint64, uint64) { return hostinfo.DiskBytes(dir) }
 	}
-	if err := l.load(); err != nil {
-		db.Close()
+	if err := l.openDB(o.Path); err != nil {
+		l.closeDB()
 		return nil, err
 	}
 	l.checkDisk()
@@ -208,6 +197,38 @@ func Open(o Options) (*Log, error) {
 		go l.housekeeping(every)
 	}
 	return l, nil
+}
+
+// openDB opens the connections, updates the schema and loads the state.
+func (l *Log) openDB(path string) error {
+	for _, h := range []struct {
+		db    **sql.DB
+		conns int
+	}{{&l.wdb, 1}, {&l.hdb, 1}, {&l.db, 4}} {
+		db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
+		if err != nil {
+			return fmt.Errorf("open %s: %w", path, err)
+		}
+		db.SetMaxOpenConns(h.conns)
+		*h.db = db
+	}
+	if _, err := l.wdb.Exec(schema); err != nil {
+		return fmt.Errorf("init %s: %w", path, err)
+	}
+	if err := addColumns(l.wdb); err != nil {
+		return fmt.Errorf("init %s: %w", path, err)
+	}
+	return l.load()
+}
+
+func (l *Log) closeDB() error {
+	var errs []error
+	for _, db := range []*sql.DB{l.db, l.hdb, l.wdb} {
+		if db != nil {
+			errs = append(errs, db.Close())
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // addColumns adds the columns of newer versions: events.fmt (compression, old rows are plain) and dens.link_seq.
@@ -234,12 +255,13 @@ func (l *Log) Close() error {
 	}
 	close(l.done)
 	l.wg.Wait()
-	return l.db.Close()
+	return l.closeDB()
 }
 
+// load reads the state with the connection of the writer. Only Open and the writer call it, outside a transaction.
 func (l *Log) load() error {
 	var raw string
-	err := l.db.QueryRow(`SELECT value FROM meta WHERE key = 'defaults'`).Scan(&raw)
+	err := l.wdb.QueryRow(`SELECT value FROM meta WHERE key = 'defaults'`).Scan(&raw)
 	if err == nil {
 		var d model.ActivitySettings
 		if json.Unmarshal([]byte(raw), &d) == nil {
@@ -248,7 +270,7 @@ func (l *Log) load() error {
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	rows, err := l.db.Query(`SELECT id, name, link_id, settings, seq, deleted_at, paused, link_seq FROM dens`)
+	rows, err := l.wdb.Query(`SELECT id, name, link_id, settings, seq, deleted_at, paused, link_seq FROM dens`)
 	if err != nil {
 		return err
 	}
@@ -274,7 +296,7 @@ func (l *Log) load() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows, err = l.db.Query(`SELECT den, chain, head_cseq, head_hash, anchor_cseq, anchor_hash, bytes, count FROM chains`)
+	rows, err = l.wdb.Query(`SELECT den, chain, head_cseq, head_hash, anchor_cseq, anchor_hash, bytes, count FROM chains`)
 	if err != nil {
 		return err
 	}
@@ -552,7 +574,7 @@ func (l *Log) run(batch []op) {
 }
 
 func (l *Log) tx(fn func(tx *sql.Tx) error) error {
-	tx, err := l.db.Begin()
+	tx, err := l.wdb.Begin()
 	if err != nil {
 		return err
 	}
