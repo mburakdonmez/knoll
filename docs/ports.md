@@ -223,7 +223,7 @@ knoll connect acme/db                                # a team member: 127.0.0.1:
 `knoll den expose` without `--persist` keeps its route, relay port or connect entrance while it runs. Ctrl-C removes the entrance, and the exit code is 0. The command exits with code 1 and an error in these cases:
 
 - The entrance is gone: somebody removed it, or its den, node, team or creator. The relay must be newer than 0.3.2. With an older relay, the command continues to run.
-- The connection to the relay ended: the hub or the relay stopped, or the network had a cut. The relay then removes the entrance, and the command does not make it again. Run the command again.
+- The connection to the relay ended: the hub or the relay stopped, or the network had a cut. The command does not make the entrance again. The relay keeps a persistent entrance. It removes an ephemeral entrance when it sees the end of the connection, which can take some time after a network cut. Look at `knoll den forwards` before you run the command again: while the entrance exists, its name is taken.
 
 When you make the entrance persistent while the command runs, the command continues to run. The relay then keeps the entrance after the command ends, also after Ctrl-C.
 

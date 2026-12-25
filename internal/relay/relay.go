@@ -563,10 +563,10 @@ func (rl *Relay) refresh(ctx context.Context, l *link) {
 	if err != nil && ctx.Err() == nil {
 		rl.log.Warn("sync dens", "node", l.key.node, "err", err)
 	}
-	if len(gone) > 0 {
-		rl.dropEntrancesOf(func(e entranceRow) bool {
-			return e.TeamID == l.key.team && e.NodeID == l.key.node && slices.Contains(gone, e.DenID)
-		})
+	for _, den := range gone {
+		if err := rl.forgetDen(ctx, l.key.team, l.key.node, den); err != nil && ctx.Err() == nil {
+			rl.log.Warn("forget a den", "node", l.key.node, "den", den, "err", err)
+		}
 	}
 }
 

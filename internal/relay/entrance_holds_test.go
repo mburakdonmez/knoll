@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -210,7 +211,9 @@ func TestEntranceHoldStaysOpenWhenModeChanges(t *testing.T) {
 	waitFor(t, "the end of the first hold", func() bool { return holdCount(env.tr.rl, e.ID) == 1 })
 	second.wantOpen("one of two holds closed")
 	for _, mode := range []string{model.ForwardPersistent, model.ForwardEphemeral, model.ForwardPersistent} {
-		env.patch(e.ID, model.EntrancePatch{Mode: &mode})
+		if got := env.patch(e.ID, model.EntrancePatch{Mode: &mode}); got.Mode != mode {
+			t.Errorf("the answer of the change has mode %s, want %s", got.Mode, mode)
+		}
 		var got model.Entrance
 		if env.tr.call("GET", "/api/v1/teams/"+e.TeamID+"/entrances/"+e.ID, env.owner.Token, nil, &got); got.Mode != mode {
 			t.Fatalf("mode = %s, want %s", got.Mode, mode)
@@ -252,6 +255,154 @@ func TestEntranceHoldEndsWithRemove(t *testing.T) {
 	waitFor(t, "the activity reports", func() bool { return removed() >= rounds })
 	if n := removed(); n != rounds {
 		t.Errorf("%d reports of a removal, want %d", n, rounds)
+	}
+}
+
+// row reads entrance e as the relay keeps it.
+func (env *portEnv) row(e model.Entrance) entranceRow {
+	env.tr.t.Helper()
+	r, err := env.tr.rl.entranceByID(env.tr.t.Context(), e.ID)
+	if err != nil {
+		env.tr.t.Fatalf("read %s: %v", e.Name, err)
+	}
+	return r
+}
+
+// storeStepCtx calls step one time, directly before relay.db starts to work with this context.
+type storeStepCtx struct {
+	context.Context
+	once sync.Once
+	step func()
+}
+
+func (c *storeStepCtx) Done() <-chan struct{} {
+	c.once.Do(c.step)
+	return c.Context.Done()
+}
+
+// A request read the entrance, and then a user removed it: the late change must not bring it back.
+func TestEntranceChangeAfterRemove(t *testing.T) {
+	env := newPortEnv(t, 1)
+	rl := env.tr.rl
+	for _, persistent := range []bool{false, true} {
+		e := env.ephemeral(env.owner.Token, env.den, "db")
+		if persistent {
+			env.patch(e.ID, model.EntrancePatch{Mode: new(model.ForwardPersistent)})
+		}
+		old := env.row(e)
+		if err := rl.dropEntrance(t.Context(), e.ID); err != nil {
+			t.Fatal(err)
+		}
+		next := old
+		next.Ephemeral = !old.Ephemeral
+		if err := rl.saveEntrance(t.Context(), old, next); !errors.Is(err, errNotFound) {
+			t.Errorf("persistent %v: change after the removal = %v, want %v", persistent, err, errNotFound)
+		}
+		if env.exists(e) {
+			t.Fatalf("persistent %v: the removed entrance is back", persistent)
+		}
+	}
+}
+
+// An entrance moves between memory and relay.db, or goes, in one step: relay.db works under the lock.
+func TestEntranceStoreStepIsUnderTheLock(t *testing.T) {
+	env := newPortEnv(t, 1)
+	rl := env.tr.rl
+	run := func(what string, f func(context.Context) error) {
+		t.Helper()
+		called := false
+		err := f(&storeStepCtx{Context: t.Context(), step: func() {
+			called = true
+			if rl.entr.mu.TryLock() {
+				rl.entr.mu.Unlock()
+				t.Errorf("%s: relay.db works without the lock", what)
+			}
+		}})
+		if err != nil || !called {
+			t.Fatalf("%s: err %v, relay.db used %v", what, err, called)
+		}
+	}
+	change := func(e model.Entrance, ephemeral bool) func(context.Context) error {
+		old := env.row(e)
+		next := old
+		next.Ephemeral = ephemeral
+		return func(ctx context.Context) error { return rl.saveEntrance(ctx, old, next) }
+	}
+	e := env.ephemeral(env.owner.Token, env.den, "db")
+	run("to persistent", change(e, false))
+	run("to ephemeral", change(e, true))
+	run("to persistent again", change(e, false))
+	run("remove", func(ctx context.Context) error { return rl.dropEntrance(ctx, e.ID) })
+	run("den removed", func(ctx context.Context) error { return rl.forgetDen(ctx, env.team.ID, "n1", env.den) })
+}
+
+// The end of the last hold reports a removal only when it did the removal itself.
+func TestEntranceReleaseReportsItsOwnRemoval(t *testing.T) {
+	env := newPortEnv(t, 1)
+	rl := env.tr.rl
+	open := func(name string) (model.Entrance, *entranceHold) {
+		t.Helper()
+		e := env.ephemeral(env.owner.Token, env.den, name)
+		h := rl.openHold(t.Context(), env.row(e))
+		if h == nil {
+			t.Fatal("no hold")
+		}
+		return e, h
+	}
+
+	e, h := open("removed")
+	if err := rl.dropEntrance(t.Context(), e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rl.releaseHold(e.ID, h) {
+		t.Error("the end of the hold reports the removal of the user a second time")
+	}
+
+	e, h = open("last")
+	rl.entr.mu.Lock()
+	gone := rl.entr.releaseLocked(e.ID, h)
+	left := rl.entr.mem[e.ID] != nil // a removal by a user can come as soon as the lock is free
+	rl.entr.mu.Unlock()
+	if !gone || left {
+		t.Errorf("the last hold ended: reported %v, entrance still there %v", gone, left)
+	}
+	if err := rl.dropEntrance(t.Context(), e.ID); !errors.Is(err, errNotFound) {
+		t.Errorf("a removal after the last hold = %v, want %v", err, errNotFound)
+	}
+}
+
+// The removal of a den ends its holds before it deletes the rows. A change to
+// persistent then finds no entrance, and cannot leave a stored one behind.
+func TestEntranceHoldEndsBeforeDenRowsGo(t *testing.T) {
+	env := newPortEnv(t, 1)
+	rl := env.tr.rl
+	e, p := env.ephemeral(env.owner.Token, env.den, "e"), env.ephemeral(env.owner.Token, env.den, "p")
+	old := env.row(e)
+	he, hp := rl.openHold(t.Context(), old), rl.openHold(t.Context(), env.row(p))
+	env.patch(p.ID, model.EntrancePatch{Mode: new(model.ForwardPersistent)})
+	ended := func(h *entranceHold) bool {
+		select {
+		case <-h.ended:
+			return true
+		default:
+			return false
+		}
+	}
+	ctx := &storeStepCtx{Context: t.Context(), step: func() {
+		if !ended(he) || !ended(hp) {
+			t.Errorf("the rows go first: hold ended = %v, now persistent %v", ended(he), ended(hp))
+		}
+	}}
+	if err := rl.forgetDen(ctx, env.team.ID, "n1", env.den); err != nil {
+		t.Fatal(err)
+	}
+	next := old
+	next.Ephemeral = false
+	if err := rl.saveEntrance(t.Context(), old, next); !errors.Is(err, errNotFound) {
+		t.Errorf("change to persistent after the removal of the den = %v, want %v", err, errNotFound)
+	}
+	if env.exists(e) || env.exists(p) {
+		t.Error("an entrance of the removed den is still there")
 	}
 }
 

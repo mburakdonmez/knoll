@@ -291,7 +291,7 @@ func denExposeCmd() *cobra.Command {
 				return fmt.Errorf("the entrance %s is gone: somebody removed it, or its den, node, team or creator", e.Ref)
 			}
 			return fmt.Errorf("the connection that keeps the entrance %s ended: the hub or the relay stopped, or the network had a cut. "+
-				"The relay removes an ephemeral entrance without this connection. Run the command again", e.Ref)
+				"The entrance can still exist: look at `knoll den forwards` before you run the command again", e.Ref)
 		},
 	}
 	fl := cmd.Flags()

@@ -144,7 +144,7 @@ func TestExposeEnds(t *testing.T) {
 	}
 	rl.Close() // the relay stops: nobody removed the entrance
 	for _, done := range ends {
-		wantError(t, done, "the connection that keeps the entrance r:", "Run the command again")
+		wantError(t, done, "the connection that keeps the entrance r:", "can still exist: look at `knoll den forwards`")
 	}
 }
 

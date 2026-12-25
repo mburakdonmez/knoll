@@ -76,6 +76,41 @@ func (rt *entranceRuntime) forgetLocked(id string) {
 	}
 }
 
+// forgetAllLocked does forgetLocked for the ephemeral and the held entrances
+// that match, and returns their ids. gone may read only the ids of a row.
+// rt.mu is held.
+func (rt *entranceRuntime) forgetAllLocked(gone func(entranceRow) bool) (ids []string) {
+	for id, h := range rt.holds {
+		if gone(h.row) {
+			ids = append(ids, id)
+		}
+	}
+	for id, e := range rt.mem {
+		if rt.holds[id] == nil && gone(*e) {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range ids {
+		rt.forgetLocked(id)
+	}
+	return ids
+}
+
+// releaseLocked ends one hold of h. When it was the last hold of an ephemeral
+// entrance, it forgets the entrance in the same step and reports true. rt.mu is held.
+func (rt *entranceRuntime) releaseLocked(id string, h *entranceHold) bool {
+	h.n--
+	if h.n > 0 || rt.holds[id] != h {
+		return false
+	}
+	delete(rt.holds, id)
+	if rt.mem[id] == nil {
+		return false
+	}
+	rt.forgetLocked(id)
+	return true
+}
+
 // entranceRun is the live state of one entrance.
 type entranceRun struct {
 	transport *http.Transport // routes: built on first use, dropped on change
@@ -852,51 +887,44 @@ func (rl *Relay) dropEntrance(ctx context.Context, id string) error {
 	return nil
 }
 
-// dropUnheld forgets the ephemeral entrance id when it has no hold. It
-// reports whether it did.
-func (rl *Relay) dropUnheld(id string) bool {
+// dropUnheld forgets the ephemeral entrance id when it has no hold.
+func (rl *Relay) dropUnheld(id string) {
 	rl.entr.mu.Lock()
 	if rl.entr.mem[id] == nil || rl.entr.holds[id] != nil {
 		rl.entr.mu.Unlock()
-		return false
+		return
 	}
 	rl.entr.forgetLocked(id)
 	rl.entr.mu.Unlock()
 	rl.stopEntrance(id)
-	return true
 }
 
-// dropEntrancesOf forgets the ephemeral and the held entrances of a removed den, node, team
+// dropEntrancesOf forgets the ephemeral and the held entrances of a removed node, team
 // or user. relay.db deletes the stored rows itself. gone may read only the ids of a row.
 func (rl *Relay) dropEntrancesOf(gone func(entranceRow) bool) {
-	var ids []string
 	rl.entr.mu.Lock()
-	for id, h := range rl.entr.holds {
-		if gone(h.row) {
-			ids = append(ids, id)
-		}
-	}
-	for id, e := range rl.entr.mem {
-		if rl.entr.holds[id] == nil && gone(*e) {
-			ids = append(ids, id)
-		}
-	}
-	for _, id := range ids {
-		rl.entr.forgetLocked(id)
-	}
+	ids := rl.entr.forgetAllLocked(gone)
 	rl.entr.mu.Unlock()
 	for _, id := range ids {
 		rl.stopEntrance(id)
 	}
 }
 
-// forgetDen deletes what the relay keeps of a den: its rows and its entrances.
+// forgetDen deletes what the relay keeps of a den: its entrances and its rows.
+// It is one step under the lock: a mode change can move no entrance of the den
+// between memory and relay.db meanwhile. The holds end also when the delete of
+// the rows fails, because the den is gone.
 func (rl *Relay) forgetDen(ctx context.Context, teamID, nodeID, denID string) error {
-	if err := rl.store.forgetDen(ctx, teamID, nodeID, denID); err != nil {
-		return err
+	rl.entr.mu.Lock()
+	ids := rl.entr.forgetAllLocked(func(e entranceRow) bool {
+		return e.TeamID == teamID && e.NodeID == nodeID && e.DenID == denID
+	})
+	err := rl.store.forgetDen(ctx, teamID, nodeID, denID)
+	rl.entr.mu.Unlock()
+	for _, id := range ids {
+		rl.stopEntrance(id)
 	}
-	rl.dropEntrancesOf(func(e entranceRow) bool { return e.TeamID == teamID && e.NodeID == nodeID && e.DenID == denID })
-	return nil
+	return err
 }
 
 // stopEntrance ends the live state of a forgotten entrance: its relay port,
@@ -1037,7 +1065,10 @@ func (rl *Relay) patchEntrance(w http.ResponseWriter, r *http.Request, tc *teamC
 		}
 		e.IdleTimeoutSec, e.Options.IdleTimeoutSec = *p.IdleTimeoutSec, *p.IdleTimeoutSec
 	}
-	if err := rl.saveEntrance(ctx, old, e, p.Mode); err != nil {
+	if p.Mode != nil {
+		e.Ephemeral = *p.Mode == model.ForwardEphemeral
+	}
+	if err := rl.saveEntrance(ctx, old, e); err != nil {
 		rl.writeEntranceErr(w, err)
 		return
 	}
@@ -1064,11 +1095,8 @@ func (rl *Relay) patchEntrance(w http.ResponseWriter, r *http.Request, tc *teamC
 }
 
 // saveEntrance writes a changed entrance, and moves it between memory and
-// relay.db when mode changes.
-func (rl *Relay) saveEntrance(ctx context.Context, old, e entranceRow, mode *string) error {
-	if mode != nil {
-		e.Ephemeral = *mode == model.ForwardEphemeral
-	}
+// relay.db when its mode changes.
+func (rl *Relay) saveEntrance(ctx context.Context, old, e entranceRow) error {
 	if !old.Ephemeral && !e.Ephemeral {
 		return rl.store.updateEntrance(ctx, e)
 	}
@@ -1177,11 +1205,12 @@ func (rl *Relay) openHold(ctx context.Context, e entranceRow) *entranceHold {
 // it: h was the last hold of an ephemeral entrance.
 func (rl *Relay) releaseHold(id string, h *entranceHold) bool {
 	rl.entr.mu.Lock()
-	if h.n--; h.n == 0 && rl.entr.holds[id] == h {
-		delete(rl.entr.holds, id)
-	}
+	gone := rl.entr.releaseLocked(id, h)
 	rl.entr.mu.Unlock()
-	return rl.dropUnheld(id)
+	if gone {
+		rl.stopEntrance(id)
+	}
+	return gone
 }
 
 // reportEntrance sends an entrance.* action to the activity log of the
