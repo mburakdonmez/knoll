@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -135,6 +137,51 @@ func TestLocalDenNoteNeedsALocalHub(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A hub that stops after it made the den cannot hold the result: the den comes without the note.
+func TestLocalDenNoteDoesNotHoldTheDen(t *testing.T) {
+	old := apiclient.TeamsTimeout
+	apiclient.TeamsTimeout = 200 * time.Millisecond
+	defer func() { apiclient.TeamsTimeout = old }()
+	path := filepath.Join(t.TempDir(), "dev.den.tar.zst")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for tool, tc := range map[string]struct {
+		args   map[string]any
+		blocks int
+	}{
+		"create_den": {map[string]any{"kind": "shell"}, 1},
+		"import_den": {map[string]any{"path": path}, 2},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			h, _, ctx := namesHub(t, model.NodeSummary{ID: "n1", Name: "laptop", Local: true, Online: true})
+			next := h.Server.Config.Handler
+			var asked atomic.Bool
+			h.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/me" {
+					asked.Store(true)
+					<-r.Context().Done()
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+			cs := connectSource(t, ctx, func(context.Context) (*apiclient.Target, error) {
+				return &apiclient.Target{Kind: apiclient.TargetURL, Client: apiclient.New(h.URL(), "tok")}, nil
+			})
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			res := call(t, ctx, cs, tool, tc.args)
+			var den struct{ ID string }
+			if res.IsError || json.Unmarshal([]byte(res.Content[0].(*sdk.TextContent).Text), &den) != nil || den.ID == "" {
+				t.Fatalf("no den: %s", text(res))
+			}
+			if len(res.Content) != tc.blocks || !asked.Load() {
+				t.Errorf("want %d blocks after a request to /me (%v): %s", tc.blocks, asked.Load(), text(res))
+			}
+		})
 	}
 }
 

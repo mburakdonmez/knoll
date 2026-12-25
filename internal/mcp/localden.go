@@ -20,10 +20,15 @@ const localDenHint = "Without `node`, it can make a local den: a den in no team,
 const maxRelayURL = 200
 
 // addLocalNote adds a text to the result of tool when it made a local den on a node that is in a team, and the
-// caller gave no node. A failure to read the teams adds nothing: the den is there. A relay makes no local den, also
-// when it says so.
+// caller gave no node. A failure to read the teams adds nothing, and one limit covers all requests: the den is there.
+// A relay that does not say that it is a local hub gets no note.
 func addLocalNote(ctx context.Context, t *apiclient.Target, res *sdk.CallToolResult, tool, node string, n *model.NodeSummary) {
-	if node != "" || !n.Local || !t.LocalHub(ctx) {
+	if node != "" || !n.Local {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, apiclient.TeamsTimeout)
+	defer cancel()
+	if !t.LocalHub(ctx) {
 		return
 	}
 	s := &apiclient.TeamSet{}
