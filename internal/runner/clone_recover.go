@@ -266,6 +266,7 @@ func (r *Runner) removePartialClone(ctx context.Context, be backend.Backend, id 
 	if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	r.entrancesDenDeleted(id)
 	r.mu.Lock()
 	delete(r.locks, id)
 	r.mu.Unlock()

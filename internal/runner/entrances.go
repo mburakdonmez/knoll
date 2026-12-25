@@ -45,6 +45,9 @@ var (
 	entranceHoldGrace = 30 * time.Second
 )
 
+// entranceRead runs after an entrance pass read the dens of an entrance and before it decides. Tests delete a den in it.
+var entranceRead = func(string) {}
+
 const (
 	entranceDialTimeout = 30 * time.Second // the handoff wait of the listener
 	entrancePortWindow  = 100              // automatic ports: the target port and the next 100
@@ -909,6 +912,10 @@ func (r *Runner) startNewEntrance(ctx context.Context, e *entrance, listen store
 	if err != nil {
 		return model.Entrance{}, err
 	}
+	// The caller read the target before the runner knew e. From now on a delete counts in targetDeletes.
+	if r.targetGone(ctx, e) {
+		return model.Entrance{}, notFound("no den %q on this node", e.TargetDen)
+	}
 	waiting := fmt.Sprintf("Den %s is %s", listen.Name, listen.State)
 	if running {
 		if waiting, err = r.listenEntrance(ctx, e); err != nil {
@@ -930,11 +937,15 @@ func (r *Runner) startNewEntrance(ctx context.Context, e *entrance, listen store
 		}
 	}
 	caller := activity.CallerFrom(ctx)
+	var closers []io.Closer
 	r.ents.mu.Lock()
 	r.queueEntranceLog(caller, e, "entrance.create", "Made an entrance: "+e.describe(), nil)
-	if waiting != "" {
+	switch {
+	case e.targetDeletes > 0: // during the start: the state is "is gone" already
+		closers = r.detachEntranceLocked(e)
+	case waiting != "":
 		r.setStateLocked(caller, e, model.ForwardWaiting, waiting)
-	} else {
+	default:
 		r.setStateLocked(caller, e, model.ForwardListening, "")
 	}
 	if e.hold {
@@ -942,7 +953,17 @@ func (r *Runner) startNewEntrance(ctx context.Context, e *entrance, listen store
 	}
 	v := r.viewLocked(e, map[string]string{listen.ID: listen.Name, e.TargetDen: e.targetName})
 	r.unlockEntrances()
+	closeAll(closers)
 	return v, nil
+}
+
+// targetGone reports whether the target den of e, on this node, was deleted.
+func (r *Runner) targetGone(ctx context.Context, e *entrance) bool {
+	if e.TargetNode != "" {
+		return false
+	}
+	_, err := r.store.Get(ctx, e.TargetDen)
+	return errors.Is(err, store.ErrNotFound)
 }
 
 // findEntrance returns entrance eid of the visible den listenID.
@@ -985,6 +1006,7 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 	}
 	old := e.Entrance
 	oldPersistent, oldHold, listening := e.persistent, e.hold, e.ln != nil
+	deletes := e.targetDeletes
 	r.ents.mu.Unlock()
 
 	next, persistent := old, oldPersistent
@@ -1059,9 +1081,17 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 	r.unlockEntrances()
 	closeAll(closers)
 	if next.Running && (restart || !listening) {
-		waiting, err := r.listenEntrance(ctx, e)
+		gone, waiting := r.targetGone(ctx, e), ""
+		var err error
+		if !gone {
+			waiting, err = r.listenEntrance(ctx, e)
+		}
+		closers = nil
 		r.ents.mu.Lock()
 		switch {
+		case gone || e.targetDeletes != deletes:
+			closers = r.detachEntranceLocked(e)
+			r.setStateLocked(caller, e, model.ForwardError, fmt.Sprintf("Den %s is gone", e.targetNameOr()))
 		case err != nil && moved:
 			// Back to the old address and mode, where it listened before.
 			e.setConfig(old)
@@ -1075,6 +1105,12 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 			}
 			if listening {
 				_, _ = r.listenEntrance(ctx, e)
+				r.ents.mu.Lock()
+				if e.targetDeletes != deletes {
+					closers = r.detachEntranceLocked(e)
+				}
+				r.ents.mu.Unlock()
+				closeAll(closers)
 			}
 			return model.Entrance{}, err
 		case err != nil:
@@ -1086,6 +1122,7 @@ func (r *Runner) UpdateEntrance(ctx context.Context, listenID, eid string, p mod
 			r.setStateLocked(caller, e, model.ForwardListening, "")
 		}
 		r.unlockEntrances()
+		closeAll(closers)
 	}
 	r.kickEntrances("")
 	r.ents.mu.Lock()
@@ -1211,7 +1248,7 @@ func (r *Runner) entrancesDenDeleted(id string) {
 		case e.TargetNode == "" && e.TargetDen == id:
 			e.targetDeletes++
 			closers = append(closers, r.detachEntranceLocked(e)...)
-			r.setStateLocked(activity.NodeCaller(), e, model.ForwardError, fmt.Sprintf("Den %s is gone", e.targetName))
+			r.setStateLocked(activity.NodeCaller(), e, model.ForwardError, fmt.Sprintf("Den %s is gone", e.targetNameOr()))
 		}
 	}
 	r.unlockEntrances()
@@ -1294,6 +1331,7 @@ func (r *Runner) syncEntrance(e *entrance) {
 		}
 	}
 
+	entranceRead(e.ID)
 	node := activity.NodeCaller()
 	r.ents.mu.Lock()
 	if old() {

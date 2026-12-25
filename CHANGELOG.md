@@ -33,6 +33,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - Ctrl-C and SIGTERM end a command at once when it waits at a question. Before, a command that asked for an email, a password, a passphrase, a secret value or the name of a secret waited until Enter or Ctrl-D. The terminal then shows again what you type, also after a hidden password and after the password question of sudo. Text that you typed without Enter does not go to your shell. A hidden question also hides your input after `fg`, when you pushed Ctrl-Z or started the command with `&` (#15).
 - A change of the node name or of the default runtime starts the node part of Knoll again and cancels its jobs. A job that started at that moment failed with "the node is shutting down". Now it shows as canceled, as the other jobs (#81).
 - A den entrance whose target den is deleted shows "Den X is gone" at once. Before, it could show "Port N is not enabled on den X" or **listening** for about 3 seconds after the delete.
+- A change of the node name or of the default runtime starts the node part of Knoll again and cancels its jobs. A job that started or waited at that moment could fail with "the node is shutting down". Now it shows as canceled, as the other jobs. A new job that comes too late gets the error "The node changes its settings or stops. Try again." (#81).
+- A recording that started at the moment of such a change could run on, but the den did not show it, and its file stayed on the disk. Now the recording continues in a new part after the change, or its start gives an error and leaves no file (#81).
+- A den entrance whose target den is deleted shows "Den X is gone" and closes its listener, also when you make, change or start the entrance at that moment. Before, it could show "Port N is not enabled on den X" or **listening** for about 3 seconds. The same applies when the target is a clone that you delete during its copy.
+- After a restart of Knoll, a stopped den entrance shows the id of its deleted target den. Before, it showed "Den  is gone" without a name.
 
 ## [0.3.2] - 2026-12-25
 

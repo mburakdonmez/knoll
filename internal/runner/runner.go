@@ -93,11 +93,12 @@ type Runner struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	enqMu     sync.Mutex // an enqueue with the note of its id; Close sets closed under it. Take it before mu
 	mu        sync.Mutex
 	closed    bool                // after Close: no new background work
 	locks     map[string]*denLock // per den, see lock and lockQuiet
 	creating  map[string]*createOp
-	jobIDs    map[string]string     // jobs this runner queued -> engine of an auto image update ("" otherwise)
+	jobIDs    map[string]string     // jobs this runner queued and the queue knows -> engine of an auto image update ("" otherwise)
 	portConns portConns             // open connections of forwarded ports
 	ents      entrances             // den entrances
 	touched   map[string]time.Time  // den -> last LastActiveAt write (see touch)
@@ -269,16 +270,25 @@ func (r *Runner) track() (done func(), ok bool) {
 	return r.wg.Done, true
 }
 
-// enqueue queues a job of this runner; Close cancels it. An update that is about to restart Knoll refuses it (409).
+// enqueue queues a job of this runner; Close cancels it. After Close it refuses the job (503): nothing would cancel it.
+// An update that is about to restart Knoll refuses it (409).
 func (r *Runner) enqueue(s jobs.Spec) (model.Job, error) {
-	j, err := r.jobs.Enqueue(s)
+	r.enqMu.Lock()
+	defer r.enqMu.Unlock()
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
+		return model.Job{}, errorf(model.ErrUnavailable, "The node changes its settings or stops. Try again.")
+	}
+	j, err := r.jobs.Enqueue(s) // without mu: a closed queue runs OnCancel in this call, and that of a clone takes mu
 	if err != nil {
 		return model.Job{}, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id := range r.jobIDs {
-		if old, ok := r.jobs.Get(id); !ok || (old.State != model.JobQueued && old.State != model.JobRunning) {
+		if _, ok := r.jobs.Get(id); !ok { // an ended job stays: a retry can start it again
 			delete(r.jobIDs, id)
 		}
 	}
@@ -302,10 +312,12 @@ func (r *Runner) markAuto(js []model.Job, engine string) {
 // outlive it.
 func (r *Runner) Close() error {
 	r.img.autoMu.Lock() // no auto image update queues jobs after the snapshot
+	r.enqMu.Lock()      // each job is in the snapshot, or enqueue refuses it
 	r.mu.Lock()
 	r.closed = true
 	ids := maps.Clone(r.jobIDs)
 	r.mu.Unlock()
+	r.enqMu.Unlock()
 	r.img.autoMu.Unlock()
 	r.cancelJobs(ids)
 	r.cancel()

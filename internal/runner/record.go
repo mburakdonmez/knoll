@@ -413,7 +413,12 @@ func (r *Runner) StartRecording(ctx context.Context, id string, req model.Record
 		Parts:     []model.RecordingPart{{Path: path, StartedAt: now}},
 		StartedAt: now, CreatedBy: user,
 	}
-	return r.launchRecording(rc, rec, sess, f)
+	out, err := r.launchRecording(rc, rec, sess, f)
+	if err != nil { // the caller has no recording: no file stays, and the next start continues nothing
+		_ = os.Remove(path)
+		_ = r.store.DeleteRecording(context.Background(), recID)
+	}
+	return out, err
 }
 
 // launchRecording queues the job that records into f.
