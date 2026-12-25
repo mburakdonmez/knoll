@@ -12,6 +12,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/profiles"
 	"github.com/mburakdonmez/knoll/internal/runner"
+	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
 // linkCaller is who calls the Node API links endpoints. Through a link, the
@@ -78,7 +79,7 @@ func linkOwner(home string, l StoredLink) string {
 		return ""
 	}
 	e, err := ps.Get(l.Profile)
-	if err != nil || !sameRelayURL(e.RelayURL, l.RelayURL) {
+	if err != nil || !tunnel.SameRelay(e.RelayURL, l.RelayURL) {
 		return ""
 	}
 	return e.User.ID
@@ -98,7 +99,7 @@ func (s *Server) canRemove(c linkCaller, l StoredLink) bool {
 	case c.cur == nil:
 		return false
 	}
-	return sameRelayURL(l.RelayURL, c.cur.RelayURL) && linkOwner(s.home, l) == c.user
+	return tunnel.SameRelay(l.RelayURL, c.cur.RelayURL) && linkOwner(s.home, l) == c.user
 }
 
 // serveLinks is GET/POST/DELETE /api/v1/links of the Node API

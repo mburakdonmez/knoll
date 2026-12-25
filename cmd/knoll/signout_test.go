@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -31,7 +33,8 @@ type signOutBackend struct {
 	dens      []model.Den
 	lost      []model.LostLink
 	moves     []string // "<lost id> <to>"
-	lostReads int      // LostLinks calls
+	moveErr   error
+	lostReads int // LostLinks calls
 	runnerOff bool
 	counted   []string // of the last removal
 	onRemove  func()   // runs in each removal of a link or of the links of a profile
@@ -62,7 +65,7 @@ func (b *signOutBackend) LostLinks(context.Context) ([]model.LostLink, error) {
 
 func (b *signOutBackend) MoveLinkDens(_ context.Context, id string, req model.MoveDensRequest) (int, error) {
 	b.moves = append(b.moves, id+" "+req.To)
-	return 2, nil
+	return 2, b.moveErr
 }
 
 func (b *signOutBackend) Links() []model.NodeLink { return b.links }
@@ -119,12 +122,19 @@ func signOutLink(id, team, profile, relay string) model.NodeLink {
 	return model.NodeLink{ID: id, RelayURL: relay, TeamName: team, NodeID: "n1", Profile: profile}
 }
 
-func denOf(link, id string) model.Den {
-	d := model.Den{ID: id, NodeID: "n1"}
+// denOf is a den of link. key gives its id: equal keys are one den.
+func denOf(link, key string) model.Den {
+	id := denID(key)
+	d := model.Den{ID: id, Name: "den-" + id, NodeID: "n1"}
 	if link != "" {
 		d.Labels = map[string]string{backend.LabelLink: link}
 	}
 	return d
+}
+
+func denID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:6])
 }
 
 const signOutRelay = "https://relay.example.com"
@@ -433,7 +443,7 @@ func TestSignOutStopsWhenSomethingIsNew(t *testing.T) {
 		{"den of a named link", func(b *signOutBackend, _ *signOutCase) { b.dens = append(b.dens, denOf("la1", "new")) }, `link la1 (team "Ops" `, all, 10},
 		{"den of a link without dens", func(b *signOutBackend, _ *signOutCase) { b.dens = append(b.dens, denOf("la3", "new")) }, `link la3 (team "Empty" `, all, 10},
 		{"one den for another", func(b *signOutBackend, _ *signOutCase) {
-			b.dens = slices.DeleteFunc(b.dens, func(d model.Den) bool { return d.ID == "den-la1-0" })
+			b.dens = slices.DeleteFunc(b.dens, func(d model.Den) bool { return d.ID == denID("den-la1-0") })
 			b.dens = append(b.dens, denOf("la1", "new"))
 		}, `link la1 (team "Ops" `, all, 9},
 		{"link without dens", func(b *signOutBackend, _ *signOutCase) {
@@ -531,15 +541,22 @@ func TestSignOutCountsAgainBeforeEachProfile(t *testing.T) {
 
 // The hub gets the dens that the command counted, so it can refuse a den that comes after the last count.
 func TestRemovalsSendTheCountedDens(t *testing.T) {
-	const la1 = "den-la1-0 den-la1-1"
+	ids := func(names ...string) string {
+		for i, n := range names {
+			names[i] = denID(n)
+		}
+		slices.Sort(names)
+		return strings.Join(names, " ")
+	}
+	la1, all := ids("den-la1-0", "den-la1-1"), ids("den-la1-0", "den-la1-1", "den-la2-0")
 	for _, c := range []struct {
 		name   string
 		args   []string
 		before func(*signOutBackend)
 		want   string // "nil": the command did not count
 	}{
-		{"profile rm", []string{"profile", "rm", "a"}, nil, la1 + " den-la2-0"},
-		{"logout", []string{"--profile", "a", "logout"}, nil, la1 + " den-la2-0"},
+		{"profile rm", []string{"profile", "rm", "a"}, nil, all},
+		{"logout", []string{"--profile", "a", "logout"}, nil, all},
 		{"profile without links", []string{"profile", "rm", "c"}, nil, ""},
 		{"profile without dens", []string{"profile", "rm", "b"}, func(b *signOutBackend) { b.dens = nil }, ""},
 		{"profile --yes", []string{"profile", "rm", "a", "--yes"}, nil, "nil"},
@@ -610,7 +627,7 @@ func TestSignOutGoesOnAfterYes(t *testing.T) {
 	t.Run("less", func(t *testing.T) {
 		s := newSignOut(t)
 		duringQuestion(t, func() {
-			s.b.dens = slices.DeleteFunc(s.b.dens, func(d model.Den) bool { return d.ID == "den-la1-0" || d.Labels[backend.LabelLink] == "la2" })
+			s.b.dens = slices.DeleteFunc(s.b.dens, func(d model.Den) bool { return d.ID == denID("den-la1-0") || d.Labels[backend.LabelLink] == "la2" })
 			s.b.dens = append(s.b.dens, denOf("lc1", "new"))
 			s.b.links = append(slices.Delete(s.b.links, 1, 2), signOutLink("lc1", "Other", "c", signOutRelay))
 		})

@@ -66,7 +66,7 @@ func TestImportCleansNames(t *testing.T) {
 	check(r.err.Error())
 }
 
-// The file name and the den of the answer print without control characters.
+// The file name prints without control characters, and a den name cannot have them.
 func TestImportCleansFileAndDen(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a file name has no control characters")
@@ -78,11 +78,14 @@ func TestImportCleansFileAndDen(t *testing.T) {
 	if err := os.Rename(h.archive, file); err != nil {
 		t.Fatal(err)
 	}
-	r := h.run(t, false, "", file, "--name", bad)
+	r := h.run(t, false, "", file, "--name", "dev-2")
 	h.wantLocal(t, r)
-	if !strings.Contains(r.stderr, clean+" into node laptop...") || !strings.Contains(r.stdout, "Den "+clean+" (") ||
-		strings.Contains(r.stdout, "\x1b") || strings.Contains(r.stderr, "\x07") {
+	if !strings.Contains(r.stderr, clean+" into node laptop...") || !strings.Contains(r.stdout, "Den dev-2 (") || strings.Contains(r.stderr, "\x07") {
 		t.Fatalf("raw or missing name: %q %q", r.stderr, r.stdout)
+	}
+	// The node answers with a den name that is not valid: Knoll does not use that den.
+	if r = h.run(t, false, "", file, "--name", bad); r.err == nil || !strings.Contains(r.err.Error(), "a name that is not valid") || strings.Contains(r.stdout+r.stderr+r.err.Error(), "\x07") {
+		t.Fatalf("a den with a bad name: %+v", r)
 	}
 }
 
@@ -112,7 +115,7 @@ func TestNodeQuestionNames(t *testing.T) {
 		return h
 	}
 	defer setTTY(true, true)()
-	want := `2) gpu\x1b[2K` + strings.Repeat("b", maxLabel-10) + `…  team Ac\u200bme (p) · `
+	want := `2) "gpu\x1b[2K` + strings.Repeat("b", maxLabel-10) + `…"  team Ac\u200bme (p) · `
 	for _, args := range [][]string{{"import", "FILE"}, {"create", "--kind", "shell"}} {
 		h := setup(t)
 		if args[0] == "import" {
@@ -127,7 +130,7 @@ func TestNodeQuestionNames(t *testing.T) {
 	// The list of nodes in an error has escapes too: den start prints it with them.
 	h := setup(t)
 	r := runCLI(t, h.home, "", "den", "--url", h.url, "start", "dev", "--node", "typo")
-	if r.err == nil || !strings.Contains(r.err.Error()+r.stderr, `(gpu\x1b[2K`) {
+	if r.err == nil || !strings.Contains(r.err.Error()+r.stderr, `("gpu\x1b[2K`) {
 		t.Fatalf("den start: %+v", r)
 	}
 }
@@ -138,9 +141,9 @@ func TestImportListQuotesValues(t *testing.T) {
 	h.share(h.acme, "view", "create")
 	far, _ := h.addRelay(t, "q,z", "other")
 	far.SetTeamID(far.AddTeam("acme", "ann@example.com"), "0123456789abcdef, profile q"+strings.Repeat(" ", 60)+"team acme: id 395e6e7d6cd99a53, profile p")
-	h.wantNothing(t, h.runLocal(t, false, "", "", "--team", "acme"), "several teams", "or add --profile",
-		titled("acme", h.relay)+": id "+h.acme+", profile p\n",
-		titled("acme", far)+`: id "0123456789abcdef, profile q`+strings.Repeat(" ", maxLabel-27)+`…", profile "q,z"`)
+	h.wantNothing(t, h.runLocal(t, false, "", "", "--team", "acme"), "several teams", "Use --profile with the id of the team:",
+		titled("acme", h.relay)+": id "+h.acme+", slug acme, profile p\n",
+		titled("acme", far)+`: id "0123456789abcdef, profile q`+strings.Repeat(" ", maxLabel-27)+`…", slug acme, profile "q,z"`)
 }
 
 // A long team id is in no line to copy, and a long relay host is cut.
@@ -197,6 +200,64 @@ func TestImportQuotesRelayError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The lines and the steps of the error stay on the terminal.
+func TestImportErrorKeepsItsLines(t *testing.T) {
+	h := newImportHub(t, false, "ops")
+	h.links[0].TeamName = "ops\x1b[2K\nfake"
+	r := h.run(t, false, "", h.archive, "--team", "t-ops")
+	h.wantNothing(t, r)
+	var b strings.Builder
+	printError(&b, r.err)
+	if got := b.String(); got != "knoll: "+r.err.Error()+"\n" || !strings.Contains(got, "\n  knoll login --relay ") || strings.Contains(got, "\nfake") {
+		t.Errorf("error = %q", got)
+	}
+}
+
+// A profile name and a team id are the choice of others: a line to copy has them only when they are plain.
+func TestImportProposesPlainValues(t *testing.T) {
+	const bad = "x$(pwd)"
+	h := newImportHub(t, false, "ops")
+	h.links[0].TeamID = "t" + bad
+	r := h.run(t, false, "", h.archive)
+	h.wantLocal(t, r)
+	if !strings.Contains(r.stderr, `team "ops" on relay.example.com (--team).`) {
+		t.Errorf("warning = %q", r.stderr)
+	}
+
+	h = newImportHub(t, true, "acme")
+	h.signIn(t, bad, h.relay, "ended")
+	r = h.runLocal(t, false, "", bad, "--team", h.acme)
+	h.wantNothing(t, r, " --profile PROFILE", "Put the name of the profile in place of PROFILE.")
+	if strings.Contains(r.err.Error(), "--profile '"+bad) {
+		t.Errorf("proposes the profile: %v", r.err)
+	}
+
+	h = newImportHub(t, false)
+	h.signIn(t, bad, h.relay, h.session)
+	h.addRelay(t, "q", "gamma")
+	r = h.runLocal(t, false, "", "q", "--team", h.beta)
+	h.wantNothing(t, r, "profile q is not in "+titled("Beta Labs", h.relay)+". Use --profile")
+	if strings.Contains(r.err.Error(), bad) {
+		t.Errorf("proposes the profile: %v", r.err)
+	}
+}
+
+// While a relay does not answer, or a node of the team is offline, the only node that is left is a guess. This
+// machine in its team is not.
+func TestImportIntoTheOnlyNode(t *testing.T) {
+	h := newImportHub(t, true)
+	addNode(h.relay, h.acme, true, "view", "create")
+	studio := model.NodeSummary{ID: "s1", Name: "studio", TeamID: h.acme, Allowed: []string{"view", "create"}}
+	h.relay.AddNode(studio)
+	h.wantNothing(t, h.run(t, false, "", h.archive, "--team", h.acme), "give --node, because only one node can create dens now", `("gpu")`, `("studio") [offline]`)
+	h.wantTeam(t, h.run(t, false, "", h.archive, "--team", h.acme, "--node", "gpu"), h.acme, "g1")
+
+	h = newImportHub(t, true, "acme")
+	h.share(h.acme, "view", "create")
+	h.relay.AddNode(studio)
+	h.wantTeam(t, h.run(t, true, "", h.archive, "--team", h.acme), h.acme, "n1")
 }
 
 // --profile helps only when a profile is in one of the teams.

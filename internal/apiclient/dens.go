@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -30,17 +31,35 @@ func (c *Client) NodeInfo(ctx context.Context, node string) (*model.NodeInfo, er
 	return &out, nil
 }
 
-// Dens lists the dens of a node.
+// Dens lists the dens of a node, without those that are not valid (model.Den.Valid).
 func (c *Client) Dens(ctx context.Context, node string) ([]model.Den, error) {
 	var out []model.Den
 	if err := c.doJSON(ctx, http.MethodGet, nodePath(node)+"/dens", nil, nil, &out); err != nil {
 		return nil, err
 	}
+	out, _ = model.ValidDens(out)
 	return out, nil
 }
 
+// oneDen is doJSON for a call that answers one den. A den that is not valid is an error.
+func (c *Client) oneDen(ctx context.Context, method, path string, in any) (*model.Den, error) {
+	var out model.Den
+	if err := c.doJSON(ctx, method, path, nil, in, &out); err != nil {
+		return nil, err
+	}
+	return validDen(&out)
+}
+
+func validDen(b *model.Den) (*model.Den, error) {
+	if !b.Valid() {
+		return nil, &Error{Status: http.StatusBadGateway, Code: model.ErrUnavailable, Message: model.InvalidDen}
+	}
+	return b, nil
+}
+
 // AllDens lists the dens of every node (GET /api/v1/dens), or of one
-// node ref. Nodes that did not answer are in Errors.
+// node ref. Nodes that did not answer are in Errors. A den that is not valid is
+// not in the list: Errors has an entry for its node.
 func (c *Client) AllDens(ctx context.Context, node string) (model.DenList, error) {
 	var q url.Values
 	if node != "" {
@@ -50,31 +69,39 @@ func (c *Client) AllDens(ctx context.Context, node string) (model.DenList, error
 	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/dens", q, nil, &out); err != nil {
 		return out, err
 	}
+	invalid := map[string]bool{} // node refs with an error entry
+	out.Dens = slices.DeleteFunc(out.Dens, func(e model.DenEntry) bool {
+		if e.Den.Valid() {
+			return false
+		}
+		if !invalid[e.NodeRef] {
+			invalid[e.NodeRef] = true
+			out.Errors = append(out.Errors, model.DenListError{NodeRef: e.NodeRef, NodeName: e.NodeName, Error: model.InvalidDen, Listed: true})
+		}
+		return true
+	})
 	if c.filter == nil {
 		return out, nil
 	}
 	// --profile/--team on a local hub: keep the dens and errors of those nodes.
-	nodes, err := c.Nodes(ctx)
+	out.Dens = slices.DeleteFunc(out.Dens, func(e model.DenEntry) bool { return !c.filter(EntryNode(e)) })
+	if len(out.Errors) == 0 {
+		return out, nil
+	}
+	drop := map[string]bool{} // refs that are in no selected profile and team
+	all, err := c.nodeList(ctx)
 	if err != nil {
 		return out, err
 	}
-	keep := make(map[string]bool, len(nodes))
-	for i := range nodes {
-		keep[NodeRef(&nodes[i])] = true
+	for _, n := range all.Nodes {
+		drop[NodeRef(&n)] = !c.filter(n)
 	}
-	kept := out.Dens[:0]
-	for _, e := range out.Dens {
-		if keep[e.NodeRef] {
-			kept = append(kept, e)
-		}
+	for _, m := range out.Missing {
+		drop[m.Ref] = !c.keeps(m)
 	}
-	errs := out.Errors[:0]
-	for _, e := range out.Errors {
-		if keep[e.NodeRef] {
-			errs = append(errs, e)
-		}
-	}
-	out.Dens, out.Errors = kept, errs
+	out.Missing = slices.DeleteFunc(out.Missing, func(m model.MissingNodes) bool { return drop[m.Ref] })
+	// An error of a node that the hub no longer lists stays: the list has no dens of it.
+	out.Errors = slices.DeleteFunc(out.Errors, func(e model.DenListError) bool { return drop[e.NodeRef] })
 	return out, nil
 }
 
@@ -88,11 +115,7 @@ func EntryNode(e model.DenEntry) model.NodeSummary {
 
 // Den returns one den by id.
 func (c *Client) Den(ctx context.Context, node, id string) (*model.Den, error) {
-	var out model.Den
-	if err := c.doJSON(ctx, http.MethodGet, denPath(node, id), nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return c.oneDen(ctx, http.MethodGet, denPath(node, id), nil)
 }
 
 // CreateDen creates a den. The returned state is creating or running.
@@ -104,11 +127,7 @@ func (c *Client) CreateDen(ctx context.Context, node string, req model.CreateDen
 			return nil, err
 		}
 	}
-	var out model.Den
-	if err := c.doJSON(ctx, http.MethodPost, nodePath(node)+"/dens", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return c.oneDen(ctx, http.MethodPost, nodePath(node)+"/dens", req)
 }
 
 // DeleteDen removes a den and its container.
@@ -128,21 +147,13 @@ func (c *Client) ForgetDen(ctx context.Context, node, id string) error {
 // StartDen starts a stopped den. In the state error the den can
 // still run: then the node waits again until it is ready.
 func (c *Client) StartDen(ctx context.Context, node, id string) (*model.Den, error) {
-	var out model.Den
-	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/start", nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return c.oneDen(ctx, http.MethodPost, denPath(node, id)+"/start", nil)
 }
 
 // StopDen stops a running den. A den with DeleteOnStop is
 // deleted: the answer has Deleted set.
 func (c *Client) StopDen(ctx context.Context, node, id string) (*model.Den, error) {
-	var out model.Den
-	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/stop", nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return c.oneDen(ctx, http.MethodPost, denPath(node, id)+"/stop", nil)
 }
 
 // RestartDen stops a den and starts it again as one action, also in the
@@ -152,11 +163,7 @@ func (c *Client) RestartDen(ctx context.Context, node, id string) (*model.Den, e
 	if err := c.needsNodeFeature(ctx, node, model.FeatureDeleteOnStop, "restart"); err != nil {
 		return nil, err
 	}
-	var out model.Den
-	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/restart", nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return c.oneDen(ctx, http.MethodPost, denPath(node, id)+"/restart", nil)
 }
 
 // SetDeleteOnStop turns "delete when stopped" of a den on or off (PATCH
@@ -165,11 +172,7 @@ func (c *Client) SetDeleteOnStop(ctx context.Context, node, id string, on bool) 
 	if err := c.needsNodeFeature(ctx, node, model.FeatureDeleteOnStop, "Delete when stopped"); err != nil {
 		return nil, err
 	}
-	var out model.Den
-	if err := c.doJSON(ctx, http.MethodPatch, denPath(node, id), nil, model.UpdateDenRequest{DeleteOnStop: &on}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return c.oneDen(ctx, http.MethodPatch, denPath(node, id), model.UpdateDenRequest{DeleteOnStop: &on})
 }
 
 // needsNodeFeature returns a needs_upgrade error when the node does not

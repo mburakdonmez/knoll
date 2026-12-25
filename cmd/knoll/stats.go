@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -43,7 +42,7 @@ func watchStats(ctx context.Context, out io.Writer, watch bool, render func(io.W
 		case <-time.After(statsInterval):
 		}
 		if !tty {
-			fmt.Fprintln(out)
+			sayln(out)
 		}
 	}
 }
@@ -135,11 +134,11 @@ func statsCells(u model.DenUsage) []string {
 	return cells
 }
 
-const statsHeader = "CPU %\tCORES\tMEM USAGE / LIMIT\tMEM %\tNET RX / TX\tBLOCK R / W\tPIDS\tDISK"
+var statsHeader = []string{"CPU %", "CORES", "MEM USAGE / LIMIT", "MEM %", "NET RX / TX", "BLOCK R / W", "PIDS", "DISK"}
 
 func printNotes(w io.Writer, notes []model.MetricNote) {
 	for _, n := range notes {
-		fmt.Fprintf(w, "Note (%s): %s\n", n.Metric, n.Text)
+		say(w, "Note (%s): %s\n", n.Metric, n.Text)
 	}
 }
 
@@ -177,7 +176,7 @@ func denStatsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -230,11 +229,11 @@ func denStatsCmd() *cobra.Command {
 
 func printDenStats(w io.Writer, nodeName string, st *denStats) error {
 	u := st.Usage
-	fmt.Fprintf(w, "%s (%s) on %s: %s\n", u.Name, u.DenID, dash(nodeName), u.State)
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, statsHeader)
-	fmt.Fprintln(tw, strings.Join(statsCells(u), "\t"))
-	if err := tw.Flush(); err != nil {
+	say(w, "%s (%s) on %s: %s\n", u.Name, u.DenID, dash(nodeName), u.State)
+	tw := newTable(w)
+	tw.cells(statsHeader...)
+	tw.cells(statsCells(u)...)
+	if err := tw.flush(); err != nil {
 		return err
 	}
 	if st.Summary != nil {
@@ -248,42 +247,42 @@ func printDenStats(w io.Writer, nodeName string, st *denStats) error {
 }
 
 func printSummary(w io.Writer, rangeName string, s *apiclient.UsageSummary) {
-	fmt.Fprintf(w, "\nLast %s (step %s, %d points)\n", rangeName, duration(time.Duration(s.Step)*time.Second), s.Points)
+	say(w, "\nLast %s (step %s, %d points)\n", rangeName, duration(time.Duration(s.Step)*time.Second), s.Points)
 	if s.Points == 0 {
-		fmt.Fprintln(w, "No data in this range.")
+		sayln(w, "No data in this range.")
 		return
 	}
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "METRIC\tAVG\tMAX")
+	tw := newTable(w)
+	tw.row("METRIC\tAVG\tMAX")
 	cpu := func(f float64) string {
 		if s.CPULimit > 0 {
 			return cores(f) + " cores (" + percent(f, s.CPULimit) + ")"
 		}
 		return cores(f) + " cores"
 	}
-	fmt.Fprintf(tw, "CPU\t%s\t%s\n", cpu(s.CPU.Avg), cpu(s.CPU.Max))
-	fmt.Fprintf(tw, "Memory\t%s\t%s\n", humanBytes(int64(s.Memory.Avg)), humanBytes(int64(s.Memory.Max)))
-	fmt.Fprintf(tw, "Net rx\t%s\t%s\n", humanRate(s.NetRxRate.Avg), humanRate(s.NetRxRate.Max))
-	fmt.Fprintf(tw, "Net tx\t%s\t%s\n", humanRate(s.NetTxRate.Avg), humanRate(s.NetTxRate.Max))
-	fmt.Fprintf(tw, "Block read\t%s\t%s\n", humanRate(s.BlockRead.Avg), humanRate(s.BlockRead.Max))
-	fmt.Fprintf(tw, "Block write\t%s\t%s\n", humanRate(s.BlockWrite.Avg), humanRate(s.BlockWrite.Max))
-	fmt.Fprintf(tw, "PIDs\t%s\t%d\n", trimZero(s.PIDs.Avg), int(s.PIDs.Max))
-	fmt.Fprintf(tw, "Disk (last)\t%s\t\n", humanBytes(s.Disk))
-	tw.Flush()
+	tw.row("CPU\t%s\t%s", cpu(s.CPU.Avg), cpu(s.CPU.Max))
+	tw.row("Memory\t%s\t%s", humanBytes(int64(s.Memory.Avg)), humanBytes(int64(s.Memory.Max)))
+	tw.row("Net rx\t%s\t%s", humanRate(s.NetRxRate.Avg), humanRate(s.NetRxRate.Max))
+	tw.row("Net tx\t%s\t%s", humanRate(s.NetTxRate.Avg), humanRate(s.NetTxRate.Max))
+	tw.row("Block read\t%s\t%s", humanRate(s.BlockRead.Avg), humanRate(s.BlockRead.Max))
+	tw.row("Block write\t%s\t%s", humanRate(s.BlockWrite.Avg), humanRate(s.BlockWrite.Max))
+	tw.row("PIDs\t%s\t%d", trimZero(s.PIDs.Avg), int(s.PIDs.Max))
+	tw.row("Disk (last)\t%s\t", humanBytes(s.Disk))
+	tw.flush()
 }
 
 func printProcesses(w io.Writer, p *model.ProcessList) {
-	fmt.Fprintf(w, "\nTop processes (%d of %d)\n", len(p.Processes), p.Total)
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "PID\tUSER\tCPU\tMEM\tCOMMAND")
+	say(w, "\nTop processes (%d of %d)\n", len(p.Processes), p.Total)
+	tw := newTable(w)
+	tw.row("PID\tUSER\tCPU\tMEM\tCOMMAND")
 	for _, pr := range p.Processes {
 		command := cmp.Or(pr.Command, pr.Name)
 		if len(command) > 80 {
 			command = command[:77] + "..."
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", pr.PID, dash(pr.User), cores(pr.CPU), humanBytes(pr.Memory), command)
+		tw.row("%d\t%s\t%s\t%s\t%s", pr.PID, dash(pr.User), cores(pr.CPU), humanBytes(pr.Memory), command)
 	}
-	tw.Flush()
+	tw.flush()
 }
 
 func nodeStatsCmd() *cobra.Command {
@@ -301,9 +300,12 @@ func nodeStatsCmd() *cobra.Command {
 			}
 			ref := cli.node
 			if len(args) == 1 {
+				if err := nodeArg(args[0]); err != nil {
+					return err
+				}
 				ref = args[0]
 			}
-			n, err := c.ResolveNode(ctx, ref)
+			n, err := c.ResolveNode(ctx, ref, apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -325,24 +327,24 @@ func nodeStatsCmd() *cobra.Command {
 
 func printNodeStats(w io.Writer, name string, cur *model.MetricsCurrent) error {
 	u := cur.Node
-	fmt.Fprintf(w, "%s: %d CPUs, %s, up %s\n", dash(name), u.CPUs, dash(u.OS), duration(time.Duration(u.UptimeSec)*time.Second))
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	say(w, "%s: %d CPUs, %s, up %s\n", dash(name), u.CPUs, dash(u.OS), duration(time.Duration(u.UptimeSec)*time.Second))
+	tw := newTable(w)
 	cpu := cores(u.CPU) + " cores (" + percent(u.CPU, float64(u.CPUs)) + ")"
 	if noteMissing(u.Notes, model.MetricHostCPU) {
 		cpu = "-"
 	}
-	fmt.Fprintf(tw, "CPU\t%s\tload %.2f %.2f %.2f\n", cpu, u.Load1, u.Load5, u.Load15)
-	fmt.Fprintf(tw, "Memory\t%s / %s\t%s\n", humanBytes(u.Memory), humanBytes(u.MemoryTotal), percent(float64(u.Memory), float64(u.MemoryTotal)))
-	fmt.Fprintf(tw, "Disk\t%s free of %s\t%s used\n", humanBytes(u.DiskFree), humanBytes(u.DiskTotal), percent(float64(u.DiskTotal-u.DiskFree), float64(u.DiskTotal)))
-	fmt.Fprintf(tw, "Net\trx %s\ttx %s\n", humanRate(u.NetRxRate), humanRate(u.NetTxRate))
-	fmt.Fprintf(tw, "Dens\t%d running\t%s cores, %s\n", u.Dens, cores(u.DensCPU), humanBytes(u.DensMemory))
-	fmt.Fprintf(tw, "Engine\t%s cores\t%s\n", cores(u.EngineCPU), humanBytes(u.EngineMemory))
-	fmt.Fprintf(tw, "Knoll\t%s cores\t%s\n", cores(u.KnollCPU), humanBytes(u.KnollMemory))
+	tw.row("CPU\t%s\tload %.2f %.2f %.2f", cpu, u.Load1, u.Load5, u.Load15)
+	tw.row("Memory\t%s / %s\t%s", humanBytes(u.Memory), humanBytes(u.MemoryTotal), percent(float64(u.Memory), float64(u.MemoryTotal)))
+	tw.row("Disk\t%s free of %s\t%s used", humanBytes(u.DiskFree), humanBytes(u.DiskTotal), percent(float64(u.DiskTotal-u.DiskFree), float64(u.DiskTotal)))
+	tw.row("Net\trx %s\ttx %s", humanRate(u.NetRxRate), humanRate(u.NetTxRate))
+	tw.row("Dens\t%d running\t%s cores, %s", u.Dens, cores(u.DensCPU), humanBytes(u.DensMemory))
+	tw.row("Engine\t%s cores\t%s", cores(u.EngineCPU), humanBytes(u.EngineMemory))
+	tw.row("Knoll\t%s cores\t%s", cores(u.KnollCPU), humanBytes(u.KnollMemory))
 	for _, e := range u.Engines {
-		fmt.Fprintf(tw, "Runtime %s\t%d dens, %s cores, %s\timages %s, containers %s, volumes %s\n",
+		tw.row("Runtime %s\t%d dens, %s cores, %s\timages %s, containers %s, volumes %s",
 			e.ID, e.Dens, cores(e.CPU), humanBytes(e.MemoryUsed), humanBytes(e.Images), humanBytes(e.Containers), humanBytes(e.Volumes))
 	}
-	if err := tw.Flush(); err != nil {
+	if err := tw.flush(); err != nil {
 		return err
 	}
 	printNotes(w, u.Notes)
@@ -368,7 +370,7 @@ func statsCommand() *cobra.Command {
 			}
 			ref := ""
 			if cli.node != "" {
-				n, err := c.ResolveNode(ctx, cli.node)
+				n, err := c.ResolveNode(ctx, cli.node, apiclient.EffectOther)
 				if err != nil {
 					return err
 				}
@@ -411,19 +413,19 @@ func runningUsage(in []model.DenUsageEntry, sortBy string) []model.DenUsageEntry
 }
 
 func printStatsList(w io.Writer, list model.MetricsList) error {
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tNODE\t"+statsHeader)
+	tw := newTable(w)
+	tw.cells(append([]string{"ID", "NAME", "NODE"}, statsHeader...)...)
 	for _, e := range list.Dens {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.Usage.DenID, e.Usage.Name, dash(e.NodeName), strings.Join(statsCells(e.Usage), "\t"))
+		tw.cells(append([]string{e.Usage.DenID, e.Usage.Name, dash(e.NodeName)}, statsCells(e.Usage)...)...)
 	}
-	if err := tw.Flush(); err != nil {
+	if err := tw.flush(); err != nil {
 		return err
 	}
 	if len(list.Dens) == 0 {
-		fmt.Fprintln(w, "No running dens.")
+		sayln(w, "No running dens.")
 	}
 	for _, e := range list.Errors {
-		fmt.Fprintf(w, "node %s (%s): %s\n", dash(e.NodeName), e.NodeRef, e.Error)
+		say(w, "node %s (%s): %s\n", dash(e.NodeName), e.NodeRef, e.Error)
 	}
 	return nil
 }

@@ -142,13 +142,13 @@ func printEntranceSettings(cmd *cobra.Command, s *model.EntranceSettings) error 
 		return printJSON(cmd.OutOrStdout(), s)
 	}
 	w := cmd.OutOrStdout()
-	fmt.Fprintf(w, "Modes:        %s\n", dash(strings.Join(s.Modes, ", ")))
-	fmt.Fprintf(w, "Routes URL:   %s (flag: %s)\n", cmp.Or(s.RoutesURL, "none: no routes"), dash(s.RoutesURLFlag))
+	say(w, "Modes:        %s\n", dash(strings.Join(s.Modes, ", ")))
+	say(w, "Routes URL:   %s (flag: %s)\n", cmp.Or(s.RoutesURL, "none: no routes"), dash(s.RoutesURLFlag))
 	if s.RoutesMode == "shared" {
-		fmt.Fprintln(w, "              one shared address: routes run only while the relay has one team. Use a host or a port for each route.")
+		sayln(w, "              one shared address: routes run only while the relay has one team. Use a host or a port for each route.")
 	}
-	fmt.Fprintf(w, "Relay ports:  %s (flag: %s)\n", cmp.Or(s.RelayPorts, "none: no relay ports"), dash(s.RelayPortsFlag))
-	fmt.Fprintf(w, "Team limits:  %s (default of each team)\n", describeLimits(s.Limits))
+	say(w, "Relay ports:  %s (flag: %s)\n", cmp.Or(s.RelayPorts, "none: no relay ports"), dash(s.RelayPortsFlag))
+	say(w, "Team limits:  %s (default of each team)\n", describeLimits(s.Limits))
 	return nil
 }
 
@@ -189,14 +189,14 @@ func adminTeamLimitsCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), t)
 			}
 			if t.EntranceLimits != nil {
-				fmt.Fprintf(cmd.OutOrStdout(), "Team %s: own limits: %s\n", t.Slug, describeLimits(*t.EntranceLimits))
+				say(cmd.OutOrStdout(), "Team %s: own limits: %s\n", t.Slug, describeLimits(*t.EntranceLimits))
 				return nil
 			}
 			s, err := c.AdminEntrances(ctx)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Team %s: the relay defaults apply: %s\n", t.Slug, describeLimits(s.Limits))
+			say(cmd.OutOrStdout(), "Team %s: the relay defaults apply: %s\n", t.Slug, describeLimits(s.Limits))
 			return nil
 		})
 	cmd.Long = "Show the entrance limits of a team: the limits of its public and link entrances, together. With limit\n" +

@@ -47,7 +47,7 @@ func profileRelayPath(profile string) string {
 // upgrade when the node has it, else an update on that machine.
 func UpgradeAdvice(nodeRef, version string, features []string) string {
 	if model.HasFeature(version, features, model.FeatureUpgrade) {
-		return "knoll node upgrade " + nodeRef
+		return "knoll node upgrade " + model.CommandArg(nodeRef, "<ref>")
 	}
 	return "knoll update (on that machine)"
 }

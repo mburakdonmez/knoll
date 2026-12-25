@@ -115,14 +115,15 @@ func (l *link) denIDs(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("list dens on %s: status %d", l.key.node, resp.StatusCode)
 	}
 	var bs []struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&bs); err != nil {
 		return nil, fmt.Errorf("list dens on %s: decode: %w", l.key.node, err)
 	}
 	ids := make([]string, 0, len(bs))
 	for _, b := range bs {
-		if b.ID != "" {
+		if model.ValidDenID(b.ID) && model.ValidDenName(b.Name) {
 			ids = append(ids, b.ID)
 		}
 	}

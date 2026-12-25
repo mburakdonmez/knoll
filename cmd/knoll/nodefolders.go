@@ -30,11 +30,14 @@ remove a folder, you must manage the node.`,
 
 // folderNode resolves a node for the record folder API.
 func folderNode(ctx context.Context, ref string) (*apiclient.Client, *model.NodeSummary, error) {
+	if err := nodeArg(ref); err != nil {
+		return nil, nil, err
+	}
 	t, err := newTarget(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	n, err := t.Client.ResolveNode(ctx, ref)
+	n, err := t.Client.ResolveNode(ctx, ref, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -47,9 +50,9 @@ func printFolders(cmd *cobra.Command, f *model.RecordFolders) error {
 		return printJSON(cmd.OutOrStdout(), f)
 	}
 	w := cmd.OutOrStdout()
-	fmt.Fprintf(w, "%s (default)\n", f.Default)
+	say(w, "%s (default)\n", f.Default)
 	for _, d := range f.Allowed {
-		fmt.Fprintln(w, d)
+		sayln(w, d)
 	}
 	return nil
 }

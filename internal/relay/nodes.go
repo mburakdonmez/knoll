@@ -407,6 +407,9 @@ func (rl *Relay) deleteRegistration(w http.ResponseWriter, r *http.Request, team
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// errInvalidDen refuses the answer of a node with a den that is not valid.
+var errInvalidDen = errors.New(model.InvalidDen)
+
 // denLookup fetches one den from the node over its link.
 func (rl *Relay) denLookup(ctx context.Context, l *link, teamID, denID string) (model.Den, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://node/api/v1/dens/"+url.PathEscape(denID), nil)
@@ -425,6 +428,9 @@ func (rl *Relay) denLookup(ctx context.Context, l *link, teamID, denID string) (
 	}
 	var b model.Den
 	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&b)
+	if err == nil && !b.Valid() {
+		err = errInvalidDen
+	}
 	return b, resp.StatusCode, err
 }
 
@@ -751,16 +757,26 @@ func (rl *Relay) handleProxy(w http.ResponseWriter, r *http.Request, tc *teamCal
 		if err != nil {
 			return err
 		}
+		if (created || single) && invalidDen(body) {
+			return errInvalidDen
+		}
 		if att != nil && creating {
 			if err := att.apply(ctx, createdID(body)); err != nil {
 				return err
 			}
 		}
+		problem := ""
 		switch {
 		case route.FilterList:
-			body, err = rl.filterList(ctx, acc, n, body)
+			var dens []model.Den
+			if dens, problem, err = rl.filterList(ctx, acc, n, body); err == nil {
+				body, err = json.Marshal(dens)
+			}
 		case route.FilterMetrics:
-			body, err = rl.filterMetrics(ctx, acc, n, body)
+			var cur model.MetricsCurrent
+			if cur, problem, err = rl.filterMetrics(ctx, acc, n, body); err == nil {
+				body, err = json.Marshal(cur)
+			}
 		case route.FilterEntrances:
 			body, err = rl.filterEntrances(ctx, acc, n, body)
 		default:
@@ -777,6 +793,10 @@ func (rl *Relay) handleProxy(w http.ResponseWriter, r *http.Request, tc *teamCal
 		}
 		if err != nil {
 			return err
+		}
+		resp.Header.Del(model.InvalidDensHeader) // only the relay sets it
+		if problem != "" {
+			resp.Header.Set(model.InvalidDensHeader, "1")
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		resp.ContentLength = int64(len(body))
@@ -826,7 +846,11 @@ func (rl *Relay) handleProxy(w http.ResponseWriter, r *http.Request, tc *teamCal
 			if r.Context().Err() == nil {
 				rl.log.Debug("proxy to node failed", "node", n.NodeID, "err", err)
 			}
-			writeError(w, http.StatusBadGateway, model.ErrUnavailable, "node did not answer")
+			msg := "node did not answer"
+			if errors.Is(err, errInvalidDen) {
+				msg = model.InvalidDen
+			}
+			writeError(w, http.StatusBadGateway, model.ErrUnavailable, msg)
 		},
 	}
 	rp.ServeHTTP(w, r)
@@ -869,15 +893,17 @@ func keepAppHeaders(out, in http.Header, byToken bool) {
 }
 
 // filterList drops the dens the caller may not view and adds tags,
-// creator and allowed actions.
-func (rl *Relay) filterList(ctx context.Context, acc access, n nodeRow, body []byte) ([]byte, error) {
+// creator and allowed actions. It also drops the dens that are not valid:
+// problem says so (model.ValidDens).
+func (rl *Relay) filterList(ctx context.Context, acc access, n nodeRow, body []byte) (out []model.Den, problem string, err error) {
 	var list []model.Den
 	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("decode den list: %w", err)
+		return nil, "", fmt.Errorf("decode den list: %w", err)
 	}
+	list, problem = model.ValidDens(list)
 	metas, err := rl.store.denMetas(ctx, acc.tc.Team.ID, n.NodeID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var creators []string
 	for _, m := range metas {
@@ -885,15 +911,15 @@ func (rl *Relay) filterList(ctx context.Context, acc access, n nodeRow, body []b
 	}
 	users, err := rl.store.usersByID(ctx, creators)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	out := make([]model.Den, 0, len(list))
+	out = make([]model.Den, 0, len(list))
 	for _, b := range list {
 		m, known := metas[b.ID]
 		if !known {
 			m = denMeta{Tags: []string{}}
 			if err := rl.store.recordDen(ctx, acc.tc.Team.ID, n.NodeID, b.ID, ""); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		}
 		if !acc.can(denResource(n, b.ID, m), model.ActionView) {
@@ -902,7 +928,14 @@ func (rl *Relay) filterList(ctx context.Context, acc access, n nodeRow, body []b
 		enrichDen(&b, acc, n, m, users)
 		out = append(out, b)
 	}
-	return json.Marshal(out)
+	return out, problem, nil
+}
+
+// invalidDen reports whether body is a den that is not valid. An answer without a
+// den id is no den.
+func invalidDen(body []byte) bool {
+	var b model.Den
+	return json.Unmarshal(body, &b) == nil && b.ID != "" && !b.Valid()
 }
 
 // enrichOne adds tags, creator and allowed actions to one den; on a

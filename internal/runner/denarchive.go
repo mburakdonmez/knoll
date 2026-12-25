@@ -357,7 +357,7 @@ func archiveSections(m model.DenArchiveManifest) (keep, home bool, err error) {
 func archiveImageID(ref string) (string, error) {
 	n, err := reference.ParseNormalizedNamed(ref)
 	if err == nil {
-		if id, ok := strings.CutPrefix(reference.FamiliarName(n), cloneRepository); ok && ValidID(id) {
+		if id, ok := strings.CutPrefix(reference.FamiliarName(n), cloneRepository); ok && model.ValidDenID(id) {
 			if err := cloneImageRef(ref, id); err == nil {
 				return id, nil
 			}
@@ -370,7 +370,7 @@ func archiveImageID(ref string) (string, error) {
 // den, loads its parts and starts it. A failure, a part that differs from its SHA-256 or an
 // archive of another format version leaves nothing.
 func (r *Runner) ImportDen(ctx context.Context, body io.Reader, req model.ImportDenRequest) (model.Den, error) {
-	if req.Name != "" && !ValidName(req.Name) {
+	if req.Name != "" && !model.ValidDenName(req.Name) {
 		return model.Den{}, badRequest("name must match [a-z0-9-]{1,40} (got %q)", req.Name)
 	}
 	ctx, cancel := context.WithCancel(ctx)

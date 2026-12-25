@@ -69,6 +69,11 @@ type Hub struct {
 	imports      []ImportCall
 	allowed      map[[2]string][]string // user email, node id -> actions (SetAllowed)
 
+	profiles []model.Profile      // SetProfiles; nil: no such endpoint, as a relay
+	missing  []model.MissingNodes // SetMissing; nil: the answers of a hub before 0.3.2
+	nodeFail map[string]string    // FailNode: node id -> error of its den list
+	idSuffix string               // SetIDSuffix
+
 	relay    relayState
 	secrets  secretState
 	connects []connectEntrance
@@ -124,11 +129,45 @@ func (h *Hub) SetAllowed(email, node string, actions ...string) {
 	h.allowed[[2]string{email, node}] = actions
 }
 
-// AddDen adds a den to a node.
+// SetProfiles sets GET /api/v1/profiles, which only a local hub has.
+func (h *Hub) SetProfiles(ps ...model.Profile) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.profiles = ps
+}
+
+// SetMissing makes h answer as a local hub 0.3.2 or newer, which tells the profiles and
+// teams whose nodes it could not list. Without it h answers as v0.3.1.
+func (h *Hub) SetMissing(missing ...model.MissingNodes) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.missing = append([]model.MissingNodes{}, missing...)
+}
+
+// SetIDSuffix adds suffix to the id of each new job and recording, as a node that chooses its ids.
+func (h *Hub) SetIDSuffix(suffix string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.idSuffix = suffix
+}
+
+// FailNode makes the den list of an online node fail with a text that the node chose.
+func (h *Hub) FailNode(node, text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.nodeFail == nil {
+		h.nodeFail = map[string]string{}
+	}
+	h.nodeFail[node] = text
+}
+
+// AddDen adds a den to a node. A NodeID in b stays: a node can send any.
 func (h *Hub) AddDen(node string, b model.Den) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	b.NodeID = node
+	if b.NodeID == "" {
+		b.NodeID = node
+	}
 	h.dens[node] = append(h.dens[node], &b)
 }
 
@@ -289,7 +328,20 @@ func (h *Hub) handler() http.Handler {
 				out = append(out, n)
 			}
 		}
+		if h.missing != nil && r.URL.Query().Get("missing") == "true" {
+			writeJSON(w, 200, model.NodeList{Nodes: out, Missing: h.missing})
+			return
+		}
 		writeJSON(w, 200, out)
+	})
+	mux.HandleFunc("GET /api/v1/profiles", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.profiles == nil {
+			writeError(w, 404, model.ErrNotFound, "no such endpoint")
+			return
+		}
+		writeJSON(w, 200, h.profiles)
 	})
 	mux.HandleFunc("GET /api/v1/me", func(w http.ResponseWriter, r *http.Request) {
 		if c := callerOf(r); c != nil {
@@ -679,6 +731,9 @@ func (h *Hub) listAll(w http.ResponseWriter, r *http.Request) {
 		case h.noRuntime:
 			out.Errors = append(out.Errors, model.DenListError{NodeRef: ref, NodeName: n.Name, Error: NoRuntimeMessage})
 			continue
+		case h.nodeFail[n.ID] != "":
+			out.Errors = append(out.Errors, model.DenListError{NodeRef: ref, NodeName: n.Name, Error: h.nodeFail[n.ID]})
+			continue
 		}
 		via := n.Via
 		if via == "" && n.Local {
@@ -689,6 +744,14 @@ func (h *Hub) listAll(w http.ResponseWriter, r *http.Request) {
 				Den: *b, NodeRef: ref, NodeID: n.ID, NodeName: n.Name,
 				Profile: n.Profile, TeamID: n.TeamID, TeamName: n.TeamName, Via: via,
 			})
+		}
+	}
+	if h.missing != nil {
+		out.Missing = h.missing
+		for _, m := range h.missing {
+			if filter == "" {
+				out.Errors = append(out.Errors, model.DenListError{NodeRef: m.Ref, NodeName: m.Name(), Error: m.Error, Profile: m.Profile})
+			}
 		}
 	}
 	writeJSON(w, 200, out)

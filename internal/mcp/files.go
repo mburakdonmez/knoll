@@ -57,16 +57,20 @@ func bindFiles[In any](src ClientSource, h handler[In]) sdk.ToolHandlerFor[In, a
 		if err != nil {
 			return nil, nil, err
 		}
+		ctx, warned := withWarnings(ctx)
 		res, out, err := h(ctx, t.Client, in)
 		if apiclient.IsPermission(err) {
-			return nil, nil, fmt.Errorf("%w. The den user may not do this: call again with as_root true (needs manage on the den)", err)
+			err = fmt.Errorf("%w. The den user may not do this: call again with as_root true (needs manage on the den)", err)
+		} else {
+			err = explain(err)
 		}
-		return res, out, explain(err)
+		res, err = warned(res, err)
+		return res, out, err
 	}
 }
 
 type listFilesInput struct {
-	Node   string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node   string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den    string `json:"den" jsonschema:"Den id or name."`
 	Path   string `json:"path,omitempty" jsonschema:"Absolute path of the folder. Default /home/knoll."`
 	Hidden bool   `json:"hidden,omitempty" jsonschema:"Optional: also show names that start with a dot."`
@@ -75,14 +79,14 @@ type listFilesInput struct {
 }
 
 type pathInput struct {
-	Node   string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node   string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den    string `json:"den" jsonschema:"Den id or name."`
 	Path   string `json:"path" jsonschema:"Absolute path in the den."`
 	AsRoot bool   `json:"as_root,omitempty" jsonschema:"Optional: act as root, not as the den user. Use it after a permission denied error. Needs manage on the den."`
 }
 
 type movePathInput struct {
-	Node      string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node      string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den       string `json:"den" jsonschema:"Den id or name."`
 	From      string `json:"from" jsonschema:"Absolute path to move."`
 	To        string `json:"to" jsonschema:"Absolute new path, including the name."`
@@ -91,7 +95,7 @@ type movePathInput struct {
 }
 
 type deletePathInput struct {
-	Node      string   `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node      string   `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den       string   `json:"den" jsonschema:"Den id or name."`
 	Paths     []string `json:"paths" jsonschema:"Absolute paths to delete."`
 	Recursive bool     `json:"recursive,omitempty" jsonschema:"Optional: delete folders with their content."`
@@ -114,7 +118,7 @@ func listFiles(ctx context.Context, c *apiclient.Client, in listFilesInput) (*sd
 	if err := absolute(in.Path); err != nil {
 		return nil, nil, err
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -150,7 +154,7 @@ func statFile(ctx context.Context, c *apiclient.Client, in pathInput) (*sdk.Call
 	if err := absolute(in.Path); err != nil {
 		return nil, nil, err
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -166,7 +170,7 @@ func makeDir(ctx context.Context, c *apiclient.Client, in pathInput) (*sdk.CallT
 	if err := absolute(in.Path); err != nil {
 		return nil, nil, err
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -181,7 +185,7 @@ func movePath(ctx context.Context, c *apiclient.Client, in movePathInput) (*sdk.
 	if err := absolute(in.From, in.To); err != nil {
 		return nil, nil, err
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectDestroy)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -202,7 +206,7 @@ func deletePath(ctx context.Context, c *apiclient.Client, in deletePathInput) (*
 	if err := absolute(in.Paths...); err != nil {
 		return nil, nil, err
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectDestroy)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -138,7 +138,7 @@ knoll admin teams limits <team> [--bandwidth MB --connections N --requests-per-m
 - When the hub restarts, the command makes the forward again, or exits with an error. See [When the hub restarts](#when-the-hub-restarts).
 - With `--persist`, the hub keeps the forward and the command returns at once.
 - Without a local hub, `forward` listens in its own process and prints "No local Knoll hub runs: this command listens itself, and the Knoll UI does not show the forward." `--persist` then fails.
-- `forwards` lists the entrances of all kinds, one line each. See [CLI: Ports](cli.md#ports) for the columns. An `<id>` can be a unique prefix.
+- `forwards` lists the entrances of all kinds, one line each. See [CLI: Ports](cli.md#ports) for the columns. An `<id>` can be a ref, an id or a unique prefix of an id. An id that is equal to one forward and starts the id of another one is not unique: use the ref. When two profiles use two URLs of one relay, a forward of that relay shows two times, and its id is not unique either: use the ref. An empty `<id>` is an error. When a node or a relay did not answer, a command with an id prints a warning that names the forward. Use the ref in scripts: it gives no warning.
 - `ports` manages the node ports: which ports are enabled, their names and the **HTTP** mark.
 - Add `/udp` to a port for UDP (see [UDP](#udp)). `ports` shows UDP ports as `53/udp`.
 - `--into <den B>` opens the port inside den B, not on your machine. See [Den entrances](#den-entrances).

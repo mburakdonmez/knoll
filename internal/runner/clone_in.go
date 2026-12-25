@@ -74,7 +74,7 @@ func (in *cloneIn) expected() []string {
 // relay with the grant of that id.
 func cloneInScope(ctx context.Context, id string) (string, error) {
 	link, ok := LinkFromContext(ctx)
-	if !ok || link == "" || !ValidID(id) || cloneGrant(ctx) != id {
+	if !ok || link == "" || !model.ValidDenID(id) || cloneGrant(ctx) != id {
 		return "", errorf(model.ErrForbidden, msgCloneInRelay)
 	}
 	return link, nil

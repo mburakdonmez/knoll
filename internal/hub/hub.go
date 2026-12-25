@@ -6,6 +6,7 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -15,10 +16,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
 	"github.com/mburakdonmez/knoll/internal/forward"
 	"github.com/mburakdonmez/knoll/internal/jobs"
@@ -26,6 +29,17 @@ import (
 	"github.com/mburakdonmez/knoll/internal/portlink"
 	"github.com/mburakdonmez/knoll/internal/profiles"
 	"github.com/mburakdonmez/knoll/internal/recording"
+	"github.com/mburakdonmez/knoll/internal/tunnel"
+)
+
+// LinkProof is what connects the URL of a profile with a link. A larger one is better.
+type LinkProof int
+
+const (
+	NoProof       LinkProof = iota
+	ProofPastURL            // the link had this URL before
+	ProofOtherURL           // the relay of the link confirms this URL
+	ProofLinkURL            // the link uses this URL
 )
 
 // Backend is the process state the hub reads and changes.
@@ -35,6 +49,9 @@ type Backend interface {
 	UpdateSettings(ctx context.Context, s model.Settings) (model.Settings, error)
 	// LocalNode returns the local Node API; h is nil when the runner is off.
 	LocalNode() (id string, h http.Handler)
+	// LinkOn returns the id of the link (label knoll.link of its dens) that proves that this node
+	// is the one with its id in team on the relay of profile p, or "" and NoProof.
+	LinkOn(ctx context.Context, p profiles.Entry, team string) (link string, proof LinkProof)
 	Links() []model.NodeLink
 	CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error)
 	// SetLinkURL moves a link to a new URL of its relay and keeps its dens.
@@ -307,14 +324,21 @@ func localSummary(ctx context.Context, h http.Handler) (model.NodeSummary, error
 	return s, nil
 }
 
+// handleNodes serves GET /api/v1/nodes: the nodes, or a model.NodeList with ?missing=true.
 func (h *Hub) handleNodes(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.nodeList(r.Context()))
+	nodes, missing := h.nodeList(r.Context())
+	if r.URL.Query().Get("missing") == "true" {
+		writeJSON(w, http.StatusOK, model.NodeList{Nodes: nodes, Missing: missing})
+		return
+	}
+	writeJSON(w, http.StatusOK, nodes)
 }
 
 // nodeList is the answer of GET /api/v1/nodes: the local node first, then
-// the nodes of every valid profile and team.
-func (h *Hub) nodeList(ctx context.Context) []model.NodeSummary {
-	out := []model.NodeSummary{}
+// the nodes of every valid profile and team. missing are the profiles and
+// teams whose nodes are not in it.
+func (h *Hub) nodeList(ctx context.Context) (out []model.NodeSummary, missing []model.MissingNodes) {
+	out = []model.NodeSummary{}
 	localID, local := h.b.LocalNode()
 	if local != nil {
 		s, err := localSummary(ctx, local)
@@ -328,17 +352,114 @@ func (h *Hub) nodeList(ctx context.Context) []model.NodeSummary {
 		s.Ref = s.ID
 		out = append(out, s)
 	}
-	for _, n := range h.relayNodes(ctx) {
+	remote, missing := h.relayNodes(ctx)
+	for _, n := range remote {
 		h.showWait(&n)
 		if local != nil && n.ID == localID {
-			n.Via = "self"
+			if link, _ := h.linkOf(ctx, n); link != "" {
+				n.Via, n.Link = "self", link
+			}
 		}
 		out = append(out, n)
 	}
 	for i := range out {
 		out[i].Normalize()
 	}
-	return out
+	return out, missing
+}
+
+// linkOf is the id of the link that makes the relay node n this machine, or "". An equal
+// node id proves nothing: the owner of a node chooses its id.
+func (h *Hub) linkOf(ctx context.Context, n model.NodeSummary) (link string, proof LinkProof) {
+	e, err := h.profiles.Get(n.Profile)
+	if err != nil {
+		return "", NoProof
+	}
+	return h.b.LinkOn(ctx, e, n.TeamID)
+}
+
+// ownDens are the dens of this machine for listCopies, when nodes has this machine
+// through a relay too.
+func (h *Hub) ownDens(ctx context.Context, nodes []model.NodeSummary) []model.Den {
+	_, local := h.b.LocalNode()
+	if local == nil || !slices.ContainsFunc(nodes, func(n model.NodeSummary) bool { return n.Via == "self" }) {
+		return nil
+	}
+	list, err := h.localDens(ctx, local)
+	if err != nil {
+		h.log.Warn("list the local dens", "err", err)
+	}
+	return list
+}
+
+// copies tells which copy of an item shows, when more than one node of a list has the item:
+// a den, or something of a den.
+type copies struct {
+	nodes   []model.NodeSummary
+	localID string
+	place   []string          // of nodes[i]: equal for two profiles that see the same node
+	own     map[string]string // items of this machine, with the place whose copy shows
+	order   []int             // indexes of nodes: of one place, the node with the best proof is first
+}
+
+// listCopies compares the items of nodes. own are the dens of this machine; each yields the id and the
+// den id of every item of nodes[i]. A relay copy of a local den shows only with the proof of its link.
+func (h *Hub) listCopies(ctx context.Context, nodes []model.NodeSummary, own []model.Den, each func(i int, yield func(id, den string))) copies {
+	c := copies{nodes: nodes, place: make([]string, len(nodes)), own: map[string]string{}}
+	c.localID, _ = h.b.LocalNode()
+	entries, err := h.profiles.List()
+	if err != nil {
+		h.log.Warn("read profiles", "err", err)
+	}
+	relays := make(map[string]string, len(entries))
+	for _, e := range entries {
+		relays[e.Name] = tunnel.RelayKey(e.RelayURL)
+	}
+	links, proofs, ofLink := make([]string, len(nodes)), make([]LinkProof, len(nodes)), map[string][]int{}
+	for i, n := range nodes {
+		c.order = append(c.order, i)
+		c.place[i] = relays[n.Profile] + "\x00" + n.TeamID + "\x00" + n.ID
+		switch n.Via {
+		case "local":
+			each(i, func(id, _ string) { c.own[id] = c.place[i] })
+		case "self":
+			if links[i], proofs[i] = h.linkOf(ctx, n); links[i] != "" {
+				c.place[i] = "link\x00" + links[i]
+				ofLink[links[i]] = append(ofLink[links[i]], i)
+			}
+		}
+	}
+	for _, at := range ofLink {
+		best := slices.Clone(at)
+		slices.SortStableFunc(best, func(a, b int) int { return cmp.Compare(proofs[b], proofs[a]) })
+		for j, i := range at {
+			c.order[i] = best[j]
+		}
+	}
+	linkOfDen := make(map[string]string, len(own))
+	for _, b := range own {
+		linkOfDen[b.ID] = b.Labels[backend.LabelLink]
+	}
+	for i, link := range links {
+		if link == "" {
+			continue
+		}
+		each(i, func(id, den string) {
+			if _, mine := c.own[id]; mine && linkOfDen[den] == link {
+				c.own[id] = c.place[i]
+			}
+		})
+	}
+	return c
+}
+
+// key is the key of the item id of nodes[i] in its list: equal for equal copies. ok is false
+// when another copy of it shows.
+func (c copies) key(i int, id string) (key string, ok bool) {
+	if at, mine := c.own[id]; mine && c.nodes[i].ID == c.localID && at != c.place[i] {
+		return "", false
+	}
+	return c.place[i] + "\x00" + id, true
 }
 
 // handleNode routes /api/v1/nodes/{ref}/api/v1/... by ref.

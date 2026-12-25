@@ -33,7 +33,7 @@ func TestInputHumanModeName(t *testing.T) {
 				{Action: model.InputKey, Keys: "a b", Typing: &model.TypingOptions{Mode: tt.typing}},
 				{Action: model.InputMove, X: 1, Y: 2, Motion: motion},
 			} {
-				res, err := c.Input(ctx(t), "n1", "desk", req)
+				res, err := c.Input(ctx(t), "n1", deskID, req)
 				if err != nil || res.Mode != "human" {
 					t.Fatalf("%s: %+v %v", req.Action, res, err)
 				}
@@ -58,12 +58,12 @@ func TestInputRareTextBelowLimitOldNode(t *testing.T) {
 	hub.SetNodeVersion("n1", "0.3.1")
 	req := model.InputRequest{Action: model.InputType, Text: strings.Repeat("a", 3000) + "&",
 		Typing: &model.TypingOptions{Mode: "human", MinMS: 100, MaxMS: 100, PauseMS: new(0)}}
-	res, err := c.Input(ctx(t), "n1", "desk", req)
+	res, err := c.Input(ctx(t), "n1", deskID, req)
 	if err != nil || res.Mode != "human" || res.Keys != 3001 || len(hub.Inputs()) != 1 {
 		t.Fatalf("%+v %v, %d calls", res, err, len(hub.Inputs()))
 	}
 	req.Text += "a"
-	if _, err := c.Input(ctx(t), "n1", "desk", req); !apiclient.IsBadRequest(err) || len(hub.Inputs()) != 1 {
+	if _, err := c.Input(ctx(t), "n1", deskID, req); !apiclient.IsBadRequest(err) || len(hub.Inputs()) != 1 {
 		t.Fatalf("over the limit of every version: %v, %d calls", err, len(hub.Inputs()))
 	}
 }
@@ -72,11 +72,11 @@ func TestInputRareTextBelowLimitOldNode(t *testing.T) {
 func TestInputOtherModesOldNode(t *testing.T) {
 	hub, c := recordHub(t)
 	hub.SetNodeVersion("n1", "0.3.1")
-	res, err := c.Input(ctx(t), "n1", "desk", model.InputRequest{Action: model.InputType, Text: "a", Typing: &model.TypingOptions{Mode: "fixed"}})
+	res, err := c.Input(ctx(t), "n1", deskID, model.InputRequest{Action: model.InputType, Text: "a", Typing: &model.TypingOptions{Mode: "fixed"}})
 	if err != nil || res.Mode != "fixed" || hub.Inputs()[0].Typing.Mode != "fixed" {
 		t.Fatalf("fixed: %+v %v", res, err)
 	}
-	res, err = c.Input(ctx(t), "n1", "desk", model.InputRequest{Action: model.InputMove, Motion: &model.MotionOptions{Mode: "linear"}})
+	res, err = c.Input(ctx(t), "n1", deskID, model.InputRequest{Action: model.InputMove, Motion: &model.MotionOptions{Mode: "linear"}})
 	if err != nil || res.Mode != "linear" || hub.Inputs()[1].Motion.Mode != "linear" {
 		t.Fatalf("linear: %+v %v", res, err)
 	}
@@ -84,12 +84,12 @@ func TestInputOtherModesOldNode(t *testing.T) {
 		{Action: model.InputType, Text: "a", Typing: &model.TypingOptions{Mode: "realistic"}},
 		{Action: model.InputMove, Motion: &model.MotionOptions{Mode: "fuzzy"}},
 	} {
-		if _, err := c.Input(ctx(t), "n1", "desk", req); !apiclient.IsBadRequest(err) {
+		if _, err := c.Input(ctx(t), "n1", deskID, req); !apiclient.IsBadRequest(err) {
 			t.Fatalf("an old name of the other device: %v", err)
 		}
 	}
 	hub.SetNodeVersion("n1", "0.2.14")
-	_, err = c.Input(ctx(t), "n1", "desk", model.InputRequest{Action: model.InputMove, Motion: &model.MotionOptions{Mode: "human"}})
+	_, err = c.Input(ctx(t), "n1", deskID, model.InputRequest{Action: model.InputMove, Motion: &model.MotionOptions{Mode: "human"}})
 	if err == nil || !strings.Contains(err.Error(), "motion mode human needs Knoll v0.2.15") {
 		t.Fatalf("a node without motion: %v", err)
 	}

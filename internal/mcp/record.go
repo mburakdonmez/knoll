@@ -82,7 +82,7 @@ func folderError(ctx context.Context, c *apiclient.Client, n *model.NodeSummary,
 func startRecording(ctx context.Context, t *apiclient.Target, in startRecordingInput) (*sdk.CallToolResult, any, error) {
 	opts := model.RecordOptions{Format: in.Format, FPS: in.FPS, Scale: in.Scale, MaxDurationSec: in.MaxDurationSec}
 	c := t.Client
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -112,7 +112,7 @@ func startRecording(ctx context.Context, t *apiclient.Target, in startRecordingI
 		return nil, nil, err
 	}
 	res.Content = append([]sdk.Content{&sdk.TextContent{Text: fmt.Sprintf(
-		"Recording %s runs. It writes %s. Call stop_recording with recording %s to end it.", rec.ID, rec.Path, rec.ID)}}, res.Content...)
+		"Recording %s runs. It writes %s. Call stop_recording with recording %s to end it.", rec.ID, rec.Path, model.CommandArg(rec.ID, "<id>"))}}, res.Content...)
 	return res, nil, nil
 }
 
@@ -142,7 +142,7 @@ func localRecordingPath(ctx context.Context, c *apiclient.Client, in startRecord
 }
 
 func stopRecording(ctx context.Context, t *apiclient.Target, in recordingInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := t.Client.FindDen(ctx, in.Node, in.Den)
+	n, b, err := t.Client.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -162,7 +162,7 @@ func stopRecording(ctx context.Context, t *apiclient.Target, in recordingInput) 
 }
 
 func listRecordings(ctx context.Context, t *apiclient.Target, in denInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := t.Client.FindDen(ctx, in.Node, in.Den)
+	n, b, err := t.Client.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}

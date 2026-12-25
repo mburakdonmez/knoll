@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 	"unicode/utf8"
 
@@ -98,13 +97,13 @@ func secretLsCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), list)
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tKIND\tVERSION\tTAGS\tUPDATED\tEXPIRES\tUSABLE BY\tYOU MAY")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("NAME\tKIND\tVERSION\tTAGS\tUPDATED\tEXPIRES\tUSABLE BY\tYOU MAY")
 			for _, s := range list {
-				fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s\n", s.Name, secretKind(s), s.Version, dash(strings.Join(s.Tags, ",")), age(s.UpdatedAt),
+				tw.row("%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s", s.Name, secretKind(s), s.Version, dash(strings.Join(s.Tags, ",")), age(s.UpdatedAt),
 					secretExpiry(s), s.UsableBy, dash(strings.Join(s.Allowed, ",")))
 			}
-			return tw.Flush()
+			return tw.flush()
 		}),
 	}
 }
@@ -127,10 +126,10 @@ func secretShowCmd() *cobra.Command {
 				kind = "binary"
 			}
 			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "Name:        %s\nDescription: %s\nTags:        %s\n", s.Name, dash(s.Description), dash(strings.Join(s.Tags, ", ")))
-			fmt.Fprintf(w, "Version:     %d (%d kept)\nValue:       %d bytes, %s\nExpires:     %s\n", s.Version, s.Versions, s.Size, kind, secretExpiry(*s))
-			fmt.Fprintf(w, "Kind:        %s\n", secretKind(*s))
-			fmt.Fprintf(w, "Updated:     %s ago%s\nUsable by:   %d members\nYou may:     %s\n", age(s.UpdatedAt), byWhom(s.UpdatedBy), s.UsableBy, dash(strings.Join(s.Allowed, ", ")))
+			say(w, "Name:        %s\nDescription: %s\nTags:        %s\n", s.Name, dash(s.Description), dash(strings.Join(s.Tags, ", ")))
+			say(w, "Version:     %d (%d kept)\nValue:       %d bytes, %s\nExpires:     %s\n", s.Version, s.Versions, s.Size, kind, secretExpiry(*s))
+			say(w, "Kind:        %s\n", secretKind(*s))
+			say(w, "Updated:     %s ago%s\nUsable by:   %d members\nYou may:     %s\n", age(s.UpdatedAt), byWhom(s.UpdatedBy), s.UsableBy, dash(strings.Join(s.Allowed, ", ")))
 			return nil
 		}),
 	}
@@ -178,7 +177,7 @@ func secretGetCmd() *cobra.Command {
 					if err := writePrivateFile(out, value); err != nil {
 						return err
 					}
-					fmt.Fprintf(cmd.ErrOrStderr(), "Wrote version %d of secret %s to %s (%d bytes).\n", v.Version, v.Name, out, len(value))
+					say(cmd.ErrOrStderr(), "Wrote version %d of secret %s to %s (%d bytes).\n", v.Version, v.Name, out, len(value))
 					return nil
 				}
 				tty := isTerminal(cmd.OutOrStdout())
@@ -189,7 +188,7 @@ func secretGetCmd() *cobra.Command {
 					return err
 				}
 				if tty {
-					fmt.Fprintln(cmd.OutOrStdout())
+					sayln(cmd.OutOrStdout())
 				}
 				return nil
 			})(cmd, args)
@@ -268,7 +267,7 @@ func readValue(cmd *cobra.Command, file string, required bool) (value []byte, ok
 		}
 		fmt.Fprint(cmd.ErrOrStderr(), "Value (hidden): ")
 		value, err = term.ReadPassword(int(cmd.InOrStdin().(*os.File).Fd()))
-		fmt.Fprintln(cmd.ErrOrStderr())
+		sayln(cmd.ErrOrStderr())
 		if err != nil {
 			return nil, false, fmt.Errorf("read the value: %w", err)
 		}
@@ -415,18 +414,18 @@ The relay checks it and keeps it as an otpauth URI (default SHA1, 6 digits, 30 s
 				}
 				switch {
 				case !exists && s.Kind == model.SecretKindTOTP:
-					fmt.Fprintf(cmd.OutOrStdout(), "Created TOTP secret %s (version %d). Show a code with: knoll secret otp %s\n", s.Name, s.Version, s.Name)
+					say(cmd.OutOrStdout(), "Created TOTP secret %s (version %d). Show a code with: knoll secret otp %s\n", s.Name, s.Version, model.CommandArg(s.Name, "<secret>"))
 				case !exists:
-					fmt.Fprintf(cmd.OutOrStdout(), "Created secret %s (version %d, %d bytes).\n", s.Name, s.Version, s.Size)
+					say(cmd.OutOrStdout(), "Created secret %s (version %d, %d bytes).\n", s.Name, s.Version, s.Size)
 				case hasValue && s.Kind == model.SecretKindTOTP:
-					fmt.Fprintf(cmd.OutOrStdout(), "TOTP secret %s has a new version %d.\n", s.Name, s.Version)
+					say(cmd.OutOrStdout(), "TOTP secret %s has a new version %d.\n", s.Name, s.Version)
 				case hasValue:
-					fmt.Fprintf(cmd.OutOrStdout(), "Secret %s has a new version %d (%d bytes). Running dens get it at their next start.\n", s.Name, s.Version, s.Size)
+					say(cmd.OutOrStdout(), "Secret %s has a new version %d (%d bytes). Running dens get it at their next start.\n", s.Name, s.Version, s.Size)
 				default:
-					fmt.Fprintf(cmd.OutOrStdout(), "Updated the metadata of secret %s.\n", s.Name)
+					say(cmd.OutOrStdout(), "Updated the metadata of secret %s.\n", s.Name)
 				}
 				if generate {
-					fmt.Fprintf(cmd.OutOrStdout(), "The value is a random %d-character value. Show it with: knoll secret get %s --reveal\n", length, s.Name)
+					say(cmd.OutOrStdout(), "The value is a random %d-character value. Show it with: knoll secret get %s --reveal\n", length, model.CommandArg(s.Name, "<secret>"))
 				}
 				return nil
 			})(cmd, args)
@@ -466,8 +465,8 @@ With fewer than 3 s left, the relay waits for the next code.`,
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), o)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), o.Code)
-			fmt.Fprintf(cmd.ErrOrStderr(), "valid for %d s\n", o.ExpiresIn)
+			sayln(cmd.OutOrStdout(), o.Code)
+			say(cmd.ErrOrStderr(), "valid for %d s\n", o.ExpiresIn)
 			return nil
 		}),
 	}
@@ -488,7 +487,7 @@ Type the name of the secret to confirm, or add --yes.`,
 				if !inputIsTerminal(cmd) {
 					return fmt.Errorf("add --yes to delete secret %s", name)
 				}
-				fmt.Fprintf(cmd.ErrOrStderr(), "This deletes secret %s and all its versions. Dens that use it cannot start.\nType the name of the secret to confirm: ", name)
+				say(cmd.ErrOrStderr(), "This deletes secret %s and all its versions. Dens that use it cannot start.\nType the name of the secret to confirm: ", name)
 				a, err := readLine(cmd)
 				if err != nil {
 					return err
@@ -502,7 +501,7 @@ Type the name of the secret to confirm, or add --yes.`,
 					return err
 				}
 				if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Deleted secret %s.\n", name)
+					say(cmd.OutOrStdout(), "Deleted secret %s.\n", name)
 				}
 				return nil
 			})(cmd, args)
@@ -525,8 +524,8 @@ func secretVersionsCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), vs)
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "VERSION\tSIZE\tCREATED\tBY\tCURRENT")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("VERSION\tSIZE\tCREATED\tBY\tCURRENT")
 			for _, v := range vs {
 				by := "-"
 				if v.CreatedBy != nil {
@@ -536,9 +535,9 @@ func secretVersionsCmd() *cobra.Command {
 				if v.Current {
 					cur = "*"
 				}
-				fmt.Fprintf(tw, "%d\t%d\t%s\t%s\t%s\n", v.Version, v.Size, age(v.CreatedAt), by, cur)
+				tw.row("%d\t%d\t%s\t%s\t%s", v.Version, v.Size, age(v.CreatedAt), by, cur)
 			}
-			return tw.Flush()
+			return tw.flush()
 		}),
 	}
 }
@@ -561,7 +560,7 @@ func secretRestoreCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), s)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Secret %s has a new version %d with the value of version %d.\n", s.Name, s.Version, v)
+			say(cmd.OutOrStdout(), "Secret %s has a new version %d with the value of version %d.\n", s.Name, s.Version, v)
 			return nil
 		}),
 	}
@@ -598,7 +597,7 @@ Owners and managers may do everything. A matching deny wins over an allow.`,
 					return err
 				}
 				if !cli.json {
-					fmt.Fprintf(w, "Removed rule %s.\n", remove)
+					say(w, "Removed rule %s.\n", remove)
 				}
 				return nil
 			case allow != "" || deny != "":
@@ -626,7 +625,7 @@ Owners and managers may do everything. A matching deny wins over an allow.`,
 				if cli.json {
 					return printJSON(w, r)
 				}
-				fmt.Fprintf(w, "Added rule %s: %s.\n", r.ID, ruleSentence(names, *r))
+				say(w, "Added rule %s: %s.\n", r.ID, ruleSentence(names, *r))
 				return nil
 			}
 			a, err := c.SecretAccess(ctx, team, name)
@@ -636,16 +635,16 @@ Owners and managers may do everything. A matching deny wins over an allow.`,
 			if cli.json {
 				return printJSON(w, a)
 			}
-			fmt.Fprintf(w, "Member defaults on secrets: %s\n\nRules:\n", dash(strings.Join(a.Defaults, ", ")))
+			say(w, "Member defaults on secrets: %s\n\nRules:\n", dash(strings.Join(a.Defaults, ", ")))
 			if len(a.Rules) == 0 {
-				fmt.Fprintln(w, "  none")
+				sayln(w, "  none")
 			}
 			for _, r := range a.Rules {
-				fmt.Fprintf(w, "  %s  %s\n", r.ID, ruleSentence(names, r))
+				say(w, "  %s  %s\n", r.ID, ruleSentence(names, r))
 			}
-			fmt.Fprintln(w, "\nMembers:")
-			tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "  EMAIL\tROLE\tGROUPS\tMAY")
+			say(w, "\nMembers:\n")
+			tw := newTable(w)
+			tw.row("  EMAIL\tROLE\tGROUPS\tMAY")
 			names.load()
 			for _, m := range a.Members {
 				groups := make([]string, len(m.Groups))
@@ -657,9 +656,9 @@ Owners and managers may do everything. A matching deny wins over an allow.`,
 						}
 					}
 				}
-				fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", m.User.Email, m.Role, dash(strings.Join(groups, ",")), dash(strings.Join(m.Actions, ",")))
+				tw.row("  %s\t%s\t%s\t%s", m.User.Email, m.Role, dash(strings.Join(groups, ",")), dash(strings.Join(m.Actions, ",")))
 			}
-			return tw.Flush()
+			return tw.flush()
 		}),
 	}
 	f := cmd.Flags()
@@ -672,8 +671,8 @@ Owners and managers may do everything. A matching deny wins over an allow.`,
 }
 
 func printSecretAudit(w io.Writer, entries []model.SecretAuditEntry) error {
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "WHEN\tSECRET\tACTION\tVERSION\tBY\tDEN\tDETAIL")
+	tw := newTable(w)
+	tw.row("WHEN\tSECRET\tACTION\tVERSION\tBY\tDEN\tDETAIL")
 	for _, e := range entries {
 		by := dash(e.NodeID)
 		if e.User != nil {
@@ -683,9 +682,9 @@ func printSecretAudit(w io.Writer, entries []model.SecretAuditEntry) error {
 		if e.Version > 0 {
 			ver = strconv.Itoa(e.Version)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.At.Local().Format("2006-01-02 15:04:05"), e.Secret, e.Action, ver, by, dash(e.DenID), dash(e.Detail))
+		tw.row("%s\t%s\t%s\t%s\t%s\t%s\t%s", e.At.Local().Format("2006-01-02 15:04:05"), e.Secret, e.Action, ver, by, dash(e.DenID), dash(e.Detail))
 	}
-	return tw.Flush()
+	return tw.flush()
 }
 
 func secretAuditCmd() *cobra.Command {
@@ -834,7 +833,11 @@ Env secrets are in ` + model.SecretsEnvFile + `, which login shells read. File s
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			eff := apiclient.EffectOther
+			if clearAll || len(refs) > 0 {
+				eff = apiclient.EffectSend
+			}
+			n, b, err := target(ctx, c, args[0], eff)
 			if err != nil {
 				return err
 			}
@@ -848,15 +851,15 @@ Env secrets are in ` + model.SecretsEnvFile + `, which login shells read. File s
 			}
 			w := cmd.OutOrStdout()
 			if len(b.Secrets) == 0 {
-				fmt.Fprintf(w, "Den %s has no secrets.\n", b.Name)
+				say(w, "Den %s has no secrets.\n", b.Name)
 			} else {
-				fmt.Fprintf(w, "Den %s gets these secrets at each start:\n", b.Name)
+				say(w, "Den %s gets these secrets at each start:\n", b.Name)
 				for _, r := range b.Secrets {
-					fmt.Fprintf(w, "  %s\n", describeRef(r))
+					say(w, "  %s\n", describeRef(r))
 				}
 			}
 			if clearAll || len(refs) > 0 {
-				fmt.Fprintln(w, "The change applies on the next start.")
+				sayln(w, "The change applies on the next start.")
 			}
 			return nil
 		},

@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -23,12 +23,15 @@ var rootCmd = &cobra.Command{
 	SilenceErrors: true,
 }
 
+// printError prints the error that ends the process.
+func printError(w io.Writer, err error) { sayln(w, "knoll:", err) }
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := rootCmd.ExecuteContext(ctx)
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "knoll:", err)
+		printError(os.Stderr, commandError(rootCmd, os.Args[1:], err))
 		code := 1
 		if ee, ok := errors.AsType[*exitError](err); ok {
 			code = ee.code

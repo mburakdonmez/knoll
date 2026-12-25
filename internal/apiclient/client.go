@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -33,10 +34,14 @@ const maxErrorBody = 1 << 20
 type Client struct {
 	baseURL string
 	token   string
-	team    string // X-Knoll-Team on a relay
-	program string // X-Knoll-Client: cli, mcp, ...
-	agent   string // X-Knoll-Agent: the MCP client name of an AI agent
-	filter  func(model.NodeSummary) bool
+	team    string                        // X-Knoll-Team on a relay
+	program string                        // X-Knoll-Client: cli, mcp, ...
+	agent   string                        // X-Knoll-Agent: the MCP client name of an AI agent
+	filter  func(model.NodeSummary) bool  // --profile and --team on a local hub; nil: every node
+	missing func(model.MissingNodes) bool // the filter of what is not in a list; nil: filter decides
+	// nodes is the node list of the lookup of --team, for the first use; profiles are its profiles.
+	nodes    *atomic.Pointer[model.NodeList]
+	profiles []model.Profile
 	// HTTP is the client used for every request. New sets a client without a
 	// global timeout: calls are bounded by their context.
 	HTTP *http.Client

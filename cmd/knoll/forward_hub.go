@@ -8,7 +8,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -73,23 +72,23 @@ func (h *hubForwarder) run(ctx context.Context, specs []forwardSpec, bind string
 				h.stop()
 			}
 			if free, ok := apiclient.IsPortInUse(err); ok && free != 0 {
-				return fmt.Errorf("%w. Try `knoll den forward %s %d:%d%s%s`", err, h.den.Name, s.remote, free, protoSuffix(s.proto), nodeFlag())
+				return fmt.Errorf("%w. Try `knoll den forward %s %d:%d%s%s`", err, model.CommandArg(h.den.Name, h.den.ID), s.remote, free, protoSuffix(s.proto), nodeFlag())
 			}
 			return err
 		}
 		i := &hubForward{req: req, instance: h.current}
 		i.set(*f)
 		h.items = append(h.items, i)
-		fmt.Fprintf(h.out, "Forwarding %s (%s, id %s)\n", h.label(*f), f.Mode, f.ID)
+		say(h.out, "Forwarding %s (%s, id %s)\n", h.label(*f), f.Mode, f.ID)
 		if f.State != model.ForwardListening && f.Message != "" {
-			fmt.Fprintf(h.out, "  %s: %s\n", f.State, f.Message)
+			say(h.out, "  %s: %s\n", f.State, f.Message)
 		}
 	}
 	if persist {
-		fmt.Fprintln(h.out, "The local hub keeps it. Stop it with `knoll den forwards stop <id>`.")
+		sayln(h.out, "The local hub keeps it. Stop it with `knoll den forwards stop <id>`.")
 		return nil
 	}
-	fmt.Fprintln(h.out, "The Knoll UI shows it. Ctrl-C stops it.")
+	sayln(h.out, "The Knoll UI shows it. Ctrl-C stops it.")
 	err := h.watch(ctx, func(ctx context.Context) (int, error) {
 		return eachForward(&h.items, func(i *hubForward) (bool, error) { return h.check(ctx, i) })
 	})
@@ -116,7 +115,7 @@ func (h *hubForwarder) check(ctx context.Context, i *hubForward) (keep bool, err
 		if i.instance == "" {
 			why += ", or the hub restarted" // a 0.3.1 hub does not tell
 		}
-		fmt.Fprintf(h.out, "%s:%d: the forward %s is gone (%s)\n", h.den.Name, i.RemotePort, i.ID, why)
+		say(h.out, "%s:%d: the forward %s is gone (%s)\n", h.den.Name, i.RemotePort, i.ID, why)
 		return false, nil
 	}
 	if err != nil {
@@ -126,20 +125,20 @@ func (h *hubForwarder) check(ctx context.Context, i *hubForward) (keep bool, err
 	i.set(*f)
 	switch {
 	case f.Mode == model.ForwardPersistent:
-		fmt.Fprintf(h.out, "%s: now persistent, the local hub keeps it\n", label)
+		say(h.out, "%s: now persistent, the local hub keeps it\n", label)
 		return false, nil
 	case f.State == model.ForwardDisabled || f.State == model.ForwardError || f.State == model.ForwardStopped:
-		fmt.Fprintf(h.out, "%s: %s: stopped\n", label, dash(f.Message))
+		say(h.out, "%s: %s: stopped\n", label, dash(f.Message))
 		_, _ = limited(ctx, &h.hubSession, theHub, forwardReadLimit, func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, h.client().DeleteForward(ctx, f.ID)
 		})
 		return false, nil
 	case f.State != prev.State:
-		fmt.Fprintf(h.out, "%s: %s%s\n", label, f.State, suffix(f.Message))
+		say(h.out, "%s: %s%s\n", label, f.State, suffix(f.Message))
 	case f.Protocol == model.PortProtocolUDP && (f.Flows != prev.Flows || f.BytesIn+f.BytesOut != prev.BytesIn+prev.BytesOut && f.Flows > 0):
-		fmt.Fprintf(h.out, "%s: %s, %s in, %s out\n", label, plural(f.Flows, "flow"), bytesLabel(f.BytesIn), bytesLabel(f.BytesOut))
+		say(h.out, "%s: %s, %s in, %s out\n", label, plural(f.Flows, "flow"), bytesLabel(f.BytesIn), bytesLabel(f.BytesOut))
 	case f.Connections != prev.Connections || (f.BytesIn+f.BytesOut != prev.BytesIn+prev.BytesOut && f.Connections > 0):
-		fmt.Fprintf(h.out, "%s: %s, %s in, %s out\n", label, plural(f.Connections, "connection"), bytesLabel(f.BytesIn), bytesLabel(f.BytesOut))
+		say(h.out, "%s: %s, %s in, %s out\n", label, plural(f.Connections, "connection"), bytesLabel(f.BytesIn), bytesLabel(f.BytesOut))
 	}
 	return true, nil
 }
@@ -152,7 +151,7 @@ func (h *hubForwarder) renew(ctx context.Context, i *hubForward) error {
 	}
 	i.set(*f)
 	i.instance, i.unsure, h.renewed = h.current, false, true
-	fmt.Fprintf(h.out, "Forwarding again %s (%s, id %s)\n", h.label(*f), f.Mode, f.ID)
+	say(h.out, "Forwarding again %s (%s, id %s)\n", h.label(*f), f.Mode, f.ID)
 	return nil
 }
 
@@ -228,7 +227,7 @@ func (h *hubForwarder) stop() {
 			continue
 		}
 		if err := h.client().DeleteForward(ctx, f.ID); err == nil {
-			fmt.Fprintf(h.out, "Stopped %s -> %s:%d\n", forwardAddr(*f), h.den.Name, f.RemotePort)
+			say(h.out, "Stopped %s -> %s:%d\n", forwardAddr(*f), h.den.Name, f.RemotePort)
 		}
 	}
 }
@@ -340,14 +339,14 @@ func denForwardsCmd() *cobra.Command {
 			}
 			f := apiclient.EntranceFilter{Kind: kind, Protocol: protocol}
 			if len(args) == 1 {
-				n, b, err := target(ctx, c, args[0])
+				n, b, err := target(ctx, c, args[0], apiclient.EffectOther)
 				if err != nil {
 					return err
 				}
 				f.Node, f.Den = apiclient.NodeRef(n), b.ID
 			}
 			if into != "" {
-				_, b, err := target(ctx, c, into)
+				_, b, err := target(ctx, c, into, apiclient.EffectOther)
 				if err != nil {
 					return err
 				}
@@ -362,24 +361,24 @@ func denForwardsCmd() *cobra.Command {
 				return printJSON(out, l)
 			}
 			for _, e := range l.Errors {
-				fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", dash(e.Name), e.Error)
+				say(cmd.ErrOrStderr(), "%s: %s\n", apiclient.EntranceErrorPlace(e), e.Error)
 			}
 			if len(l.Entrances) == 0 {
-				fmt.Fprintln(out, "No forwards. Make one with `knoll den forward <den> <port>`.")
+				sayln(out, "No forwards. Make one with `knoll den forward <den> <port>`.")
 				return nil
 			}
-			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tKIND\tDEN\tREMOTE\tADDRESS\tACCESS\tMODE\tSTATE\tCONNS\tBYTES IN/OUT\tBY\tMESSAGE")
+			tw := newTable(out)
+			tw.row("ID\tKIND\tDEN\tREMOTE\tADDRESS\tACCESS\tMODE\tSTATE\tCONNS\tBYTES IN/OUT\tBY\tMESSAGE")
 			for _, e := range l.Entrances {
 				by := e.CreatedBy
 				if e.OwnerPID > 0 {
 					by += fmt.Sprintf(" (pid %d)", e.OwnerPID)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%d/%s\t%s\t%s\t%s\t%s\t%s\t%s/%s\t%s\t%s\n", e.ID, e.Kind, dash(cmp.Or(e.DenName, e.Den)), e.RemotePort, e.Protocol,
+				tw.row("%s\t%s\t%s\t%d/%s\t%s\t%s\t%s\t%s\t%s\t%s/%s\t%s\t%s", e.ID, e.Kind, dash(cmp.Or(e.DenName, e.Den)), e.RemotePort, e.Protocol,
 					entranceAddr(e), entranceAccess(e), e.Mode, entranceState(e), entranceConns(e), bytesLabel(e.BytesIn), bytesLabel(e.BytesOut),
 					dash(by), dash(e.Message))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	cmd.Flags().StringVar(&kind, "kind", "", "list only this kind: machine, den, route, relay_port or connect")
@@ -422,16 +421,16 @@ func patchForward(cmd *cobra.Command, id string, build func(model.Entrance) (mod
 	got, err := es.Update(ctx, *e, patch)
 	if err != nil {
 		if free, ok := apiclient.IsPortInUse(err); ok && free != 0 {
-			return fmt.Errorf("%w. Try `knoll den forwards edit %s --local-port %d`, then start it", err, e.ID, free)
+			return fmt.Errorf("%w. Try `knoll den forwards edit %s --local-port %d`, then start it", err, model.CommandArg(e.ID, "<id>"), free)
 		}
 		return err
 	}
 	if cli.json {
 		return printJSON(cmd.OutOrStdout(), got)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s -> %s:%d: %s%s\n", entranceAddr(*got), dash(got.DenName), got.RemotePort, got.State, suffix(got.Message))
+	say(cmd.OutOrStdout(), "%s -> %s:%d: %s%s\n", entranceAddr(*got), dash(got.DenName), got.RemotePort, got.State, suffix(got.Message))
 	if got.Access != nil && got.Access.Link != "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "Secret link (shown one time): %s\n", got.Access.Link)
+		say(cmd.OutOrStdout(), "Secret link (shown one time): %s\n", got.Access.Link)
 	}
 	return nil
 }
@@ -459,7 +458,7 @@ func forwardsRmCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]any{"removed": e.ID})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed %s -> %s:%d\n", entranceAddr(*e), dash(e.DenName), e.RemotePort)
+			say(cmd.OutOrStdout(), "Removed %s -> %s:%d\n", entranceAddr(*e), dash(e.DenName), e.RemotePort)
 			return nil
 		},
 	}

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,19 +89,24 @@ func (s hubDenEntrances) call(ctx context.Context, method, node, path string, in
 	return json.Unmarshal(raw, out)
 }
 
-// List asks every node with the feature entrances in parallel. A failing node adds an error; an
-// entrance seen two times (this machine through a relay, two profiles of one team) shows once.
-func (s hubDenEntrances) List(ctx context.Context, f entrance.Filter) model.EntranceList {
-	out := model.EntranceList{Entrances: []model.Entrance{}, Errors: []model.EntranceListError{}}
-	relayOf := map[string]string{}
-	if entries, err := s.h.profiles.List(); err == nil {
-		for _, e := range entries {
-			relayOf[e.Name] = strings.TrimRight(e.RelayURL, "/")
-		}
+// missingEntrances are the errors of a list for the profiles and teams whose nodes are not known.
+func missingEntrances(missing []model.MissingNodes) []model.EntranceListError {
+	out := []model.EntranceListError{}
+	for _, m := range missing {
+		out = append(out, model.EntranceListError{Where: m.Ref, Name: cmp.Or(m.TeamName, m.TeamID, m.Name()), Error: m.Error, Profile: m.Profile})
 	}
+	return out
+}
+
+// List asks every node with the feature entrances in parallel. A failing node, profile or team adds
+// an error, and so does an offline node: a relay does not tell its version. An entrance seen two
+// times (this machine through a relay, two profiles of one team) shows once.
+func (s hubDenEntrances) List(ctx context.Context, f entrance.Filter) model.EntranceList {
 	var nodes []model.NodeSummary
-	for _, n := range s.h.nodeList(ctx) {
-		if model.HasFeature(n.Version, n.APIFeatures, model.FeatureEntrances) {
+	all, missing := s.h.nodeList(ctx)
+	out := model.EntranceList{Entrances: []model.Entrance{}, Errors: missingEntrances(missing)}
+	for _, n := range all {
+		if !n.Online && n.Version == "" || model.HasFeature(n.Version, n.APIFeatures, model.FeatureEntrances) {
 			nodes = append(nodes, n)
 		}
 	}
@@ -123,32 +129,24 @@ func (s hubDenEntrances) List(ctx context.Context, f entrance.Filter) model.Entr
 	}
 	wg.Wait()
 
-	localID, _ := s.h.b.LocalNode()
-	viaSelf := map[string]bool{}
-	for i, n := range nodes {
-		if n.Via == "self" && n.ID == localID && results[i].err == nil {
-			for _, e := range results[i].list {
-				viaSelf[e.ID] = true
-			}
+	shown := s.h.listCopies(ctx, nodes, s.h.ownDens(ctx, nodes), func(i int, yield func(id, den string)) {
+		for _, e := range results[i].list {
+			yield(e.ID, e.ListenDen)
 		}
-	}
+	})
 	seen := map[string]bool{}
-	for i, n := range nodes {
+	for _, i := range shown.order {
+		n := nodes[i]
 		if err := results[i].err; err != nil {
 			out.Errors = append(out.Errors, model.EntranceListError{Where: n.Ref, Name: n.Name, Error: listError(err, s.h.denTimeout)})
 			continue
 		}
 		for _, e := range results[i].list {
-			if n.Via == "local" && viaSelf[e.ID] {
+			key, ok := shown.key(i, e.ID)
+			if !ok || seen[key] {
 				continue
 			}
-			if n.Profile != "" {
-				key := relayOf[n.Profile] + "\x00" + n.TeamID + "\x00" + n.ID + "\x00" + e.ID
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-			}
+			seen[key] = true
 			out.Entrances = append(out.Entrances, denView(unescapeRef(n.Ref), e))
 		}
 	}

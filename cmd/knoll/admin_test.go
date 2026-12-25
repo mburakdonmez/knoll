@@ -18,6 +18,79 @@ import (
 	relayhost "github.com/mburakdonmez/knoll/internal/relay"
 )
 
+// unlink finds the team by id, slug or name, and the node with the lookup rule. A wrong or an
+// empty argument removes nothing.
+func TestAdminUnlinkFindsTheNode(t *testing.T) {
+	home, srv := realRelay(t, false)
+	call := func(method, path string, in, out any) {
+		t.Helper()
+		b, _ := json.Marshal(in)
+		rq, _ := http.NewRequest(method, srv.URL+path, bytes.NewReader(b))
+		rq.Header.Set("Authorization", "Bearer "+profilesOf(t, home)[0].Session)
+		resp, err := http.DefaultClient.Do(rq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			t.Fatalf("%s %s = %d", method, path, resp.StatusCode)
+		}
+		if out != nil {
+			_ = json.NewDecoder(resp.Body).Decode(out)
+		}
+	}
+	var team model.Team
+	call("POST", "/api/v1/teams", model.CreateTeamRequest{Name: "Build Farm"}, &team)
+	if team.Slug == "" || team.Slug == team.Name {
+		t.Fatalf("team = %+v", team)
+	}
+	register := func(id, name string) {
+		call("POST", "/api/v1/nodes/register", model.RegisterNodeRequest{TeamID: team.ID, NodeID: id, Name: name}, nil)
+	}
+	unlink := func(team, node string) result {
+		return runCLI(t, home, "", "admin", "nodes", "unlink", team, node, "--yes")
+	}
+	left := func() (ids []string) {
+		var nodes []model.NodeSummary
+		if err := json.Unmarshal([]byte(must(t, runCLI(t, home, "", "admin", "nodes", "ls", "--json")).stdout), &nodes); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range nodes {
+			ids = append(ids, n.ID)
+		}
+		return ids
+	}
+
+	register(studioID, "studio")
+	for _, ref := range []string{team.ID, team.Slug, team.Name} {
+		wantFail(t, unlink(ref, ""), "the node argument is empty")
+		wantFail(t, unlink(ref, "nope"), `node "nope" not found`)
+	}
+	wantFail(t, unlink("", "studio"), "the team argument is empty")
+	wantFail(t, unlink("nope", "studio"), `"nope"`)
+	register("studio", "linux-box")
+	for _, ref := range []string{team.ID, team.Slug, team.Name} {
+		wantFail(t, unlink(ref, "studio"), studioID+` ("studio")`, `the name "linux-box"`)
+	}
+	if ids := left(); len(ids) != 2 {
+		t.Fatalf("nodes = %v, want both", ids)
+	}
+	must(t, unlink(team.Slug, "linux-box"))
+	must(t, unlink(team.Slug, "studio"))
+	if ids := left(); len(ids) != 0 {
+		t.Fatalf("nodes = %v, want none", ids)
+	}
+
+	// No value selects the node farm. The command asks the relay, so a local hub does not help.
+	register("farm", "farm")
+	register(studioID, "farm")
+	r := unlink(team.Slug, "farm")
+	wantFail(t, r, `"farm" (no value selects this node here: give this node or the other one a new name`, studioID+` ("farm")`)
+	if strings.Contains(r.err.Error(), "knoll serve") {
+		t.Errorf("proposes a local hub: %v", r.err)
+	}
+}
+
 // realRelay runs a relay with the operator op@example.com and the user
 // ann@example.com, and signs the CLI in as the operator. It returns the
 // CLI home.
@@ -183,7 +256,7 @@ func TestAdminCommands(t *testing.T) {
 
 	contains(run("nodes"), "ID", "TEAM", "LAST SEEN")
 	contains(run("nodes", "ls"), "PLATFORM")
-	if r := runCLI(t, home, "", "admin", "nodes", "unlink", "op-s-team", "nope", "--yes"); r.err == nil || !strings.Contains(r.err.Error(), "no such node") {
+	if r := runCLI(t, home, "", "admin", "nodes", "unlink", "op-s-team", "nope", "--yes"); r.err == nil || !strings.Contains(r.err.Error(), `node "nope" not found`) {
 		t.Fatalf("unlink unknown node = %v", r.err)
 	}
 	contains(run("teams", "delete", "op-s-team", "--yes"), "Deleted team op-s-team.")

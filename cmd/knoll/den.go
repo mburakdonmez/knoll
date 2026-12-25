@@ -14,9 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"text/tabwriter"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -26,9 +24,9 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// target resolves a den argument with the --node flag.
-func target(ctx context.Context, c *apiclient.Client, ref string) (*model.NodeSummary, *model.Den, error) {
-	return c.FindDen(ctx, cli.node, ref)
+// target resolves a den argument with the --node flag for a command with effect eff.
+func target(ctx context.Context, c *apiclient.Client, ref string, eff apiclient.Effect) (*model.NodeSummary, *model.Den, error) {
+	return c.FindDen(ctx, cli.node, ref, eff)
 }
 
 func denCommand() *cobra.Command {
@@ -61,8 +59,8 @@ func runtimeHint(err error) error {
 	if !apiclient.IsUnavailable(err) || !strings.Contains(strings.ToLower(err.Error()), "runtime") {
 		return err
 	}
-	return fmt.Errorf("%w\nSet one up: run `knoll runtime ls%s`, then `knoll node prepare --runtime docker%s` or `knoll node prepare --runtime builtin%s`",
-		err, nodeFlag(), nodeFlag(), nodeFlag())
+	return withHint(err, "Set one up: run `knoll runtime ls%s`, then `knoll node prepare --runtime docker%s` or `knoll node prepare --runtime builtin%s`",
+		nodeFlag(), nodeFlag(), nodeFlag())
 }
 
 func denLsCmd() *cobra.Command {
@@ -80,7 +78,7 @@ func denLsCmd() *cobra.Command {
 			}
 			ref := ""
 			if cli.node != "" {
-				n, err := c.ResolveNode(ctx, cli.node)
+				n, err := c.ResolveNode(ctx, cli.node, apiclient.EffectOther)
 				if err != nil {
 					return err
 				}
@@ -92,17 +90,22 @@ func denLsCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			if cli.json {
+				list.Missing = nil // they are in errors too
 				return printJSON(out, list)
 			}
 			for _, e := range list.Errors {
-				fmt.Fprintf(cmd.ErrOrStderr(), "node %s (%s): %s\n", e.NodeName, e.NodeRef, e.Error)
+				if e.Profile != "" { // NodeName is "profile work" or "team Ops of profile work"
+					say(cmd.ErrOrStderr(), "%s: %s\n", e.NodeName, e.Error)
+					continue
+				}
+				say(cmd.ErrOrStderr(), "node %s (%s): %s\n", e.NodeName, e.NodeRef, e.Error)
 			}
 			lost, err := lostLinksOf(ctx, c, list.Dens)
 			if err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Knoll cannot look for lost links: %v\n", err)
+				say(cmd.ErrOrStderr(), "Knoll cannot look for lost links: %v\n", err)
 			}
-			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tNAME\tNODE\tTEAM\tSTATE\tKIND\tRUNTIME\tAGE")
+			tw := newTable(out)
+			tw.row("ID\tNAME\tNODE\tTEAM\tSTATE\tKIND\tRUNTIME\tAGE")
 			var notes []string // the long text of dens in another engine, one time each
 			for _, e := range list.Dens {
 				b := e.Den
@@ -115,13 +118,13 @@ func denLsCmd() *cobra.Command {
 				} else if b.Error != "" {
 					state += ": " + b.Error
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, b.Name, dash(e.NodeName), entryTeam(e, lost), state, b.Kind, dash(b.Engine), age(b.CreatedAt))
+				tw.row("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", b.ID, b.Name, dash(e.NodeName), entryTeam(e, lost), state, b.Kind, dash(b.Engine), age(b.CreatedAt))
 			}
-			if err := tw.Flush(); err != nil {
+			if err := tw.flush(); err != nil {
 				return err
 			}
 			for _, note := range notes {
-				fmt.Fprintf(cmd.ErrOrStderr(), "in another engine: %s\n", visible(note))
+				say(cmd.ErrOrStderr(), "in another engine: %s\n", note)
 			}
 			return nil
 		},
@@ -290,7 +293,7 @@ func denCreateCmd() *cobra.Command {
 					return missingImageError(ctx, c, n, kind, engine)
 				}
 				if !cli.json {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Preparing the %s image on runtime %s of node %s first...\n", kind, engine, n.Name)
+					say(cmd.ErrOrStderr(), "Preparing the %s image on runtime %s of node %s first...\n", kind, engine, n.Name)
 				}
 				preq := model.PrepareRequest{Images: []model.DenKind{kind}, Source: source}
 				if engine != n.DefaultEngine {
@@ -317,7 +320,7 @@ func denCreateCmd() *cobra.Command {
 			}
 			if !noWait && b.State == model.StateCreating {
 				if !cli.json {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Creating den %s (%s) on node %s...\n", b.Name, b.ID, n.Name)
+					say(cmd.ErrOrStderr(), "Creating den %s (%s) on node %s...\n", b.Name, b.ID, n.Name)
 				}
 				wctx, wcancel := context.WithTimeout(ctx, waitTimeout)
 				defer wcancel()
@@ -328,9 +331,9 @@ func denCreateCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), b)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Den %s (%s) on node %s is %s: %s.\n", b.Name, b.ID, n.Name, b.State, formatResources(b.Resources))
+			say(cmd.OutOrStdout(), "Den %s (%s) on node %s is %s: %s.\n", b.Name, b.ID, n.Name, b.State, formatResources(b.Resources))
 			if b.DeleteOnStop {
-				fmt.Fprintln(cmd.OutOrStdout(), "It is deleted when it stops (--rm). Keep it: knoll den set "+b.Name+" --rm=false")
+				say(cmd.OutOrStdout(), "It is deleted when it stops (--rm). Keep it: knoll den set %s --rm=false\n", model.CommandArg(b.Name, b.ID))
 			}
 			return nil
 		},
@@ -378,9 +381,10 @@ func formatResources(r model.Resources) string {
 // denAction is a command that does one thing to each den it gets: rm, start,
 // stop or restart.
 type denAction struct {
-	verb string // for "could not <verb> a, b"
-	call func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error)
-	line func(b *model.Den) string // the output line of a den that call returned
+	verb   string // for "could not <verb> a, b"
+	effect apiclient.Effect
+	call   func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error)
+	line   func(b *model.Den) string // the output line of a den that call returned
 
 	// question is what to ask before the first call; nil or "" asks nothing.
 	question func(dens []*model.Den) string
@@ -402,7 +406,7 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 	// The number of arguments picks the form of the output and of the errors.
 	one := len(refs) == 1
 	fail := func(m *apiclient.DenMatch) {
-		fmt.Fprintln(cmd.ErrOrStderr(), visible(fmt.Sprintf("%s: %v", m.Ref, m.Err)))
+		say(cmd.ErrOrStderr(), "%s: %v\n", m.Ref, m.Err)
 	}
 	done := []*model.Den{}
 	printDone := func() error {
@@ -420,7 +424,7 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 	if err != nil {
 		return errors.Join(err, printDone())
 	}
-	found := c.FindDens(ctx, cli.node, refs)
+	found := c.FindDens(ctx, cli.node, refs, a.effect)
 	type key struct{ node, den string }
 	seen := map[key]bool{}
 	var todo []*apiclient.DenMatch // each den and each bad ref once
@@ -448,7 +452,7 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 	stale := false // time went by since the command read the dens
 	if len(dens) > 0 && a.question != nil && !a.yes {
 		if q := a.question(dens); q != "" {
-			if err := confirm(cmd, false, visible(q)); err != nil {
+			if err := confirm(cmd, false, q); err != nil {
 				return errors.Join(err, printDone())
 			}
 			stale = true
@@ -469,7 +473,7 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 			if m.Err == nil {
 				done = append(done, b)
 				if !cli.json {
-					fmt.Fprintln(cmd.OutOrStdout(), visible(a.line(b)))
+					sayln(cmd.OutOrStdout(), a.line(b))
 				}
 				continue
 			}
@@ -485,73 +489,6 @@ func runDenAction(cmd *cobra.Command, refs []string, a denAction) error {
 	}
 	return errors.Join(err, printDone())
 }
-
-// visible returns s with each control, format and line separator character as a
-// Go escape, for example \x1b. Text from a node goes through it to the terminal.
-func visible(s string) string {
-	var out strings.Builder
-	for _, r := range s {
-		out.WriteString(visibleRune(r))
-	}
-	return out.String()
-}
-
-func visibleRune(r rune) string {
-	if strconv.IsGraphic(r) {
-		return string(r)
-	}
-	q := strconv.QuoteRuneToASCII(r)
-	return q[1 : len(q)-1]
-}
-
-// maxLabel is the longest name or id of a den in a question or an output line,
-// in characters. A name that Knoll accepts has at most 40.
-const maxLabel = 64
-
-// label is visible for a name or an id of a den. It cuts a long one between two
-// characters or escapes, and shows … there.
-func label(s string) string {
-	var out strings.Builder
-	n := 0
-	for _, r := range s {
-		v := visibleRune(r)
-		if n += utf8.RuneCountInString(v); n > maxLabel {
-			return out.String() + "…"
-		}
-		out.WriteString(v)
-	}
-	return out.String()
-}
-
-// quoted is s in quotes with Go escapes. It cuts s after limit characters, and shows … there.
-func quoted(s string, limit int) string {
-	var out strings.Builder
-	n := 0
-	for _, r := range s {
-		q := strconv.Quote(string(r))
-		q = q[1 : len(q)-1]
-		if n += utf8.RuneCountInString(q); n > limit {
-			return `"` + out.String() + `…"`
-		}
-		out.WriteString(q)
-	}
-	return `"` + out.String() + `"`
-}
-
-// word is s as it is when it is short and has only plain characters, for example a relay host. Else it is
-// quoted: a value with spaces must not look like the text around it.
-func word(s string, limit int) string {
-	if len(s) <= limit && strings.Trim(s, plainChars+"@%+[]") == "" {
-		return s
-	}
-	return quoted(s, limit)
-}
-
-// visibleError is an error with visible text.
-type visibleError struct{ err error }
-
-func (e visibleError) Error() string { return visible(e.err.Error()) }
-func (e visibleError) Unwrap() error { return e.err }
 
 // denLabel is "dev (4f1c2a9b7d3e)". Dens of two nodes can have the same name,
 // so the id is there too.
@@ -587,7 +524,8 @@ comes back as a den of this computer only, not in the team. --forget refuses a d
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a := denAction{
-				verb: "remove",
+				verb:   "remove",
+				effect: apiclient.EffectDestroy,
 				call: func(c *apiclient.Client, ctx context.Context, node string, b *model.Den) (*model.Den, error) {
 					return b, c.DeleteDen(ctx, node, b.ID)
 				},
@@ -639,23 +577,24 @@ func stateLine(done string, b *model.Den) string {
 	return fmt.Sprintf("%s %s: %s", done, denLabel(b), b.State)
 }
 
-func denStateCmd(verb, short, done string, call denCall) *cobra.Command {
+func denStateCmd(verb, short, done string, eff apiclient.Effect, call denCall) *cobra.Command {
 	return &cobra.Command{
 		Use:   verb + " <den>...",
 		Short: short,
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDenAction(cmd, args, denAction{
-				verb: verb,
-				call: call.onDen,
-				line: func(b *model.Den) string { return stateLine(done, b) },
+				verb:   verb,
+				effect: eff,
+				call:   call.onDen,
+				line:   func(b *model.Den) string { return stateLine(done, b) },
 			})
 		},
 	}
 }
 
 func denStartCmd() *cobra.Command {
-	return denStateCmd("start", "Start stopped dens", "Started", (*apiclient.Client).StartDen)
+	return denStateCmd("start", "Start stopped dens", "Started", apiclient.EffectOther, (*apiclient.Client).StartDen)
 }
 
 func denStopCmd() *cobra.Command {
@@ -672,8 +611,9 @@ terminal, it needs --yes. If the answer is not yes, the command stops no den.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDenAction(cmd, args, denAction{
-				verb: "stop",
-				call: denCall((*apiclient.Client).StopDen).onDen,
+				verb:   "stop",
+				effect: apiclient.EffectStop,
+				call:   denCall((*apiclient.Client).StopDen).onDen,
 				line: func(b *model.Den) string {
 					if b.Deleted {
 						return "Stopped and deleted " + denLabel(b)
@@ -726,7 +666,7 @@ func stopQuestion(dens []*model.Den) string {
 }
 
 func denRestartCmd() *cobra.Command {
-	return denStateCmd("restart", "Stop dens and start them again (a den made with --rm stays)", "Restarted", (*apiclient.Client).RestartDen)
+	return denStateCmd("restart", "Stop dens and start them again (a den made with --rm stays)", "Restarted", apiclient.EffectStop, (*apiclient.Client).RestartDen)
 }
 
 func denSetCmd() *cobra.Command {
@@ -747,7 +687,11 @@ func denSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			eff := apiclient.EffectOther
+			if rm {
+				eff = apiclient.EffectDestroy
+			}
+			n, b, err := target(ctx, c, args[0], eff)
 			if err != nil {
 				return err
 			}
@@ -758,9 +702,9 @@ func denSetCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), b)
 			}
 			if b.DeleteOnStop {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s (%s) is deleted when it stops.\n", b.Name, b.ID)
+				say(cmd.OutOrStdout(), "%s (%s) is deleted when it stops.\n", b.Name, b.ID)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s (%s) stays when it stops.\n", b.Name, b.ID)
+				say(cmd.OutOrStdout(), "%s (%s) stays when it stops.\n", b.Name, b.ID)
 			}
 			return nil
 		},
@@ -795,7 +739,7 @@ func runExec(ctx context.Context, c *apiclient.Client, ref string, argv []string
 		}
 		req.Stdin = string(data)
 	}
-	n, b, err := c.FindDen(ctx, cli.node, ref)
+	n, b, err := target(ctx, c, ref, apiclient.EffectSend)
 	if err != nil {
 		return 0, err
 	}
@@ -816,7 +760,7 @@ func runExec(ctx context.Context, c *apiclient.Client, ref string, argv []string
 		}
 	}
 	if r.TimedOut {
-		fmt.Fprintf(stderr, "knoll: command timed out after %d ms\n", r.DurationMS)
+		say(stderr, "knoll: command timed out after %d ms\n", r.DurationMS)
 		return 124, nil
 	}
 	if r.ExitCode < 0 || r.ExitCode > 255 {
@@ -873,7 +817,7 @@ func denShellCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.EffectSend)
 			if err != nil {
 				return err
 			}
@@ -1007,7 +951,7 @@ func denScreenshotCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -1019,7 +963,7 @@ func denScreenshotCmd() *cobra.Command {
 				if cli.json {
 					return printJSON(cmd.OutOrStdout(), saved)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Saved on node %s: %s\n", n.Name, saved.Path)
+				say(cmd.OutOrStdout(), "Saved on node %s: %s\n", n.Name, saved.Path)
 				return nil
 			}
 			data, err := c.Screenshot(ctx, apiclient.NodeRef(n), b.ID)
@@ -1047,7 +991,7 @@ func denScreenshotCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]any{"path": out, "width": cfg.Width, "height": cfg.Height, "bytes": len(data)})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Saved %s (%dx%d)\n", out, cfg.Width, cfg.Height)
+			say(cmd.OutOrStdout(), "Saved %s (%dx%d)\n", out, cfg.Width, cfg.Height)
 			return nil
 		},
 	}
@@ -1069,7 +1013,7 @@ func denLogsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -1131,7 +1075,11 @@ func denTagCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, b, err := t.Client.FindDen(ctx, cli.node, args[0])
+			eff := apiclient.EffectOther
+			if _, changes := tf.apply(nil, args[1:]); changes {
+				eff = apiclient.EffectSend
+			}
+			n, b, err := target(ctx, t.Client, args[0], eff)
 			if err != nil {
 				return err
 			}
@@ -1148,7 +1096,7 @@ func denTagCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), emptyIfNil(b.Tags))
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", b.Name, dash(strings.Join(b.Tags, ", ")))
+			say(cmd.OutOrStdout(), "%s: %s\n", b.Name, dash(strings.Join(b.Tags, ", ")))
 			return nil
 		},
 	}

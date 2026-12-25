@@ -160,4 +160,6 @@ Use the `knoll-secrets` skill. In short: `knoll den create --secret-env DB_PASSW
 | `quota_exceeded` | Remove dens that you created and do not need. |
 | `engine_other` | Nothing is lost: the container is in another engine than the one in use. Do not delete the den or make it again. Run `knoll runtime ls`, show the user the last endpoint, and ask. `knoll runtime refresh docker --endpoint <endpoint>` selects that engine. |
 | Exit code 124 or a timeout | Give a larger `--timeout`, or run the job in the background and read its log. |
-| `not_found` for the den | Run `knoll den ls --json`. Two nodes can have a den with the same name: give `--node`. |
+| `not_found` for the den | Run `knoll den ls --json`. |
+| `several nodes have a den` | The error lists each den with its node. Choose the correct one and give `--node <ref>`. The error says when the den id is sufficient. |
+| `did not answer and can have a den with the same name` | A node or a relay is offline, so the name is not sure. Make sure that the den and the node in the error are the ones that you want, for example with an id from an earlier result. Only then use the id or `--node <ref>` from the error. If you are not sure, ask the user. |

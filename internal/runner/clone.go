@@ -237,7 +237,7 @@ func homeDU(ctx context.Context, be backend.Backend, cid string) int64 {
 // clone of req.Source to this node.
 func (r *Runner) CheckClone(ctx context.Context, req model.CloneCheckRequest) (model.ClonePlan, error) {
 	same := false
-	if ValidID(req.Source.Den.ID) {
+	if model.ValidDenID(req.Source.Den.ID) {
 		if rec, err := r.store.Get(ctx, req.Source.Den.ID); err == nil && visible(ctx, rec) {
 			same = true
 		}
@@ -367,7 +367,7 @@ func sourcePlan(src model.CloneSource, cr model.CloneRequest) (clonePlanned, err
 	if b.Kind != model.KindDesktop && b.Kind != model.KindShell {
 		return p, badRequest("the source has no valid kind (%q)", b.Kind)
 	}
-	if cr.Name != "" && !ValidName(cr.Name) {
+	if cr.Name != "" && !model.ValidDenName(cr.Name) {
 		return p, badRequest("name must match [a-z0-9-]{1,40} (got %q)", cr.Name)
 	}
 	// A stop deletes a source with DeleteOnStop: it is always copied while it runs.
@@ -386,7 +386,7 @@ func sourcePlan(src model.CloneSource, cr model.CloneRequest) (clonePlanned, err
 	switch {
 	case src.SecretFiles > 0 && !p.stopCopy && b.DeleteOnStop:
 		p.block(model.CloneProblemTemporary, fmt.Sprintf("%s has secret files, so Knoll cannot copy it while it runs, and it has Delete when stopped, "+
-			"so a stop copy would delete it. Turn off Delete when stopped first (Keep this den, or knoll den set %s --rm=false).", b.Name, b.Name), "", "")
+			"so a stop copy would delete it. Turn off Delete when stopped first (Keep this den, or knoll den set %s --rm=false).", b.Name, model.CommandArg(b.Name, b.ID)), "", "")
 	case src.SecretFiles > 0 && !p.stopCopy:
 		p.block(model.CloneProblemSecretFiles, fmt.Sprintf("%s has secret files that are not removed yet. Start it once, or make a stop copy.", b.Name), "", "")
 	}
@@ -520,7 +520,7 @@ func (r *Runner) cloneName(ctx context.Context, base string) (string, error) {
 			b = strings.TrimRight(b[:cloneNameMax-len(suffix)], "-")
 		}
 		name := b + suffix
-		if !ValidName(name) {
+		if !model.ValidDenName(name) {
 			continue
 		}
 		taken, err := r.store.NameExists(ctx, name)

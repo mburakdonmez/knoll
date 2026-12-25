@@ -427,7 +427,7 @@ func (r *Runner) CheckPort(ctx context.Context, id string, port int, protocol, k
 	if err != nil {
 		return err
 	}
-	if !ValidID(id) {
+	if !model.ValidDenID(id) {
 		return notFound("no den %q on this node", id)
 	}
 	rec, err := r.store.Get(ctx, id)

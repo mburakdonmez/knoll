@@ -48,7 +48,11 @@ func (s hubRelayEntrances) List(ctx context.Context, f entrance.Filter) model.En
 	out := model.EntranceList{Entrances: []model.Entrance{}, Errors: []model.EntranceListError{}}
 	type pair struct{ profile, team, teamName string }
 	var pairs []pair
-	for _, n := range s.h.nodeList(ctx) {
+	nodes, missing := s.h.nodeList(ctx)
+	if !f.WantsKind(model.EntranceDen) { // else hubDenEntrances names them
+		out.Errors = missingEntrances(missing)
+	}
+	for _, n := range nodes {
 		p := pair{n.Profile, n.TeamID, n.TeamName}
 		if n.Profile == "" || n.TeamID == "" || slices.ContainsFunc(pairs, func(q pair) bool { return q.profile == p.profile && q.team == p.team }) {
 			continue

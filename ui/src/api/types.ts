@@ -264,6 +264,8 @@ export interface NodeSummary {
   online: boolean
   local: boolean
   via: 'local' | 'relay' | 'self'
+  /** Local hub: the id of the link that proves via "self". */
+  link?: string
   last_seen?: string
   dens: DenCounts
   default_engine: string
@@ -301,6 +303,10 @@ export interface DenListError {
   node_ref: string
   node_name: string
   error: string
+  /** Set when the nodes of this profile, or of one team of it, are not known. node_ref is then no node. */
+  profile?: string
+  /** The node answered, but a den of it is not valid and not in the list. */
+  listed?: boolean
 }
 
 // Teams, users and permissions

@@ -65,7 +65,7 @@ func (f *editFlags) patch(e model.Entrance, changed func(string) bool) (model.En
 		if acc.Who == model.AccessPublic && e.Kind != model.EntranceRelayPort && (e.Access == nil || e.Access.Who != model.AccessPublic) {
 			name := cmp.Or(e.DenName, e.Den)
 			if f.yesPublic != name {
-				return p, fmt.Errorf("making it public needs --yes-public %s (the den name): anyone on the internet can open it", name)
+				return p, fmt.Errorf("making it public needs --yes-public %s (the den name): anyone on the internet can open it", model.CommandArg(name, "<name>"))
 			}
 			p.Confirm = f.yesPublic
 		}

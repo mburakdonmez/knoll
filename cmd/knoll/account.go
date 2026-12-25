@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -37,8 +36,8 @@ func tokenCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), tokens)
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tNAME\tPREFIX\tTEAM\tCREATED\tLAST USED\tEXPIRES")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("ID\tNAME\tPREFIX\tTEAM\tCREATED\tLAST USED\tEXPIRES")
 			for _, t := range tokens {
 				used, exp := "-", "never"
 				if t.LastUsedAt != nil {
@@ -47,9 +46,9 @@ func tokenCommand() *cobra.Command {
 				if t.ExpiresAt != nil {
 					exp = t.ExpiresAt.Local().Format(time.DateOnly)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s…\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.Prefix, dash(t.TeamID), age(t.CreatedAt), used, exp)
+				tw.row("%s\t%s\t%s…\t%s\t%s\t%s\t%s", t.ID, t.Name, t.Prefix, dash(t.TeamID), age(t.CreatedAt), used, exp)
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	var req model.APITokenRequest
@@ -88,7 +87,7 @@ team of the profile). --any-team makes a token that works in all your teams.`,
 				return printJSON(cmd.OutOrStdout(), t)
 			}
 			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "%s\n\nThis is the only time the token is shown. Use it as a bearer token, or sign in with:\n  knoll login --relay %s --api-token <token>\n", t.Token, c.BaseURL())
+			say(w, "%s\n\nThis is the only time the token is shown. Use it as a bearer token, or sign in with:\n  knoll login --relay %s --api-token <token>\n", t.Token, c.BaseURL())
 			return nil
 		},
 	}
@@ -111,7 +110,7 @@ team of the profile). --any-team makes a token that works in all your teams.`,
 				if err := c.DeleteAPIToken(ctx, id); err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", id, err))
 				} else if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Revoked token %s.\n", id)
+					say(cmd.OutOrStdout(), "Revoked token %s.\n", id)
 				}
 			}
 			return errors.Join(errs...)
@@ -147,16 +146,16 @@ func sessionCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), sessions)
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "\tID\tCLIENT\tCREATED\tLAST USED\tEXPIRES")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("\tID\tCLIENT\tCREATED\tLAST USED\tEXPIRES")
 			for _, s := range sessions {
 				cur := ""
 				if s.Current {
 					cur = "*"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", cur, s.ID, dash(s.Client), age(s.CreatedAt), age(s.LastUsedAt), s.ExpiresAt.Local().Format(time.DateOnly))
+				tw.row("%s\t%s\t%s\t%s\t%s\t%s", cur, s.ID, dash(s.Client), age(s.CreatedAt), age(s.LastUsedAt), s.ExpiresAt.Local().Format(time.DateOnly))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	rm := &cobra.Command{
@@ -176,7 +175,7 @@ func sessionCommand() *cobra.Command {
 				if err := c.DeleteSession(ctx, id); err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", id, err))
 				} else if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Ended session %s.\n", id)
+					say(cmd.OutOrStdout(), "Ended session %s.\n", id)
 				}
 			}
 			return errors.Join(errs...)
@@ -204,11 +203,11 @@ On the other node, run the printed "knoll link add" command. That node needs no 
 			if err != nil {
 				return err
 			}
-			command := fmt.Sprintf("knoll link add --relay %s --code %s", c.BaseURL(), p.Code)
+			command := fmt.Sprintf("knoll link add --relay %s --code %s", c.BaseURL(), model.CommandArg(p.Code, "<code>"))
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]any{"code": p.Code, "team_id": p.TeamID, "expires_at": p.ExpiresAt, "command": command})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Pairing code: %s (valid until %s)\nOn the other node, run:\n  %s\n", p.Code, p.ExpiresAt.Local().Format(time.Kitchen), command)
+			say(cmd.OutOrStdout(), "Pairing code: %s (valid until %s)\nOn the other node, run:\n  %s\n", p.Code, p.ExpiresAt.Local().Format(time.Kitchen), command)
 			return nil
 		},
 	}
@@ -243,26 +242,26 @@ func billingCommand() *cobra.Command {
 			w := cmd.OutOrStdout()
 			p := b.Plan
 			if !p.On() {
-				fmt.Fprintln(w, "Billing is off on this relay.")
-				fmt.Fprintf(w, "Members:  %d\nNodes:    %d\nDens:  %d\n", b.Usage.Members, b.Usage.Nodes, b.Usage.Dens)
+				sayln(w, "Billing is off on this relay.")
+				say(w, "Members:  %d\nNodes:    %d\nDens:  %d\n", b.Usage.Members, b.Usage.Nodes, b.Usage.Dens)
 				return nil
 			}
-			fmt.Fprintf(w, "Plan:     %s\n", p.Name)
+			say(w, "Plan:     %s\n", p.Name)
 			if p.PaidSeats > 0 {
-				fmt.Fprintf(w, "Seats:    %d paid, %d effective\n", p.PaidSeats, p.EffectiveSeats)
+				say(w, "Seats:    %d paid, %d effective\n", p.PaidSeats, p.EffectiveSeats)
 			}
-			fmt.Fprintf(w, "Members:  %s\nNodes:    %s\nDens:  %s\n",
+			say(w, "Members:  %s\nNodes:    %s\nDens:  %s\n",
 				used(b.Usage.Members, p.MaxMembers, p), used(b.Usage.Nodes, p.MaxNodes, p), used(b.Usage.Dens, p.MaxDens, p))
 			if b.Plan.BillingStatus != "" && b.Plan.BillingStatus != "none" {
-				fmt.Fprintf(w, "Billing:  %s\n", b.Plan.BillingStatus)
+				say(w, "Billing:  %s\n", b.Plan.BillingStatus)
 			}
 			switch {
 			case !b.Enabled:
-				fmt.Fprintln(w, "This relay has no paid plans.")
+				sayln(w, "This relay has no paid plans.")
 			case b.CanManage:
-				fmt.Fprintf(w, "Price:    %.2f USD per seat per %s. Buy seats with `knoll billing checkout --seats N`.\n", b.SeatPriceUSD, dash(b.Interval))
+				say(w, "Price:    %.2f USD per seat per %s. Buy seats with `knoll billing checkout --seats N`.\n", b.SeatPriceUSD, dash(b.Interval))
 			default:
-				fmt.Fprintln(w, "Only the team owner can change the plan.")
+				sayln(w, "Only the team owner can change the plan.")
 			}
 			return nil
 		},
@@ -320,10 +319,10 @@ func printURL(cmd *cobra.Command, u string, open bool, label string) error {
 		return printJSON(cmd.OutOrStdout(), model.URLResponse{URL: u})
 	}
 	if u == "" {
-		fmt.Fprintln(cmd.OutOrStdout(), "Done: the subscription now has the new number of seats.")
+		sayln(cmd.OutOrStdout(), "Done: the subscription now has the new number of seats.")
 		return nil
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s\n  %s\n", label, u)
+	say(cmd.OutOrStdout(), "%s\n  %s\n", label, u)
 	if open {
 		return openBrowser(u)
 	}

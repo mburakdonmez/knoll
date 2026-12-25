@@ -165,6 +165,8 @@ type EntranceListError struct {
 	Name         string `json:"name"`
 	Error        string `json:"error"`
 	NeedsVersion string `json:"needs_version,omitempty"`
+	// Profile is set for a MissingNodes of a local hub: Where is then its Ref.
+	Profile string `json:"profile,omitempty"`
 }
 
 // Modes of the operator ceiling of relay entrances (EntranceSettings.Modes).

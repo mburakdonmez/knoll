@@ -452,11 +452,11 @@ func TestLsAcrossNodesAndAmbiguousNames(t *testing.T) {
 		t.Fatalf("ls --node: %+v", r)
 	}
 	r = run(t, hub, "", "rm", "dev")
-	if r.err == nil || !strings.Contains(r.stderr, `several nodes have a den "dev"`) || !strings.Contains(r.stderr, "n1 (laptop), p@relay:t1:g1 (gpu)") {
+	if r.err == nil || !strings.Contains(r.stderr, `several nodes have a den "dev"`) || !strings.Contains(r.stderr, `"dev" (aaaaaaaaaaaa) on node n1 ("laptop"), "dev" (bbbbbbbbbbbb) on node p@relay:t1:g1 ("gpu")`) {
 		t.Fatalf("ambiguous rm: %+v", r)
 	}
-	if r = run(t, hub, "", "rm", "runner"); r.err != nil {
-		t.Fatalf("unique name on a team node: %+v", r)
+	if r = run(t, hub, "", "rm", "cccccccccccc"); r.err != nil || r.stderr != "" {
+		t.Fatalf("id on a team node: %+v", r)
 	}
 	if r = run(t, hub, "", "rm", "dev", "--node", "p@relay:t1:g1"); r.err != nil {
 		t.Fatalf("rm with --node: %+v", r)
@@ -466,7 +466,7 @@ func TestLsAcrossNodesAndAmbiguousNames(t *testing.T) {
 func TestCreateNeedsNodeWhenSeveralCan(t *testing.T) {
 	hub := multiNodeHub(t)
 	r := run(t, hub, "", "create", "--kind", "shell")
-	if r.err == nil || !strings.Contains(r.err.Error(), "several nodes can create dens, choose one with --node: n1 (laptop), p@relay:t1:g1 (gpu)") {
+	if r.err == nil || !strings.Contains(r.err.Error(), `several nodes can create dens, choose one with --node: n1 ("laptop"), p@relay:t1:g1 ("gpu")`) {
 		t.Fatalf("create without --node: %+v", r)
 	}
 	if r = run(t, hub, "", "create", "--kind", "shell", "--node", "gpu", "--name", "on-gpu"); r.err != nil || !strings.Contains(r.stdout, "on node gpu") {
@@ -475,7 +475,7 @@ func TestCreateNeedsNodeWhenSeveralCan(t *testing.T) {
 
 	onTerminal(t)
 	r = run(t, hub, "2\n", "create", "--kind", "shell", "--name", "picked")
-	if r.err != nil || !strings.Contains(r.stderr, "1) laptop  this machine") || !strings.Contains(r.stderr, "2) gpu  team Acme (p@relay)") ||
+	if r.err != nil || !strings.Contains(r.stderr, `1) "laptop"  this machine`) || !strings.Contains(r.stderr, `2) "gpu"  team Acme (p@relay)`) ||
 		!strings.Contains(r.stdout, "Den picked") || !strings.Contains(r.stdout, "on node gpu") {
 		t.Fatalf("picker: %+v", r)
 	}

@@ -190,22 +190,42 @@ func TestImportTeamOnTwoRelays(t *testing.T) {
 
 // The link and the profile can have different URLs of one relay: it is still one team.
 func TestImportOneRelayTwoURLs(t *testing.T) {
-	setup := func(t *testing.T) *importHub {
-		h := newImportHub(t, true, "acme")
-		h.links[0].RelayURL = strings.Replace(h.relay.URL(), "127.0.0.1", "localhost", 1)
-		h.share(h.acme, "view", "create")
-		return h
-	}
-	h := setup(t)
-	r := h.run(t, true, "2\n", h.archive)
-	h.wantTeam(t, r, h.acme, "n1")
-	if strings.Count(r.stderr, "team acme (p)") != 1 || strings.Contains(r.stderr, `laptop  team "acme"`) || strings.Contains(r.stderr, "not usable now") {
-		t.Fatalf("question: %q", r.stderr)
-	}
-	for _, team := range []func() string{func() string { return "acme" }, func() string { return h.acme }} {
-		h = setup(t)
-		addNode(h.relay, h.acme, true, "view", "create")
-		h.wantTeam(t, h.run(t, false, "", h.archive, "--team", team()), h.acme, "n1")
+	for _, oldLink := range []string{"", "first", "last"} { // a link at the URL of the profile, which a pairing code replaced
+		setup := func(t *testing.T, actions ...string) *importHub {
+			h := newImportHub(t, true, "acme")
+			old := h.links[0]
+			old.ID, old.Connected = "l-old", false
+			h.links[0].RelayURL = strings.Replace(h.relay.URL(), "127.0.0.1", "localhost", 1)
+			switch oldLink {
+			case "first":
+				h.links = append([]model.NodeLink{old}, h.links...)
+			case "last":
+				h.links = append(h.links, old)
+			}
+			h.share(h.acme, actions...)
+			return h
+		}
+		h := setup(t, "view", "create")
+		r := h.run(t, true, "2\n", h.archive)
+		h.wantTeam(t, r, h.acme, "n1")
+		if strings.Count(r.stderr, "team acme (p)") != 1 || strings.Contains(r.stderr, `laptop"  team "acme"`) || strings.Contains(r.stderr, "not usable now") {
+			t.Fatalf("old link %q: question: %q", oldLink, r.stderr)
+		}
+		for _, slug := range []bool{true, false} {
+			for _, args := range [][]string{nil, {"--profile", "p"}} {
+				h = setup(t, "view", "create")
+				addNode(h.relay, h.acme, true, "view", "create")
+				h.addRelay(t, "r", "gamma")
+				h.useProfile(t, "r")
+				team := h.acme
+				if slug {
+					team = "acme"
+				}
+				h.wantTeam(t, h.runLocal(t, false, "", "", append([]string{"--team", team}, args...)...), h.acme, "n1")
+			}
+		}
+		h = setup(t, "view")
+		h.wantNothing(t, h.run(t, false, "", h.archive, "--team", h.acme), "it may not create dens on this node there")
 	}
 }
 
@@ -257,9 +277,9 @@ func TestImportTeamOfOneName(t *testing.T) {
 			for _, tty := range []bool{true, false} {
 				for _, online := range []bool{true, false} {
 					h, far, id := setup(t, online)
-					h.wantNothing(t, h.run(t, tty, "1\n", h.archive, "--team", c.own), "several teams", "Use the id of the team",
-						titled(c.own, h.relay)+": id "+h.acme+", profile p", titled(c.linked, far)+": id "+id+", profile q")
-					h.wantNothing(t, h.runLocal(t, tty, "1\n", "", "--team", c.own), "several teams", "or add --profile")
+					h.wantNothing(t, h.run(t, tty, "1\n", h.archive, "--team", c.own), "several teams", "Use "+nodeRefWords,
+						titled(c.own, h.relay)+": id "+h.acme+", slug acme, profile p", titled(c.linked, far)+": id "+id+", slug "+c.slug+", profile q")
+					h.wantNothing(t, h.runLocal(t, tty, "1\n", "", "--team", c.own), "several teams", "Use --profile with the id of the team:")
 				}
 			}
 			wantLinked := func(h *importHub, far *apiclienttest.Hub, id, node string, r result) {
@@ -273,8 +293,9 @@ func TestImportTeamOfOneName(t *testing.T) {
 			wantLinked(h, far, id, "n1", h.run(t, false, "", h.archive, "--team", id))
 			h, far, id = setup(t, true)
 			wantLinked(h, far, id, "n1", h.runLocal(t, false, "", "q", "--team", c.own))
-			h, far, id = setup(t, false) // the other node of the same team can create
-			wantLinked(h, far, id, "x1", h.run(t, false, "", h.archive, "--team", id))
+			h, far, id = setup(t, false) // the other node of the same team can create, but this machine can be meant
+			h.wantNothing(t, h.run(t, false, "", h.archive, "--team", id), "give --node, because only one node can create dens now")
+			wantLinked(h, far, id, "x1", h.run(t, false, "", h.archive, "--team", id, "--node", "x1"))
 		})
 	}
 }
@@ -299,8 +320,10 @@ func TestImportTeamCanBeALinkedTeam(t *testing.T) {
 		for _, team := range []string{"acme-corp", "other"} {
 			h, _, id := setup(t, true)
 			r := h.run(t, tty, "1\n", h.archive, "--team", team)
-			h.wantNothing(t, r, fmt.Sprintf("it is not clear which team %q is", team), `team "Acme Corp" on relay.example.com (--team t-ops)`,
-				"\n  knoll den import "+h.archive+" --url "+h.url+" --team "+id)
+			h.wantNothing(t, r, fmt.Sprintf("it is not clear which team %q is", team), `team "Acme Corp" on relay.example.com (`+nodeRefWords+": sign in",
+				"\n  Run the same import again, with "+nodeRefWords+".")
+			h.wantNothing(t, h.runLocal(t, tty, "1\n", "", "--team", team), `team "Acme Corp" on relay.example.com (a --profile that is in the team, and --team t-ops)`,
+				"\n  knoll den import "+h.archive+" --team "+id+" --profile q")
 			if strings.Contains(r.err.Error(), "did not answer") {
 				t.Fatalf("each relay did answer: %v", r.err)
 			}

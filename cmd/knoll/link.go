@@ -7,7 +7,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -67,16 +66,16 @@ restore of an older file. Knoll keeps these dens.
 			defer func() {
 				lost, err := lostLinks(ctx, hub, home)
 				if err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Knoll cannot look for lost links: %v\n", err)
+					say(cmd.ErrOrStderr(), "Knoll cannot look for lost links: %v\n", err)
 				}
 				printLostLinks(cmd.OutOrStdout(), lost)
 			}()
 			if len(links) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No links. Add one with `knoll link add`.")
+				sayln(cmd.OutOrStdout(), "No links. Add one with `knoll link add`.")
 				return nil
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tRELAY\tTEAM\tNODE ID\tPROFILE\tSTATUS")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("ID\tRELAY\tTEAM\tNODE ID\tPROFILE\tSTATUS")
 			for _, l := range links {
 				status := "not running"
 				if running {
@@ -88,9 +87,9 @@ restore of an older file. Knoll keeps these dens.
 						status += ": " + l.Error
 					}
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", l.ID, l.RelayURL, label(dash(l.TeamName)), l.NodeID, dash(l.Profile), visible(status))
+				tw.row("%s\t%s\t%s\t%s\t%s\t%s", l.ID, l.RelayURL, label(dash(l.TeamName)), l.NodeID, dash(l.Profile), status)
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 
@@ -108,6 +107,7 @@ restore of an older file. Knoll keeps these dens.
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
 			var req model.LinkRequest
+			var profile model.Profile
 			switch {
 			case code != "":
 				if relay == "" {
@@ -136,10 +136,16 @@ restore of an older file. Knoll keeps these dens.
 				if team == "" {
 					team = p.Team
 				}
-				req = model.LinkRequest{Profile: p.Name, Team: team}
+				profile, req = p.Profile, model.LinkRequest{Profile: p.Name, Team: team}
 			}
 			var l model.NodeLink
 			if hub := localHub(ctx); hub != nil {
+				if req.Team != "" {
+					var err error
+					if req.Team, err = hub.LinkTeam(ctx, profile, req.Team); err != nil {
+						return serverDecidesHTTP(err, insecure)
+					}
+				}
 				nl, err := hub.CreateLink(ctx, req)
 				if err != nil {
 					return serverDecidesHTTP(err, insecure)
@@ -153,12 +159,12 @@ restore of an older file. Knoll keeps these dens.
 				if l, err = server.AddLink(ctx, home, insecure || insecureEnv(), req); err != nil {
 					return err
 				}
-				defer fmt.Fprintln(cmd.ErrOrStderr(), "Start `knoll serve` to connect this link.")
+				defer sayln(cmd.ErrOrStderr(), "Start `knoll serve` to connect this link.")
 			}
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), l)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Linked this node to team %s on %s (link %s).\n", label(dash(l.TeamName)), l.RelayURL, l.ID)
+			say(cmd.OutOrStdout(), "Linked this node to team %s on %s (link %s).\n", label(dash(l.TeamName)), l.RelayURL, l.ID)
 			return nil
 		},
 	}
@@ -202,7 +208,7 @@ and deletes their dens.`,
 				}
 				l = *nl
 				if !l.Connected {
-					defer fmt.Fprintln(cmd.ErrOrStderr(), "The link is not connected yet. Run `knoll link ls` to see its status.")
+					defer sayln(cmd.ErrOrStderr(), "The link is not connected yet. Run `knoll link ls` to see its status.")
 				}
 			} else {
 				home, err := homePath()
@@ -212,12 +218,12 @@ and deletes their dens.`,
 				if l, err = server.SetLinkURL(ctx, home, insecure || insecureEnv(), args[0], u); err != nil {
 					return err
 				}
-				defer fmt.Fprintln(cmd.ErrOrStderr(), "Start `knoll serve` to connect this link.")
+				defer sayln(cmd.ErrOrStderr(), "Start `knoll serve` to connect this link.")
 			}
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), l)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Link %s uses %s now. It keeps its dens.\n", l.ID, l.RelayURL)
+			say(cmd.OutOrStdout(), "Link %s uses %s now. It keeps its dens.\n", l.ID, l.RelayURL)
 			return nil
 		},
 	}
@@ -266,12 +272,12 @@ To change only the URL of the relay, use "knoll link set-url". It keeps the dens
 				if err := server.RemoveLink(ctx, home, insecure || insecureEnv(), args[0], counted); err != nil {
 					return err
 				}
-				defer fmt.Fprintln(cmd.ErrOrStderr(), "The next `knoll serve` deletes the dens of this link, when the engine that has their containers is in use.")
+				defer sayln(cmd.ErrOrStderr(), "The next `knoll serve` deletes the dens of this link, when the engine that has their containers is in use.")
 			}
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"removed": args[0]})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed link %s.\n", args[0])
+			say(cmd.OutOrStdout(), "Removed link %s.\n", args[0])
 			return nil
 		},
 	}
@@ -309,15 +315,15 @@ func lostLinks(ctx context.Context, hub *apiclient.Client, home string) ([]model
 func noteWaitingDens(ctx context.Context, cmd *cobra.Command, hub *apiclient.Client, removedNow func(id string) bool) {
 	lost, err := lostLinks(ctx, hub, "")
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Knoll cannot make sure that the dens of the removed links are gone: %v\nRun `knoll link ls` to see them.\n", err)
+		say(cmd.ErrOrStderr(), "Knoll cannot make sure that the dens of the removed links are gone: %v\nRun `knoll link ls` to see them.\n", err)
 		return
 	}
 	for _, l := range lost {
 		if !removedNow(l.ID) {
 			continue
 		}
-		id, them := visible(l.ID), pronoun(l.Dens)
-		next := fmt.Sprintf("Knoll keeps %s as a lost link. To delete %s, run `knoll link rm %s`.", them, them, id)
+		them := pronoun(l.Dens)
+		next := fmt.Sprintf("Knoll keeps %s as a lost link. To delete %s, run `knoll link rm %s`.", them, them, model.CommandArg(l.ID, "<lost id>"))
 		if l.RemovedDens > 0 {
 			goes, others := them, ""
 			if l.RemovedDens < l.Dens {
@@ -326,7 +332,7 @@ func noteWaitingDens(ctx context.Context, cmd *cobra.Command, hub *apiclient.Cli
 			next = "The next start of `knoll serve` deletes " + goes + ", when the engine that has the containers is in use. " +
 				"If that engine is gone, run `knoll den rm --forget <den>`." + others
 		}
-		fmt.Fprintln(cmd.ErrOrStderr(), densOfLink(l.Dens, "link "+id)+next)
+		sayln(cmd.ErrOrStderr(), densOfLink(l.Dens, "link "+l.ID)+next)
 	}
 }
 
@@ -341,9 +347,9 @@ func printLostLinks(w io.Writer, lost []model.LostLink) {
 	if len(lost) == 0 {
 		return
 	}
-	fmt.Fprintln(w, "\nLost links: dens of this machine belong to them, but config.json does not have them.")
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tDENS\tSTATUS")
+	say(w, "\nLost links: dens of this machine belong to them, but config.json does not have them.\n")
+	tw := newTable(w)
+	tw.row("ID\tDENS\tSTATUS")
 	for _, l := range lost {
 		status := "lost: Knoll keeps the dens"
 		if l.RemovedDens == l.Dens {
@@ -351,10 +357,10 @@ func printLostLinks(w io.Writer, lost []model.LostLink) {
 		} else if l.RemovedDens > 0 {
 			status = fmt.Sprintf("removed: the next start of `knoll serve` with the engine of the dens deletes %d of them and keeps the others", l.RemovedDens)
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%s\n", visible(l.ID), l.Dens, status)
+		tw.row("%s\t%d\t%s", l.ID, l.Dens, status)
 	}
-	tw.Flush()
-	fmt.Fprint(w, `
+	tw.flush()
+	say(w, `
 To keep the dens, restore the config.json that has the link, or move them:
   knoll link move-dens <lost id> --to <link id>
   knoll link move-dens <lost id> --local
@@ -411,7 +417,7 @@ made. Secret values in files and in environment variables stay in the dens.`,
 			if to != "" {
 				where = "They belong to link " + to + " now."
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Moved the dens of lost link %s: %d. %s\n", args[0], n, where)
+			say(cmd.OutOrStdout(), "Moved the dens of lost link %s: %d. %s\n", args[0], n, where)
 			return nil
 		},
 	}

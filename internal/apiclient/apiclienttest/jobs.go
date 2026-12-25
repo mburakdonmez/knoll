@@ -86,7 +86,7 @@ func (h *Hub) findJob(node, id string) *fakeJob {
 // enqueue adds a queued job and starts what can start.
 func (h *Hub) enqueue(node string, j *fakeJob) *fakeJob {
 	h.nextJob++
-	j.job.ID = fmt.Sprintf("job%04d", h.nextJob)
+	j.job.ID = fmt.Sprintf("job%04d", h.nextJob) + h.idSuffix
 	j.job.NodeID = node
 	j.job.State = model.JobQueued
 	j.job.CreatedAt = time.Now().UTC()

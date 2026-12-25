@@ -313,7 +313,7 @@ func TestCloneName(t *testing.T) {
 		{long, strings.Repeat("a", 35)},
 	} {
 		got, err := r.cloneName(ctx, tc.base)
-		if err != nil || !strings.HasPrefix(got, tc.want) || len(got) > cloneNameMax || !ValidName(got) {
+		if err != nil || !strings.HasPrefix(got, tc.want) || len(got) > cloneNameMax || !model.ValidDenName(got) {
 			t.Errorf("cloneName(%q) = %q %v", tc.base, got, err)
 		}
 	}

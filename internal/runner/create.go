@@ -57,7 +57,7 @@ func (r *Runner) validateCreate(ctx context.Context, req model.CreateDenRequest,
 	if info.OS != "" && info.OS != "linux" {
 		return v, badRequest("the runtime runs %s containers; dens need Linux containers", info.OS)
 	}
-	if req.Name != "" && !ValidName(req.Name) {
+	if req.Name != "" && !model.ValidDenName(req.Name) {
 		return v, badRequest("name must match [a-z0-9-]{1,40} (got %q)", req.Name)
 	}
 	rt, err := selectIsolation(req.Isolation, isolation, info)

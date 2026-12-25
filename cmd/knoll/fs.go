@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -59,7 +58,7 @@ func withRootHint(cmd *cobra.Command) {
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		err := run(cmd, args)
 		if apiclient.IsPermission(err) && !fsAsRoot {
-			return fmt.Errorf("%w\nRun again with --root to act as root (needs manage on the den)", err)
+			return withHint(err, "Run again with --root to act as root (needs manage on the den)")
 		}
 		return err
 	}
@@ -70,8 +69,8 @@ type denFS struct {
 	node, id, name string
 }
 
-func findDenFS(ctx context.Context, c *apiclient.Client, ref string) (denFS, error) {
-	n, b, err := target(ctx, c, ref)
+func findDenFS(ctx context.Context, c *apiclient.Client, ref string, eff apiclient.Effect) (denFS, error) {
+	n, b, err := target(ctx, c, ref, eff)
 	if err != nil {
 		return denFS{}, err
 	}
@@ -124,12 +123,12 @@ func parseFsArg(s string) (cpEndpoint, error) {
 }
 
 // fsTarget parses a den path argument, resolves the den and cleans the path.
-func fsTarget(ctx context.Context, c *apiclient.Client, arg string) (denFS, string, error) {
+func fsTarget(ctx context.Context, c *apiclient.Client, arg string, eff apiclient.Effect) (denFS, string, error) {
 	e, err := parseFsArg(arg)
 	if err != nil {
 		return denFS{}, "", err
 	}
-	b, err := findDenFS(ctx, c, e.den)
+	b, err := findDenFS(ctx, c, e.den, eff)
 	return b, path.Clean(e.path), err
 }
 
@@ -197,7 +196,7 @@ func fsLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			b, p, err := fsTarget(ctx, c, args[0])
+			b, p, err := fsTarget(ctx, c, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -218,16 +217,16 @@ func fsLsCmd() *cobra.Command {
 			}
 			if !long {
 				for _, e := range list.Entries {
-					fmt.Fprintln(out, entryName(e, false))
+					sayln(out, entryName(e, false))
 				}
 				return nil
 			}
-			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "MODE\tOWNER\tSIZE\tMODIFIED\tNAME")
+			tw := newTable(out)
+			tw.row("MODE\tOWNER\tSIZE\tMODIFIED\tNAME")
 			for _, e := range list.Entries {
-				fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", modeString(e), ownerOf(e), e.Size, e.MTime.Local().Format("2006-01-02 15:04"), entryName(e, true))
+				tw.row("%s\t%s\t%d\t%s\t%s", modeString(e), ownerOf(e), e.Size, e.MTime.Local().Format("2006-01-02 15:04"), entryName(e, true))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	cmd.Flags().BoolVarP(&all, "all", "a", false, "also show names that start with a dot")
@@ -247,7 +246,7 @@ func fsStatCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			b, p, err := fsTarget(ctx, c, args[0])
+			b, p, err := fsTarget(ctx, c, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -259,17 +258,17 @@ func fsStatCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(out, st)
 			}
-			tw := tabwriter.NewWriter(out, 0, 4, 1, ' ', 0)
-			fmt.Fprintf(tw, "Path:\t%s\n", b.label(st.Path))
-			fmt.Fprintf(tw, "Type:\t%s\n", st.Type)
-			fmt.Fprintf(tw, "Size:\t%d (%s)\n", st.Size, humanSize(st.Size))
-			fmt.Fprintf(tw, "Mode:\t%s (%s)\n", st.Mode, modeString(st.FileEntry))
-			fmt.Fprintf(tw, "Owner:\t%s (%d:%d)\n", ownerOf(st.FileEntry), st.UID, st.GID)
-			fmt.Fprintf(tw, "Modified:\t%s\n", st.MTime.Local().Format(time.RFC3339))
+			tw := paddedTable(out, 1)
+			tw.row("Path:\t%s", b.label(st.Path))
+			tw.row("Type:\t%s", st.Type)
+			tw.row("Size:\t%d (%s)", st.Size, humanSize(st.Size))
+			tw.row("Mode:\t%s (%s)", st.Mode, modeString(st.FileEntry))
+			tw.row("Owner:\t%s (%d:%d)", ownerOf(st.FileEntry), st.UID, st.GID)
+			tw.row("Modified:\t%s", st.MTime.Local().Format(time.RFC3339))
 			if st.Type == model.FileTypeLink {
-				fmt.Fprintf(tw, "Target:\t%s (%s)\n", st.LinkTarget, dash(st.LinkType))
+				tw.row("Target:\t%s (%s)", st.LinkTarget, dash(st.LinkType))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 }
@@ -287,7 +286,7 @@ func fsMkdirCmd() *cobra.Command {
 				return err
 			}
 			for _, arg := range args {
-				b, p, err := fsTarget(ctx, c, arg)
+				b, p, err := fsTarget(ctx, c, arg, apiclient.EffectOther)
 				if err != nil {
 					return err
 				}
@@ -296,7 +295,7 @@ func fsMkdirCmd() *cobra.Command {
 					return err
 				}
 				if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Made %s\n", b.label(st.Path))
+					say(cmd.OutOrStdout(), "Made %s\n", b.label(st.Path))
 				}
 			}
 			return nil
@@ -357,7 +356,7 @@ func fsMvCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			b, err := findDenFS(ctx, c, src.den)
+			b, err := findDenFS(ctx, c, src.den, apiclient.EffectDestroy)
 			if err != nil {
 				return err
 			}
@@ -368,13 +367,13 @@ func fsMvCmd() *cobra.Command {
 			}
 			st, err := c.MovePath(ctx, b.node, b.id, model.MoveRequest{From: from, To: to, Overwrite: force}, fsAsRoot)
 			if apiclient.IsExists(err) {
-				return fmt.Errorf("%w\nAdd -f to replace it", err)
+				return withHint(err, "Add -f to replace it")
 			}
 			if err != nil {
 				return err
 			}
 			if !cli.json {
-				fmt.Fprintf(cmd.OutOrStdout(), "Moved %s to %s\n", b.label(from), b.label(st.Path))
+				say(cmd.OutOrStdout(), "Moved %s to %s\n", b.label(from), b.label(st.Path))
 			}
 			return nil
 		},
@@ -401,7 +400,7 @@ func fsRmCmd() *cobra.Command {
 				return err
 			}
 			for _, arg := range args {
-				b, p, err := fsTarget(ctx, c, arg)
+				b, p, err := fsTarget(ctx, c, arg, apiclient.EffectDestroy)
 				if err != nil {
 					return err
 				}
@@ -410,12 +409,12 @@ func fsRmCmd() *cobra.Command {
 				case force && apiclient.IsNotFound(err):
 					continue
 				case apiclient.IsNotEmpty(err):
-					return fmt.Errorf("%w\nAdd -r to remove the folder with its content", err)
+					return withHint(err, "Add -r to remove the folder with its content")
 				case err != nil:
 					return err
 				}
 				if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Removed %s\n", b.label(p))
+					say(cmd.OutOrStdout(), "Removed %s\n", b.label(p))
 				}
 			}
 			return nil
@@ -442,7 +441,7 @@ func fsChmodCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			b, p, err := fsTarget(ctx, c, args[1])
+			b, p, err := fsTarget(ctx, c, args[1], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -453,7 +452,7 @@ func fsChmodCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), st)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Mode of %s is %s (%s)\n", b.label(st.Path), st.Mode, modeString(st.FileEntry))
+			say(cmd.OutOrStdout(), "Mode of %s is %s (%s)\n", b.label(st.Path), st.Mode, modeString(st.FileEntry))
 			return nil
 		},
 	}
@@ -471,7 +470,7 @@ func fsDuCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			b, p, err := fsTarget(ctx, c, args[0])
+			b, p, err := fsTarget(ctx, c, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -482,9 +481,9 @@ func fsDuCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), du)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", humanSize(du.Bytes), b.label(du.Path))
+			say(cmd.OutOrStdout(), "%s\t%s\n", humanSize(du.Bytes), b.label(du.Path))
 			if du.Partial {
-				fmt.Fprintln(cmd.ErrOrStderr(), "Some folders could not be read: the size is too small. Add --root to read all of them.")
+				sayln(cmd.ErrOrStderr(), "Some folders could not be read: the size is too small. Add --root to read all of them.")
 			}
 			return nil
 		},
@@ -528,9 +527,9 @@ func denCpCmd() *cobra.Command {
 			switch {
 			case msg == "" || cli.json:
 			case n < 0:
-				fmt.Fprintf(cmd.ErrOrStderr(), "Copied to %s\n", msg)
+				say(cmd.ErrOrStderr(), "Copied to %s\n", msg)
 			default:
-				fmt.Fprintf(cmd.ErrOrStderr(), "Copied %d bytes to %s\n", n, msg)
+				say(cmd.ErrOrStderr(), "Copied %d bytes to %s\n", n, msg)
 			}
 			return nil
 		},
@@ -549,12 +548,12 @@ func runCp(ctx context.Context, c *apiclient.Client, src, dst cpEndpoint, stdin 
 	var sb, db denFS
 	var err error
 	if src.den != "" {
-		if sb, err = findDenFS(ctx, c, src.den); err != nil {
+		if sb, err = findDenFS(ctx, c, src.den, apiclient.EffectOther); err != nil {
 			return 0, "", err
 		}
 	}
 	if dst.den != "" {
-		if db, err = findDenFS(ctx, c, dst.den); err != nil {
+		if db, err = findDenFS(ctx, c, dst.den, apiclient.EffectSend); err != nil {
 			return 0, "", err
 		}
 	}

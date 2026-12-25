@@ -382,7 +382,7 @@ func (c *Client) UpdateDenTags(ctx context.Context, node, den string, tags []str
 	if tags == nil {
 		tags = []string{}
 	}
-	return one[model.Den](ctx, c, http.MethodPatch, "/api/v1/nodes/"+url.PathEscape(node)+"/dens/"+url.PathEscape(den), model.TagsRequest{Tags: &tags})
+	return c.oneDen(ctx, http.MethodPatch, "/api/v1/nodes/"+url.PathEscape(node)+"/dens/"+url.PathEscape(den), model.TagsRequest{Tags: &tags})
 }
 
 // Billing returns the plan, usage and billing state of a team.

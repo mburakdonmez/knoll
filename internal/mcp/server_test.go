@@ -515,7 +515,7 @@ func TestCreateNeedsNodeWhenSeveralCanAndListErrors(t *testing.T) {
 	hub.AddNode(model.NodeSummary{ID: "n3", Ref: "p:t1:n3", Name: "gpu", Online: true, Allowed: []string{"view", "create"}})
 	hub.AddNode(model.NodeSummary{ID: "n4", Ref: "p:t1:n4", Name: "old", Online: false})
 	res := call(t, ctx, cs, "create_den", map[string]any{"kind": "shell"})
-	if !res.IsError || !strings.Contains(text(res), "n1 (laptop), p:t1:n3 (gpu)") || !strings.Contains(text(res), "Give `node`") {
+	if !res.IsError || !strings.Contains(text(res), `n1 ("laptop"), p:t1:n3 ("gpu")`) || !strings.Contains(text(res), "Give `node`") {
 		t.Fatalf("two create nodes need node: %s", text(res))
 	}
 	res = call(t, ctx, cs, "create_den", map[string]any{"kind": "shell", "node": "gpu", "name": "g"})

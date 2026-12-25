@@ -66,7 +66,7 @@ For a TOTP secret, --value chooses what goes in. Plain secrets ignore it.
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.EffectSend)
 			if err != nil {
 				return err
 			}
@@ -188,26 +188,26 @@ func printSecretUse(w io.Writer, den string, res *model.SecretUseResult, now tim
 	what := fmt.Sprintf("secret %s (version %d)", res.Secret, res.Version)
 	switch res.Action {
 	case model.SecretUseClipboard:
-		fmt.Fprintf(w, "Secret %s (version %d): In the den clipboard. Press Ctrl+V in the den.\n", res.Secret, res.Version)
+		say(w, "Secret %s (version %d): In the den clipboard. Press Ctrl+V in the den.\n", res.Secret, res.Version)
 		printSecretUseValue(w, res, now)
 		if res.ClearAt != nil {
-			fmt.Fprintf(w, "Knoll clears the clipboard at %s.\n", secretUseAt(res.ClearAt, now))
+			say(w, "Knoll clears the clipboard at %s.\n", secretUseAt(res.ClearAt, now))
 		} else {
-			fmt.Fprintln(w, "The clipboard keeps the value.")
+			sayln(w, "The clipboard keeps the value.")
 		}
 	case model.SecretUseType:
-		fmt.Fprintf(w, "Typed %s in den %s: %d keys.\n", what, den, res.Keys)
+		say(w, "Typed %s in den %s: %d keys.\n", what, den, res.Keys)
 		printSecretUseValue(w, res, now)
 	default:
-		fmt.Fprintf(w, "Wrote %s to %s in den %s.\n", what, res.Path, den)
+		say(w, "Wrote %s to %s in den %s.\n", what, res.Path, den)
 		printSecretUseValue(w, res, now)
-		fmt.Fprintf(w, "Mode %s, owner %s.\n", res.Mode, res.Owner)
+		say(w, "Mode %s, owner %s.\n", res.Mode, res.Owner)
 		if res.DeleteAt != nil {
-			fmt.Fprintf(w, "Knoll deletes the file at %s.\n", secretUseAt(res.DeleteAt, now))
+			say(w, "Knoll deletes the file at %s.\n", secretUseAt(res.DeleteAt, now))
 		} else {
-			fmt.Fprintln(w, "The file stays until you delete it.")
+			sayln(w, "The file stays until you delete it.")
 		}
-		fmt.Fprintf(w, "Use it in the den:\n  export %s=\"$(cat %s)\"\n", secretEnvName(res.Secret), res.Path)
+		say(w, "Use it in the den:\n  export %s=\"$(cat %s)\"\n", secretEnvName(res.Secret), res.Path)
 	}
 }
 
@@ -216,11 +216,11 @@ func printSecretUseValue(w io.Writer, res *model.SecretUseResult, now time.Time)
 	switch res.Value {
 	case model.SecretValueOTP:
 		if res.ExpiresAt != nil {
-			fmt.Fprintf(w, "Value: code, expires in %d s.\n", int(res.ExpiresAt.Sub(now).Round(time.Second)/time.Second))
+			say(w, "Value: code, expires in %d s.\n", int(res.ExpiresAt.Sub(now).Round(time.Second)/time.Second))
 		} else {
-			fmt.Fprintln(w, "Value: code.")
+			sayln(w, "Value: code.")
 		}
 	case model.SecretValueSecret:
-		fmt.Fprintln(w, "Value: secret (the otpauth URI).")
+		sayln(w, "Value: secret (the otpauth URI).")
 	}
 }

@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -139,23 +140,26 @@ func (h *Hub) profileStates(ctx context.Context) ([]profileState, error) {
 	return out, nil
 }
 
-// relayNodes lists the nodes of every valid profile and team. A profile
-// whose relay fails is skipped.
-func (h *Hub) relayNodes(ctx context.Context) []model.NodeSummary {
+// relayNodes lists the nodes of every valid profile and team. A profile or
+// a team whose list fails is in missing, which is never nil.
+func (h *Hub) relayNodes(ctx context.Context) (out []model.NodeSummary, missing []model.MissingNodes) {
+	missing = []model.MissingNodes{}
 	states, err := h.profileStates(ctx)
 	if err != nil {
 		h.log.Warn("read profiles", "err", err)
-		return nil
+		return nil, append(missing, model.MissingNodes{Ref: model.AllProfiles, Profile: model.AllProfiles, Error: err.Error()})
 	}
 	type job struct {
 		entry profiles.Entry
 		team  model.Team
 		nodes []model.NodeSummary
+		err   error
 	}
 	var jobs []*job
 	for _, st := range states {
 		if st.err != nil {
 			h.log.Warn("profile is not usable", "profile", st.entry.Name, "err", st.err)
+			missing = append(missing, model.MissingNodes{Ref: st.entry.Name, Profile: st.entry.Name, Error: missingError(st.err)})
 			continue
 		}
 		for _, t := range st.me.Teams {
@@ -167,30 +171,40 @@ func (h *Hub) relayNodes(ctx context.Context) []model.NodeSummary {
 		wg.Go(func() {
 			api, err := h.api(j.entry.RelayURL, j.entry.Session)
 			if err != nil {
+				j.err = err
 				return
 			}
 			cctx, cancel := context.WithTimeout(ctx, relayTimeout)
 			defer cancel()
-			nodes, err := api.WithTeam(j.team.ID).Nodes(cctx)
-			if err != nil {
-				h.log.Warn("list team nodes", "profile", j.entry.Name, "team", j.team.ID, "err", err)
-				return
+			if j.nodes, j.err = api.WithTeam(j.team.ID).Nodes(cctx); j.err != nil {
+				h.log.Warn("list team nodes", "profile", j.entry.Name, "team", j.team.ID, "err", j.err)
 			}
-			j.nodes = nodes
 		})
 	}
 	wg.Wait()
-	var out []model.NodeSummary
 	for _, j := range jobs {
+		if j.err != nil {
+			missing = append(missing, model.MissingNodes{Ref: j.entry.Name + ":" + j.team.ID, Profile: j.entry.Name,
+				TeamID: j.team.ID, TeamName: j.team.Name, Error: missingError(j.err)})
+			continue
+		}
 		for _, n := range j.nodes {
 			n.Ref = NodeRef(j.entry.Name, j.team.ID, n.ID)
 			n.Profile, n.TeamID, n.TeamName = j.entry.Name, j.team.ID, j.team.Name
 			n.Local = false
-			n.Via = "relay"
+			n.Via, n.Link = "relay", ""
 			out = append(out, n)
 		}
 	}
-	return out
+	return out, missing
+}
+
+// missingError is the short text of a relay error in model.MissingNodes.
+func missingError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Sprintf("the relay did not answer in %s", relayTimeout)
+	}
+	return listError(err, 0)
 }
 
 func (h *Hub) handleProfiles(w http.ResponseWriter, r *http.Request) {

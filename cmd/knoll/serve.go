@@ -188,7 +188,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	cfg.HubStuck = func(s *server.Server, dump string) {
-		fmt.Fprintf(cmd.ErrOrStderr(), "knoll: the local listener %s stopped answering; goroutine dump: %s. Exiting with code %d, so a service manager starts Knoll again.\n",
+		say(cmd.ErrOrStderr(), "knoll: the local listener %s stopped answering; goroutine dump: %s. Exiting with code %d, so a service manager starts Knoll again.\n",
 			s.LocalURL(), dump, exitHubStuck)
 		closeWithin(s, 15*time.Second)
 		os.Exit(exitHubStuck)
@@ -198,23 +198,23 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Knoll %s is running at %s\n", buildinfo.Version, s.LocalURL())
+	say(out, "Knoll %s is running at %s\n", buildinfo.Version, s.LocalURL())
 	if addr := s.RelayAddr(); addr != "" {
-		fmt.Fprintf(out, "Relay host listens on %s\n", addr)
+		say(out, "Relay host listens on %s\n", addr)
 	}
 	if code := s.RelaySetupCode(); code != "" {
-		fmt.Fprintf(out, "The relay has no owner yet. Owner setup code: %s\n", code)
-		fmt.Fprintln(out, "The owner account (the first account, or the --owner-email account) must give this code. It is also in", s.RelaySetupCodeFile())
+		say(out, "The relay has no owner yet. Owner setup code: %s\n", code)
+		sayln(out, "The owner account (the first account, or the --owner-email account) must give this code. It is also in", s.RelaySetupCodeFile())
 	}
-	fmt.Fprintln(out, "Open the UI: knoll ui --open")
+	sayln(out, "Open the UI: knoll ui --open")
 	select {
 	case <-cmd.Context().Done():
-		fmt.Fprintln(out, "Stopping")
+		sayln(out, "Stopping")
 		return s.Close()
 	case l := <-restart:
-		fmt.Fprintln(out, "Restarting into the new version")
+		sayln(out, "Restarting into the new version")
 		if err := s.Close(); err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), "knoll: close:", err)
+			sayln(cmd.ErrOrStderr(), "knoll: close:", err)
 		}
 		if service != "" {
 			return restartService(svcRestart)
@@ -352,7 +352,7 @@ func runUI(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("no running `knoll serve` for %s: start it first", home)
 	}
 	u := api.url + "/#token=" + api.token
-	fmt.Fprintln(cmd.OutOrStdout(), u)
+	sayln(cmd.OutOrStdout(), u)
 	if open, _ := cmd.Flags().GetBool("open"); open {
 		return openBrowser(u)
 	}

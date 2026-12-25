@@ -58,7 +58,7 @@ A command goes to the first target that applies:
 2. A running local Knoll (the desktop app or `knoll serve`). It sees the local node and the nodes of all profiles.
 3. The relay of the current profile.
 
-Select an account with `--profile NAME` and a team with `--team TEAM`. To see them:
+Select an account with `--profile NAME` and a team with `--team TEAM`. If several teams have the slug or name, the command stops and lists the team ids. Use the id, with `--profile` when you have profiles on several relays. With `--url` to a running local Knoll, a profile has no effect: use a node ref in `--node`, and no `--team`. To see the profiles and teams:
 
 ```sh
 knoll profile ls --json

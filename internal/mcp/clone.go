@@ -39,7 +39,7 @@ type cloneResult struct {
 
 func cloneDen(ctx context.Context, t *apiclient.Target, in cloneInput) (*sdk.CallToolResult, any, error) {
 	c := t.Client
-	src, b, dst, err := c.CloneEnds(ctx, in.Node, in.Den, in.ToNode)
+	src, b, dst, err := c.CloneEnds(ctx, in.Node, in.Den, in.ToNode, in.Live, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,7 +58,7 @@ func cloneDen(ctx context.Context, t *apiclient.Target, in cloneInput) (*sdk.Cal
 	if in.Wait != nil && !*in.Wait {
 		out, err := jsonResult(cloneResult{Job: res.Job, Clone: viewOf(&res.Clone, dst)})
 		if err == nil {
-			out.Content = append(out.Content, &sdk.TextContent{Text: "The clone job runs. Call list_jobs with node " + apiclient.NodeRef(src) + " to follow it. " + cloneNote})
+			out.Content = append(out.Content, &sdk.TextContent{Text: "The clone job runs. Call list_jobs with node " + model.CommandArg(apiclient.NodeRef(src), "<ref>") + " to follow it. " + cloneNote})
 		}
 		return out, nil, err
 	}
@@ -88,19 +88,20 @@ func cloneDen(ctx context.Context, t *apiclient.Target, in cloneInput) (*sdk.Cal
 
 // cloneBlocked names each blocker of a plan and the call that fixes it.
 func cloneBlocked(b *model.Den, dst *model.NodeSummary, blockers []model.CloneProblem) error {
-	ref := apiclient.NodeRef(dst)
+	ref := model.CommandArg(apiclient.NodeRef(dst), "<ref>")
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "den %s cannot be cloned; nothing was changed:", b.Name)
 	for _, p := range blockers {
+		engine := model.CommandArg(p.Engine, "<runtime>")
 		fmt.Fprintf(&sb, "\n- %s: %s", p.Code, p.Message)
 		switch p.Code {
 		case model.CloneProblemImageMissing:
-			fmt.Fprintf(&sb, ". Call prepare_node with node %q, runtime %q, images [%q], then clone_den again", ref, p.Engine, p.Kind)
+			fmt.Fprintf(&sb, ". Call prepare_node with node %q, runtime %q, images [%q], then clone_den again", ref, engine, model.CommandArg(string(p.Kind), "<kind>"))
 		case model.CloneProblemEngineNotReady:
 			if p.Engine == "" {
 				fmt.Fprintf(&sb, ". Call prepare_node with node %q, then clone_den again", ref)
 			} else {
-				fmt.Fprintf(&sb, ". Call prepare_node with node %q and runtime %q, then clone_den again", ref, p.Engine)
+				fmt.Fprintf(&sb, ". Call prepare_node with node %q and runtime %q, then clone_den again", ref, engine)
 			}
 		case model.CloneProblemArchMismatch:
 			sb.WriteString(`. Call clone_den with root_fs "drop" to copy only /home/knoll`)

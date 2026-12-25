@@ -851,7 +851,8 @@ func (h *Hub) selfJSON(ctx context.Context, method, path string, in, out any) er
 
 // upgradeAllPlan reads every node, relay and this machine, and plans an upgrade of all.
 func (h *Hub) upgradeAllPlan(ctx context.Context) []model.UpgradeAllTarget {
-	in := planInput{nodes: h.nodeList(ctx)}
+	var in planInput
+	in.nodes, _ = h.nodeList(ctx)
 	in.localID, _ = h.b.LocalNode()
 	for _, n := range in.nodes {
 		if n.Via == "local" {

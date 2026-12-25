@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -80,7 +81,7 @@ func nodePrepareCmd() *cobra.Command {
 				return err
 			}
 			if !cli.json {
-				fmt.Fprintf(cmd.OutOrStdout(), "Node %s is prepared: runtime %s, %s.\n", n.Name, target, kindNames(kinds))
+				say(cmd.OutOrStdout(), "Node %s is prepared: runtime %s, %s.\n", n.Name, target, kindNames(kinds))
 			}
 			return nil
 		},
@@ -132,7 +133,7 @@ func queuePrepare(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, 
 			}
 		}
 		if why, missing := releaseMissing(imgs, req.Images); missing {
-			return nil, fmt.Errorf("release images are not available: %s\nBuild them on the node instead: %s", why, buildLine)
+			return nil, withHint(errors.New("release images are not available: "+why), "Build them on the node instead: %s", buildLine)
 		}
 		if need := downloads(imgs, req.Images); !yes && len(need) > 0 {
 			q := fmt.Sprintf("Download %s to runtime %s of node %s?", strings.Join(need, " and "), engine, n.Name)
@@ -144,7 +145,7 @@ func queuePrepare(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, 
 	res, err := c.Prepare(ctx, node, req)
 	if err != nil {
 		if source == model.ImageSourceRelease && (apiclient.IsBadRequest(err) || apiclient.IsConflict(err)) && strings.Contains(err.Error(), "release") {
-			return nil, fmt.Errorf("%w\nBuild them on the node instead: %s", err, buildLine)
+			return nil, withHint(err, "Build them on the node instead: %s", buildLine)
 		}
 		return nil, err
 	}
@@ -191,7 +192,7 @@ func printNothingToDo(cmd *cobra.Command, msg string) error {
 	if cli.json {
 		return printJSON(cmd.OutOrStdout(), []model.Job{})
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), msg)
+	sayln(cmd.OutOrStdout(), msg)
 	return nil
 }
 

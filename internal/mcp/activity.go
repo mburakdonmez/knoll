@@ -118,7 +118,7 @@ func getDenActivity(ctx context.Context, c *apiclient.Client, in activityInput) 
 			q.Groups = append(q.Groups, g)
 		}
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}

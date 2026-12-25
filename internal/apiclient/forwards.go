@@ -1,6 +1,7 @@
 package apiclient
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mburakdonmez/knoll/internal/entrance"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
 const forwardsPath = "/api/v1/local/forwards"
@@ -189,28 +191,117 @@ func (s *ForwardSet) Remove(ctx context.Context, e model.Entrance) error {
 	return s.c.DeleteForward(ctx, e.ID)
 }
 
-// Find returns the entrance with ref or id, or the only one whose id starts with id.
+// Find returns the entrance with ref id, else the only one whose id is id or starts with id.
+// A node chooses the ids of its entrances, so an equal id does not win over a longer one.
+// When only an id found it, a warning names the entrance and the nodes that did not answer.
 func (s *ForwardSet) Find(ctx context.Context, id string) (*model.Entrance, error) {
+	if id == "" { // it is the start of each id
+		return nil, &Error{Status: http.StatusBadRequest, Code: model.ErrBadRequest, Message: "the id of the forward is empty"}
+	}
 	all, err := s.List(ctx, EntranceFilter{})
 	if err != nil {
 		return nil, err
 	}
 	var found []model.Entrance
 	for _, e := range all.Entrances {
-		if e.Ref == id || e.ID == id {
+		if e.Ref == id {
 			return s.named(ctx, e), nil
 		}
 		if strings.HasPrefix(e.ID, id) {
 			found = append(found, e)
 		}
 	}
+	if len(found) > 1 {
+		found = s.oncePerRelay(ctx, found)
+	}
 	switch len(found) {
 	case 0:
 		return nil, &Error{Status: http.StatusNotFound, Code: model.ErrNotFound, Message: "no forward " + id}
 	case 1:
+		if len(all.Errors) > 0 {
+			warnf(ctx, "this command uses forward %s. These did not answer and can have a forward with the same id: %s",
+				shownRef(found[0].Ref), entranceErrors(all.Errors))
+		}
 		return s.named(ctx, found[0]), nil
 	}
-	return nil, &Error{Status: http.StatusBadRequest, Code: model.ErrBadRequest, Message: fmt.Sprintf("forward %s is not unique: give more of the id", id)}
+	refs := make([]string, len(found))
+	give := "give more of the id, or a full ref"
+	for i, e := range found {
+		refs[i] = model.CommandArg(e.Ref, "a forward whose ref is not safe in a command (use the UI)")
+		if e.ID == id {
+			give = "give a full ref"
+		}
+	}
+	return nil, &Error{Status: http.StatusBadRequest, Code: model.ErrBadRequest,
+		Message: fmt.Sprintf("forward %s is not unique: %s: %s", id, give, strings.Join(refs, ", "))}
+}
+
+// oncePerRelay keeps the first of the entries that are one entrance: a relay entrance shows
+// one time for each profile that signs in to its relay and team.
+func (s *ForwardSet) oncePerRelay(ctx context.Context, es []model.Entrance) []model.Entrance {
+	ps, err := s.c.Profiles(ctx)
+	if err != nil {
+		return es // a relay, which has no profiles and shows each entrance one time
+	}
+	relays := make(map[string]string, len(ps))
+	for _, p := range ps {
+		relays[p.Name] = tunnel.RelayKey(p.RelayURL)
+	}
+	seen := map[string]bool{}
+	return slices.DeleteFunc(es, func(e model.Entrance) bool {
+		ref, ok := strings.CutPrefix(e.Ref, "r:")
+		if !ok {
+			return false
+		}
+		profile, ok := strings.CutSuffix(ref, ":"+e.TeamID+":"+e.ID)
+		if !ok || relays[profile] == "" {
+			return false
+		}
+		key := relays[profile] + "\x00" + e.TeamID + "\x00" + e.ID
+		dup := seen[key]
+		seen[key] = true
+		return dup
+	})
+}
+
+// entranceErrors names the places whose entrances are not in a list, as missingText.
+func entranceErrors(errs []model.EntranceListError) string {
+	out := make([]string, len(errs))
+	for i, e := range errs {
+		m, ok := missingPlace(e)
+		switch {
+		case e.Profile != "":
+			out[i] = missingName(m) + ": " + missingReason(m)
+			continue
+		case ok:
+			out[i] = missingName(m)
+		default:
+			out[i] = "node " + nameAndRef(e.Name, e.Where)
+		}
+		out[i] += ": " + cmp.Or(failReason(e.Error), "an error")
+	}
+	return strings.Join(out, "; ")
+}
+
+// missingPlace is the profile or the team that e is about; ok is false for a node.
+func missingPlace(e model.EntranceListError) (m model.MissingNodes, ok bool) {
+	if e.Profile != "" { // a model.MissingNodes
+		m = model.MissingNodes{Profile: e.Profile, TeamName: e.Name}
+		if team, ok := strings.CutPrefix(e.Where, e.Profile+":"); ok {
+			m.TeamID = team
+		}
+		return m, true
+	}
+	profile, team, ok := strings.Cut(e.Where, " ") // the relay entrances of a team
+	return model.MissingNodes{Profile: profile, TeamID: team, TeamName: e.Name}, ok
+}
+
+// EntranceErrorPlace names the place of e as the error lines of the den list do.
+func EntranceErrorPlace(e model.EntranceListError) string {
+	if m, ok := missingPlace(e); ok {
+		return m.Name()
+	}
+	return fmt.Sprintf("node %s (%s)", e.Name, e.Where)
 }
 
 // named fills the den name of a relay entrance, which has only the den id:

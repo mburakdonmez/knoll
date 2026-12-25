@@ -13,9 +13,9 @@ func TestMetricsCalls(t *testing.T) {
 	hub, c := recordHub(t)
 	hub.AddNode(model.NodeSummary{ID: "n2", Name: "away", Online: false})
 	hub.SetNodeUsage("n1", model.NodeUsage{CPUs: 8, CPU: 1.5})
-	hub.SetDenUsage("desk", model.DenUsage{CPU: 0.5, Memory: 1 << 20})
-	hub.SetHistory("desk", model.MetricHistory{Step: 10, Points: []model.MetricPoint{{CPU: 0.25}}})
-	hub.SetProcesses("desk", model.ProcessList{Total: 3, Processes: []model.ProcessUsage{{PID: 1}, {PID: 2}, {PID: 3}}})
+	hub.SetDenUsage(deskID, model.DenUsage{CPU: 0.5, Memory: 1 << 20})
+	hub.SetHistory(deskID, model.MetricHistory{Step: 10, Points: []model.MetricPoint{{CPU: 0.25}}})
+	hub.SetProcesses(deskID, model.ProcessList{Total: 3, Processes: []model.ProcessUsage{{PID: 1}, {PID: 2}, {PID: 3}}})
 	ctx := ctx(t)
 
 	list, err := c.MetricsCurrent(ctx, "")
@@ -30,8 +30,8 @@ func TestMetricsCalls(t *testing.T) {
 		t.Fatalf("node current: %+v %v", cur, err)
 	}
 	to := time.Unix(1_800_000_000, 0)
-	h, err := c.DenMetricsHistory(ctx, "n1", "desk", to.Add(-time.Hour), to, 10)
-	if err != nil || h.DenID != "desk" || len(h.Points) != 1 {
+	h, err := c.DenMetricsHistory(ctx, "n1", deskID, to.Add(-time.Hour), to, 10)
+	if err != nil || h.DenID != deskID || len(h.Points) != 1 {
 		t.Fatalf("history: %+v %v", h, err)
 	}
 	if _, err := c.NodeMetricsHistory(ctx, "n1", time.Time{}, time.Time{}, 0); err != nil {
@@ -41,7 +41,7 @@ func TestMetricsCalls(t *testing.T) {
 	if len(q) != 2 || q[0] != "from=1799996400&step=10&to=1800000000" || q[1] != "" {
 		t.Fatalf("queries %q", q)
 	}
-	p, err := c.DenProcesses(ctx, "n1", "desk", 2)
+	p, err := c.DenProcesses(ctx, "n1", deskID, 2)
 	if err != nil || p.Total != 3 || len(p.Processes) != 2 {
 		t.Fatalf("processes: %+v %v", p, err)
 	}
@@ -55,10 +55,10 @@ func TestMetricsOnOldNodeNeedsUpgrade(t *testing.T) {
 		"current": func() error { _, err := c.NodeMetricsCurrent(ctx, "n1"); return err },
 		"node":    func() error { _, err := c.NodeMetricsHistory(ctx, "n1", time.Time{}, time.Time{}, 0); return err },
 		"den": func() error {
-			_, err := c.DenMetricsHistory(ctx, "n1", "desk", time.Time{}, time.Time{}, 0)
+			_, err := c.DenMetricsHistory(ctx, "n1", deskID, time.Time{}, time.Time{}, 0)
 			return err
 		},
-		"processes": func() error { _, err := c.DenProcesses(ctx, "n1", "desk", 0); return err },
+		"processes": func() error { _, err := c.DenProcesses(ctx, "n1", deskID, 0); return err },
 	}
 	for name, call := range calls {
 		if err := call(); !apiclient.IsNeedsUpgrade(err) || !strings.Contains(err.Error(), "metrics needs Knoll v0.2.15") {

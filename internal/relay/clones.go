@@ -146,6 +146,9 @@ func (cs *cloneStart) answered(ctx context.Context, resp *http.Response) error {
 		cs.rl.log.Warn("clone answer without a clone id", "node", cs.node, "den", cs.den, "err", err)
 		return nil
 	}
+	if !out.Clone.Valid() {
+		return errInvalidDen
+	}
 	cs.rl.recordClone(ctx, cs.team, cs.node, out.Clone.ID, cs.user, cs.tags)
 	return nil
 }

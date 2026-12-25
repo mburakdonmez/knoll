@@ -301,7 +301,8 @@ type NodeSummary struct {
 	Arch     string    `json:"arch"`
 	Online   bool      `json:"online"`
 	Local    bool      `json:"local"`
-	Via      string    `json:"via"` // "local", "relay" or "self" (this node through a relay)
+	Via      string    `json:"via"`            // "local", "relay" or "self" (this node through a relay)
+	Link     string    `json:"link,omitempty"` // local hub: the id of the link that proves via "self" ("host": the relay in its process)
 	LastSeen time.Time `json:"last_seen,omitempty"`
 	// Same meaning as the NodeInfo fields of the same names (relay: only
 	// while the node is online).
@@ -352,11 +353,51 @@ func (s *NodeSummary) Normalize() {
 	}
 }
 
+// NodeList is GET /api/v1/nodes?missing=true of a local hub: the nodes, and what
+// is not in the list. Hubs before 0.3.2 and relays answer only the nodes, as an array.
+type NodeList struct {
+	Nodes   []NodeSummary  `json:"nodes"`
+	Missing []MissingNodes `json:"missing"`
+}
+
+// MissingNodes is a relay profile, or one team of it, whose nodes a local hub
+// could not list.
+type MissingNodes struct {
+	Ref      string `json:"ref"` // "<profile>" or "<profile>:<team id>"
+	Profile  string `json:"profile"`
+	TeamID   string `json:"team_id,omitempty"` // "": every team of the profile
+	TeamName string `json:"team_name,omitempty"`
+	Error    string `json:"error"`
+}
+
+// AllProfiles is the Ref and the Profile of a MissingNodes when no profile is known: the
+// hub could not read its profiles, or did not tell them.
+const AllProfiles = "(all)"
+
+// Name is what lists and errors show of m.
+func (m MissingNodes) Name() string {
+	if m.Profile == AllProfiles {
+		return "all profiles"
+	}
+	if m.TeamID == "" {
+		return "profile " + m.Profile
+	}
+	name := m.TeamName
+	if name == "" {
+		name = m.TeamID
+	}
+	return "team " + name + " of profile " + m.Profile
+}
+
 // DenList is GET /api/v1/dens: the dens of every node the caller
 // sees, and one error for each node that did not answer.
 type DenList struct {
 	Dens   []DenEntry     `json:"dens"`
 	Errors []DenListError `json:"errors"`
+	// Missing are the profiles and teams whose nodes are not in the list (local
+	// hub only). Without ?node= they are in Errors too. Nil: the server does not
+	// tell (a relay, or a hub before 0.3.2).
+	Missing []MissingNodes `json:"missing,omitzero"`
 }
 
 // DenEntry is one den with the node it runs on. NodeRef is the
@@ -373,11 +414,16 @@ type DenEntry struct {
 	Via      string `json:"via"` // as NodeSummary.Via
 }
 
-// DenListError is a node whose dens GET /api/v1/dens could not list.
+// DenListError is a node whose dens GET /api/v1/dens could not list, or a
+// MissingNodes of the list (NodeRef and NodeName are then its Ref and Name).
 type DenListError struct {
 	NodeRef  string `json:"node_ref"`
 	NodeName string `json:"node_name"`
 	Error    string `json:"error"`
+	// Profile is set for a MissingNodes: there is no node with this NodeRef.
+	Profile string `json:"profile,omitempty"`
+	// Listed: the node answered and its other dens are in the list (InvalidDen).
+	Listed bool `json:"listed,omitempty"`
 }
 
 // Me is GET /api/v1/me. Relay context: the user, their teams and the

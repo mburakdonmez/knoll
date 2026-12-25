@@ -63,8 +63,8 @@ func TestImportNextCommands(t *testing.T) {
 		cli = clientFlags{token: "s3cret", url: "http://ann:hunter2@127.0.0.1:7000", home: "/srv/my knoll"}
 		t.Cleanup(func() { cli = clientFlags{} })
 		im := &importer{goos: goos, file: "-dev%.den.tar.zst"}
-		im.addLinks([]model.NodeLink{{RelayURL: "http://relay.example.com", TeamID: "t1", TeamName: "Acme"}})
-		_, err := im.problem(im.teams[0])
+		im.AddLinks([]model.NodeLink{{RelayURL: "http://relay.example.com", TeamID: "t1", TeamName: "Acme"}})
+		_, err := im.problem(im.Teams[0])
 		if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "hunter2") {
 			t.Fatalf("the error shows the token or the password: %v", err)
 		}
@@ -75,7 +75,7 @@ func TestImportNextCommands(t *testing.T) {
 	for goos, want := range map[string][]string{
 		"linux": {
 			"\n  KNOLL_PROFILE= knoll login --relay http://relay.example.com --home '/srv/my knoll' --insecure-relay\n",
-			"\n  KNOLL_PROFILE= knoll den import './-dev%.den.tar.zst' --home '/srv/my knoll' --url http://127.0.0.1:7000 --team t1\n",
+			"\n  knoll den import './-dev%.den.tar.zst' --home '/srv/my knoll' --url http://127.0.0.1:7000 --team t1\n",
 		},
 		"windows": {
 			"\n  knoll login --relay http://relay.example.com --home \"/srv/my knoll\" --insecure-relay\n",

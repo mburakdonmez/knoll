@@ -195,7 +195,7 @@ func attachSecret(ctx context.Context, c *apiclient.Client, in attachSecretInput
 	if (in.Env == "") == (in.File == "") {
 		return nil, nil, errors.New("give env or file, not both and not neither")
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -263,7 +263,7 @@ func useSecret(ctx context.Context, c *apiclient.Client, in useSecretInput) (*sd
 	if in.ClearAfterSec != 0 && in.Action != model.SecretUseClipboard {
 		return nil, nil, errors.New("clear_after_sec works only with action clipboard")
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}

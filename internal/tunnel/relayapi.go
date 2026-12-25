@@ -66,17 +66,23 @@ func apiError(resp *http.Response) error {
 }
 
 func (a *API) do(ctx context.Context, method, path string, in, out any) error {
+	_, err := a.doHeader(ctx, method, path, in, out)
+	return err
+}
+
+// doHeader is do that also returns the header of a 2xx answer.
+func (a *API) doHeader(ctx context.Context, method, path string, in, out any) (http.Header, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, a.BaseURL+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -93,20 +99,20 @@ func (a *API) do(ctx context.Context, method, path string, in, out any) error {
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("relay %s: %w", a.BaseURL, err)
+		return nil, fmt.Errorf("relay %s: %w", a.BaseURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return apiError(resp)
+		return nil, apiError(resp)
 	}
 	if out == nil {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil
+		return resp.Header, nil
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
-		return fmt.Errorf("relay %s %s: decode: %w", method, path, err)
+		return nil, fmt.Errorf("relay %s %s: decode: %w", method, path, err)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 // Info is GET /api/v1/relay/info.
@@ -165,16 +171,27 @@ func (a *API) Nodes(ctx context.Context) ([]model.NodeSummary, error) {
 
 // NodeDens lists the dens of one node of the current team that the
 // caller may view.
-func (a *API) NodeDens(ctx context.Context, nodeID string) ([]model.Den, error) {
-	var v []model.Den
-	return v, a.do(ctx, http.MethodGet, "/api/v1/nodes/"+url.PathEscape(nodeID)+"/api/v1/dens", nil, &v)
+// problem is model.InvalidDen when the relay left out dens that are not valid.
+func (a *API) NodeDens(ctx context.Context, nodeID string) (v []model.Den, problem string, err error) {
+	problem, err = a.nodeList(ctx, nodeID, "/api/v1/dens", &v)
+	return v, problem, err
+}
+
+// nodeList reads path of one node into out.
+func (a *API) nodeList(ctx context.Context, nodeID, path string, out any) (problem string, err error) {
+	h, err := a.doHeader(ctx, http.MethodGet, "/api/v1/nodes/"+url.PathEscape(nodeID)+path, nil, out)
+	if h.Get(model.InvalidDensHeader) != "" {
+		problem = model.InvalidDen
+	}
+	return problem, err
 }
 
 // NodeMetricsCurrent is GET /api/v1/metrics/current of one node of the
 // current team, with the dens the caller may view.
-func (a *API) NodeMetricsCurrent(ctx context.Context, nodeID string) (model.MetricsCurrent, error) {
-	var v model.MetricsCurrent
-	return v, a.do(ctx, http.MethodGet, "/api/v1/nodes/"+url.PathEscape(nodeID)+"/api/v1/metrics/current", nil, &v)
+// problem: see NodeDens.
+func (a *API) NodeMetricsCurrent(ctx context.Context, nodeID string) (v model.MetricsCurrent, problem string, err error) {
+	problem, err = a.nodeList(ctx, nodeID, "/api/v1/metrics/current", &v)
+	return v, problem, err
 }
 
 // Me describes the caller, their teams and the current team.

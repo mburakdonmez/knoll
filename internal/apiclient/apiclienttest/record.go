@@ -245,7 +245,7 @@ func (h *Hub) newRecording(where string, b *model.Den, o model.RecordOptions, fi
 	h.rec.next++
 	now := time.Now().UTC()
 	rec := &model.Recording{
-		ID: fmt.Sprintf("%s%012x", model.RecordingIDPrefix, h.rec.next), Where: where,
+		ID: fmt.Sprintf("%s%012x", model.RecordingIDPrefix, h.rec.next) + h.idSuffix, Where: where,
 		NodeID: b.NodeID, DenID: b.ID, DenName: b.Name, State: model.RecordingRunning,
 		RecordOptions: o, Path: file, Parts: []model.RecordingPart{{Path: file, StartedAt: now}},
 		Width: ScreenWidth, Height: ScreenHeight, StartedAt: now,

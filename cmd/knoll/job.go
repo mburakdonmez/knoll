@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -62,7 +61,7 @@ func jobLsCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), emptyIfNil(jobs))
 			}
 			if len(jobs) == 0 {
-				fmt.Fprintf(cmd.OutOrStdout(), "Node %s has no jobs.\n", n.Name)
+				say(cmd.OutOrStdout(), "Node %s has no jobs.\n", n.Name)
 				return nil
 			}
 			printJobs(cmd.OutOrStdout(), jobs)
@@ -98,7 +97,7 @@ func jobActionCmd(action string) *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), j)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s: job %s (%s) on node %s.\n", done, j.ID, j.Title, n.Name)
+			say(cmd.OutOrStdout(), "%s: job %s (%s) on node %s.\n", done, j.ID, j.Title, n.Name)
 			return nil
 		},
 	}
@@ -109,13 +108,13 @@ func clientAndNode(ctx context.Context) (*apiclient.Client, *model.NodeSummary, 
 	if err != nil {
 		return nil, nil, err
 	}
-	n, err := c.ResolveNode(ctx, cli.node)
+	n, err := c.ResolveNode(ctx, cli.node, apiclient.EffectOther)
 	return c, n, err
 }
 
 func printJobs(out io.Writer, jobs []model.Job) {
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tTITLE\tPROGRESS\tAGE")
+	tw := newTable(out)
+	tw.row("ID\tSTATE\tTITLE\tPROGRESS\tAGE")
 	for _, j := range jobs {
 		progress := jobProgressText(j.Progress, false)
 		if j.State == model.JobFailed {
@@ -124,9 +123,9 @@ func printJobs(out io.Writer, jobs []model.Job) {
 		if j.State == model.JobDone {
 			progress = ""
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", j.ID, j.State, j.Title, dash(progress), age(j.CreatedAt))
+		tw.row("%s\t%s\t%s\t%s\t%s", j.ID, j.State, j.Title, dash(progress), age(j.CreatedAt))
 	}
-	_ = tw.Flush()
+	_ = tw.flush()
 }
 
 // jobProgressText is percent, "Step N/M" (full: the whole build step), MB done/total and speed, and time left.
@@ -193,10 +192,10 @@ func newJobsPrinter(cmd *cobra.Command) *jobsPrinter {
 func (p *jobsPrinter) show(jobs []model.Job) {
 	if p.tty {
 		if p.drawn > 0 {
-			fmt.Fprintf(p.w, "\033[%dA", p.drawn)
+			say(p.w, "\033[%dA", p.drawn)
 		}
 		for _, j := range jobs {
-			fmt.Fprintf(p.w, "\r\033[K%s\n", jobLine(j))
+			say(p.w, "\r\033[K%s\n", jobLine(j))
 		}
 		p.drawn = len(jobs)
 		return
@@ -209,7 +208,7 @@ func (p *jobsPrinter) show(jobs []model.Job) {
 		}
 		if p.keys[j.ID] != key {
 			p.keys[j.ID] = key
-			fmt.Fprintln(p.w, jobLine(j))
+			sayln(p.w, jobLine(j))
 		}
 	}
 }
@@ -239,12 +238,12 @@ func followJobs(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, n 
 	}
 	stderr := cmd.ErrOrStderr()
 	if timedOut {
-		fmt.Fprintf(stderr, "The jobs did not end in %s.\n", timeout)
+		say(stderr, "The jobs did not end in %s.\n", timeout)
 	}
-	fmt.Fprintf(stderr, "The jobs go on in the background. Follow them with: knoll job ls%s\nCancel them with:\n", nodeFlag())
+	say(stderr, "The jobs go on in the background. Follow them with: knoll job ls%s\nCancel them with:\n", nodeFlag())
 	for _, j := range last {
 		if !apiclient.JobEnded(j.State) {
-			fmt.Fprintf(stderr, "  knoll job cancel %s%s\n", j.ID, nodeFlag())
+			say(stderr, "  knoll job cancel %s%s\n", model.CommandArg(j.ID, "<job id>"), nodeFlag())
 		}
 	}
 	if timedOut {
@@ -260,9 +259,9 @@ func printQueued(cmd *cobra.Command, jobs []model.Job) error {
 	}
 	out := cmd.OutOrStdout()
 	for _, j := range jobs {
-		fmt.Fprintf(out, "Queued job %s: %s\n", j.ID, j.Title)
+		say(out, "Queued job %s: %s\n", j.ID, j.Title)
 	}
-	fmt.Fprintf(out, "Follow them with: knoll job ls%s\n", nodeFlag())
+	say(out, "Follow them with: knoll job ls%s\n", nodeFlag())
 	return nil
 }
 
@@ -274,7 +273,7 @@ func finishJobs(cmd *cobra.Command, jobs []model.Job) error {
 		}
 	} else {
 		for _, j := range jobs {
-			fmt.Fprintln(cmd.OutOrStdout(), jobLine(j))
+			sayln(cmd.OutOrStdout(), jobLine(j))
 		}
 	}
 	return jobsError(jobs)

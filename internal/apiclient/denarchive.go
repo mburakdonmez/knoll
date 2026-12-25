@@ -57,5 +57,5 @@ func (c *Client) ImportDen(ctx context.Context, node string, r io.Reader, size i
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode the import answer: %w", err)
 	}
-	return &out, nil
+	return validDen(&out)
 }

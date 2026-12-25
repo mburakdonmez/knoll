@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -64,15 +63,15 @@ func agentsCommand() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), emptyIfNil(found))
 			}
 			if len(found) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No AI agents found.")
+				sayln(cmd.OutOrStdout(), "No AI agents found.")
 				return nil
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tAGENT\tFOUND AT")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("ID\tAGENT\tFOUND AT")
 			for _, h := range found {
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", h.ID, h.Name, h.FoundAt)
+				tw.row("%s\t%s\t%s", h.ID, h.Name, h.FoundAt)
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 
@@ -266,32 +265,32 @@ func printAgentChanges(cmd *cobra.Command, f agentFlags, m *agents.Manager, chan
 	}
 	switch {
 	case len(changes) == 0 && runErr == nil:
-		fmt.Fprintln(out, "Nothing to change.")
+		sayln(out, "Nothing to change.")
 	case f.dryRun:
-		fmt.Fprintln(out, "Planned changes (nothing is written):")
+		sayln(out, "Planned changes (nothing is written):")
 	}
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	tw := newTable(out)
 	for _, c := range changes {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", c.Harness, c.Action, c.Path, c.Detail)
+		tw.row("  %s\t%s\t%s\t%s", c.Harness, c.Action, c.Path, c.Detail)
 	}
-	if err := tw.Flush(); err != nil {
+	if err := tw.flush(); err != nil {
 		return err
 	}
 	return runErr
 }
 
 func printAgentStatus(w io.Writer, l model.AgentList) {
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tAGENT\tFOUND\tSKILLS\tMCP")
+	tw := newTable(w)
+	tw.row("ID\tAGENT\tFOUND\tSKILLS\tMCP")
 	for _, h := range l.Harnesses {
 		found := "no"
 		if h.Found {
 			found = "yes"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", h.ID, h.Name, found, skillsCell(h.Skills), mcpCell(h.MCP))
+		tw.row("%s\t%s\t%s\t%s\t%s", h.ID, h.Name, found, skillsCell(h.Skills), mcpCell(h.MCP))
 	}
-	_ = tw.Flush()
-	fmt.Fprintf(w, "\nSkills of Knoll %s. MCP command: %s mcp. Auto-update: %s.\n", l.Version, l.Command, onOff(l.AutoUpdate))
+	_ = tw.flush()
+	say(w, "\nSkills of Knoll %s. MCP command: %s mcp. Auto-update: %s.\n", l.Version, l.Command, onOff(l.AutoUpdate))
 }
 
 func skillsCell(s *model.AgentSkills) string {

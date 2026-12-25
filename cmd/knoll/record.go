@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -126,10 +125,10 @@ func folderError(ctx context.Context, c *apiclient.Client, n *model.NodeSummary,
 	}
 	f, ferr := c.RecordFolders(ctx, apiclient.NodeRef(n))
 	if ferr != nil {
-		return fmt.Errorf("%w\nUse a folder inside the record folders of node %s", err, n.Name)
+		return withHint(err, "Use a folder inside the record folders of node %s", n.Name)
 	}
-	return fmt.Errorf("%w\nNode %s writes only into %s (and their subfolders). A manager of the node can allow more folders",
-		err, n.Name, strings.Join(append([]string{f.Default}, f.Allowed...), ", "))
+	return withHint(err, "Node %s writes only into %s (and their subfolders). A manager of the node can allow more folders",
+		n.Name, strings.Join(append([]string{f.Default}, f.Allowed...), ", "))
 }
 
 func denRecordCmd() *cobra.Command {
@@ -169,7 +168,7 @@ in the background; else this command writes it until Ctrl-C or a limit.`,
 			if err != nil {
 				return err
 			}
-			n, b, err := t.Client.FindDen(ctx, cli.node, args[0])
+			n, b, err := target(ctx, t.Client, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -210,8 +209,8 @@ func recordOnNode(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, 
 	if cli.json {
 		return printJSON(cmd.OutOrStdout(), rec)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Recording %s on node %s: %s\nStop it: knoll den record stop%s %s %s\n",
-		rec.ID, n.Name, rec.Path, nodeFlag(), b.Name, rec.ID)
+	say(cmd.OutOrStdout(), "Recording %s on node %s: %s\nStop it: knoll den record stop%s %s %s\n",
+		rec.ID, n.Name, rec.Path, nodeFlag(), model.CommandArg(b.Name, b.ID), model.CommandArg(rec.ID, "<recording id>"))
 	return nil
 }
 
@@ -223,8 +222,8 @@ func recordWithLocalHub(ctx context.Context, cmd *cobra.Command, c *apiclient.Cl
 	if cli.json {
 		return printJSON(cmd.OutOrStdout(), rec)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Recording %s on this machine: %s\nThe local Knoll writes it until you stop it: knoll den record stop%s %s %s\n",
-		rec.ID, rec.Path, nodeFlag(), b.Name, rec.ID)
+	say(cmd.OutOrStdout(), "Recording %s on this machine: %s\nThe local Knoll writes it until you stop it: knoll den record stop%s %s %s\n",
+		rec.ID, rec.Path, nodeFlag(), model.CommandArg(b.Name, b.ID), model.CommandArg(rec.ID, "<recording id>"))
 	return nil
 }
 
@@ -293,7 +292,7 @@ func recordStream(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, 
 	}
 	w := recording.NewWriter(f, opts.Format == model.RecordFormatMP4)
 	if !cli.json {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Recording %s to %s. Press Ctrl-C to stop.\n", b.Name, f.Name())
+		say(cmd.ErrOrStderr(), "Recording %s to %s. Press Ctrl-C to stop.\n", b.Name, f.Name())
 	}
 	start := time.Now()
 	err = copyRecording(w, r, opts.MaxBytes, func() { stop(model.StopMaxSize) })
@@ -314,7 +313,7 @@ func recordStream(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, 
 	if cli.json {
 		return printJSON(cmd.OutOrStdout(), map[string]any{"path": f.Name(), "bytes": w.Bytes(), "duration_sec": secs, "stop_reason": why})
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Saved %s (%s, %s)\n", f.Name(), formatSize(w.Bytes()), formatSeconds(secs))
+	say(cmd.OutOrStdout(), "Saved %s (%s, %s)\n", f.Name(), formatSize(w.Bytes()), formatSeconds(secs))
 	return nil
 }
 
@@ -363,12 +362,12 @@ func copyRecording(w *recording.Writer, r io.Reader, maxBytes int64, full func()
 }
 
 // recordDen resolves the den of a record subcommand.
-func recordDen(ctx context.Context, ref string) (*apiclient.Target, *model.NodeSummary, *model.Den, error) {
+func recordDen(ctx context.Context, ref string, eff apiclient.Effect) (*apiclient.Target, *model.NodeSummary, *model.Den, error) {
 	t, err := newTarget(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	n, b, err := t.Client.FindDen(ctx, cli.node, ref)
+	n, b, err := target(ctx, t.Client, ref, eff)
 	return t, n, b, err
 }
 
@@ -393,7 +392,7 @@ func recordLsCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			t, n, b, err := recordDen(ctx, args[0])
+			t, n, b, err := recordDen(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -410,8 +409,8 @@ func recordLsCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), emptyIfNil(all))
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tWHERE\tSTATE\tSIZE\tDURATION\tPATH")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("ID\tWHERE\tSTATE\tSIZE\tDURATION\tPATH")
 			for _, r := range all {
 				where := "node"
 				if r.Where == model.RecordLocal {
@@ -421,9 +420,9 @@ func recordLsCmd() *cobra.Command {
 				if r.Error != "" {
 					state += ": " + r.Error
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, where, state, formatSize(r.Bytes), formatSeconds(r.DurationSec), r.Path)
+				tw.row("%s\t%s\t%s\t%s\t%s\t%s", r.ID, where, state, formatSize(r.Bytes), formatSeconds(r.DurationSec), r.Path)
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 }
@@ -436,7 +435,7 @@ func recordStopCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			t, n, b, err := recordDen(ctx, args[0])
+			t, n, b, err := recordDen(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -452,7 +451,7 @@ func recordStopCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), rec)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s: %s (%s, %s)\n", rec.ID, rec.Path, formatSize(rec.Bytes), formatSeconds(rec.DurationSec))
+			say(cmd.OutOrStdout(), "Stopped %s: %s (%s, %s)\n", rec.ID, rec.Path, formatSize(rec.Bytes), formatSeconds(rec.DurationSec))
 			return nil
 		},
 	}
@@ -468,7 +467,7 @@ func recordRmCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			t, n, b, err := recordDen(ctx, args[0])
+			t, n, b, err := recordDen(ctx, args[0], apiclient.EffectDestroy)
 			if err != nil {
 				return err
 			}
@@ -481,13 +480,13 @@ func recordRmCmd() *cobra.Command {
 				err = t.Client.DeleteRecording(ctx, apiclient.NodeRef(n), b.ID, args[1])
 			}
 			if apiclient.IsConflict(err) {
-				return fmt.Errorf("%w\nStop it first: knoll den record stop%s %s %s", err, nodeFlag(), b.Name, args[1])
+				return withHint(err, "Stop it first: knoll den record stop%s %s %s", nodeFlag(), model.CommandArg(b.Name, b.ID), model.CommandArg(args[1], "<recording id>"))
 			}
 			if err != nil {
 				return err
 			}
 			if !cli.json {
-				fmt.Fprintf(cmd.OutOrStdout(), "Deleted %s\n", args[1])
+				say(cmd.OutOrStdout(), "Deleted %s\n", args[1])
 			}
 			return nil
 		},
@@ -511,7 +510,7 @@ func recordDownloadCmd() *cobra.Command {
 			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			t, n, b, err := recordDen(ctx, args[0])
+			t, n, b, err := recordDen(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -554,7 +553,7 @@ func recordDownloadCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), model.SavedFile{Path: out, Bytes: written})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Saved %s (%s)\n", out, formatSize(written))
+			say(cmd.OutOrStdout(), "Saved %s (%s)\n", out, formatSize(written))
 			return nil
 		},
 	}

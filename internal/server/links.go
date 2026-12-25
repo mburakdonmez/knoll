@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/hub"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/profiles"
@@ -32,6 +33,9 @@ type StoredLink struct {
 	Profile   string    `json:"profile,omitempty"`
 	OwnerID   string    `json:"owner_id,omitempty"` // the relay user who owns this registration
 	CreatedAt time.Time `json:"created_at"`
+	// PastURLs are the relay URLs before each move. The relay proved at the move that it
+	// is the same one, so a profile that still uses such a URL sees this link.
+	PastURLs []string `json:"past_urls,omitempty"`
 }
 
 // HostLinkID is the link scope of the host's own node in its in-process relay.
@@ -128,7 +132,7 @@ func moveLink(ctx context.Context, home string, insecure bool, id, relayURL stri
 	if err != nil {
 		return StoredLink{}, false, hub.BadRequest("%v", err)
 	}
-	if sameRelayURL(l.RelayURL, to) {
+	if tunnel.SameRelay(l.RelayURL, to) {
 		return l, false, nil
 	}
 	if l.TeamID == "" {
@@ -142,7 +146,7 @@ func moveLink(ctx context.Context, home string, insecure bool, id, relayURL stri
 	}
 	// Read the profile before the update: configfile has one lock for all files. A profile of
 	// another URL does not own the moved link, so its removal must not delete the dens.
-	owner, keepProfile := linkOwner(home, l), sameRelayURL(profileURL(home, l.Profile), to)
+	owner, keepProfile := linkOwner(home, l), tunnel.SameRelay(profileURL(home, l.Profile), to)
 	err = UpdateFileConfig(home, func(fc *FileConfig) error {
 		i := slices.IndexFunc(fc.Links, func(l StoredLink) bool { return l.ID == id })
 		if i < 0 {
@@ -154,6 +158,9 @@ func moveLink(ctx context.Context, home string, insecure bool, id, relayURL stri
 		}
 		if err := checkURLFree(fc.Links, *cur, to); err != nil {
 			return err
+		}
+		if !slices.Contains(cur.PastURLs, cur.RelayURL) {
+			cur.PastURLs = append(cur.PastURLs, cur.RelayURL)
 		}
 		cur.RelayURL = to
 		if cur.OwnerID == "" {
@@ -198,24 +205,11 @@ func profileURL(home, name string) string {
 // checkURLFree refuses a second link to the team of l at relayURL.
 func checkURLFree(links []StoredLink, l StoredLink, relayURL string) error {
 	for _, o := range links {
-		if o.ID != l.ID && o.TeamID == l.TeamID && sameRelayURL(o.RelayURL, relayURL) {
+		if o.ID != l.ID && o.TeamID == l.TeamID && tunnel.SameRelay(o.RelayURL, relayURL) {
 			return hub.Conflict("link %s already links this node to the same team at %s", o.ID, relayURL)
 		}
 	}
 	return nil
-}
-
-// sameRelayURL compares two relay URLs in their normalized form.
-func sameRelayURL(a, b string) bool {
-	if a == b {
-		return true
-	}
-	na, err := tunnel.NormalizeRelayURL(a, true)
-	if err != nil {
-		return false
-	}
-	nb, err := tunnel.NormalizeRelayURL(b, true)
-	return err == nil && na == nb
 }
 
 // checkAddURL refuses to register this node in a team again at another URL: the relay
@@ -230,7 +224,7 @@ func checkAddURL(home string, p profiles.Entry, relayURL, teamID string) error {
 		if l.TeamID != teamID {
 			continue
 		}
-		if sameRelayURL(l.RelayURL, relayURL) {
+		if tunnel.SameRelay(l.RelayURL, relayURL) {
 			return nil // renews this link
 		}
 		other = &fc.Links[i]
@@ -242,8 +236,8 @@ func checkAddURL(home string, p profiles.Entry, relayURL, teamID string) error {
 		"If %s is the URL of the relay now, sign in there: `knoll login --relay %s --name %s`. "+
 		"If %s is the new URL, move the link: `knoll link set-url %s %s`",
 		other.ID, other.RelayURL, p.Name, relayURL,
-		other.RelayURL, other.RelayURL, p.Name,
-		relayURL, other.ID, relayURL)
+		other.RelayURL, other.RelayURL, model.CommandArg(p.Name, "<name>"),
+		relayURL, model.CommandArg(other.ID, "<link id>"), relayURL)
 }
 
 // offlineNode describes this node for a registration without a server.
@@ -310,7 +304,7 @@ func registerLink(ctx context.Context, home string, insecure bool, reg model.Reg
 		if team == "" {
 			team = e.Team
 		}
-		if reg.TeamID, err = resolveTeam(ctx, api, team); err != nil {
+		if reg.TeamID, err = resolveTeam(ctx, api, e.Name, team); err != nil {
 			return StoredLink{}, err
 		}
 		if err := checkAddURL(home, e, api.BaseURL, reg.TeamID); err != nil {
@@ -346,7 +340,7 @@ func heldTokens(home, relayURL, nodeID string) []string {
 	}
 	var out []string
 	for _, l := range fc.Links {
-		if sameRelayURL(l.RelayURL, relayURL) && l.NodeID == nodeID && l.NodeToken != "" && len(out) < 32 {
+		if tunnel.SameRelay(l.RelayURL, relayURL) && l.NodeID == nodeID && l.NodeToken != "" && len(out) < 32 {
 			out = append(out, l.NodeToken)
 		}
 	}
@@ -354,27 +348,29 @@ func heldTokens(home, relayURL, nodeID string) []string {
 }
 
 // resolveTeam turns a team id, slug or name (or "" for the default team)
-// into the id of one of the caller's teams.
-func resolveTeam(ctx context.Context, api *tunnel.API, team string) (string, error) {
+// into the id of one of the teams of profile, with the rule of --team.
+func resolveTeam(ctx context.Context, api *tunnel.API, profile, team string) (string, error) {
 	me, err := api.Me(ctx)
 	if err != nil {
 		return "", err
 	}
 	if team == "" {
-		if me.Team != nil {
+		if me.Team != nil && me.Team.ID != "" {
 			return me.Team.ID, nil
 		}
-		if len(me.Teams) > 0 {
+		if len(me.Teams) > 0 && me.Teams[0].ID != "" {
 			return me.Teams[0].ID, nil
 		}
 		return "", hub.Conflict("this account has no team")
 	}
-	for _, t := range me.Teams {
-		if t.ID == team || t.Slug == team || strings.EqualFold(t.Name, team) {
-			return t.ID, nil
-		}
+	id, err := apiclient.FindRelayTeam(me.Teams, api.BaseURL, profile, team)
+	if apiclient.IsNotFound(err) {
+		return "", hub.NotFound("no team %q for this account", team)
 	}
-	return "", hub.NotFound("no team %q for this account", team)
+	if e, ok := errors.AsType[*apiclient.Error](err); ok {
+		return "", hub.BadRequest("%s", e.Message) // the client adds the code
+	}
+	return id, err
 }
 
 // unregisterTimeout is how long a removal waits for a relay that does not answer. Tests shorten it.
@@ -421,8 +417,8 @@ func unregisterLink(ctx context.Context, home string, insecure bool, l StoredLin
 func saveLink(home string, l StoredLink) (StoredLink, error) {
 	err := UpdateFileConfig(home, func(fc *FileConfig) error {
 		for i, old := range fc.Links {
-			if old.TeamID == l.TeamID && sameRelayURL(old.RelayURL, l.RelayURL) {
-				l.ID, l.CreatedAt = old.ID, old.CreatedAt
+			if old.TeamID == l.TeamID && tunnel.SameRelay(old.RelayURL, l.RelayURL) {
+				l.ID, l.CreatedAt, l.PastURLs = old.ID, old.CreatedAt, old.PastURLs
 				if l.Profile == "" {
 					l.Profile = old.Profile
 				}

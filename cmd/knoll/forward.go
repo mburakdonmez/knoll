@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -105,7 +104,7 @@ func denForwardCmd() *cobra.Command {
 				return err
 			}
 			c := t.Client
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.EffectSend)
 			if err != nil {
 				return err
 			}
@@ -122,9 +121,9 @@ func denForwardCmd() *cobra.Command {
 			if persist {
 				return errors.New("--persist needs the local Knoll hub: start the Knoll app or `knoll serve`")
 			}
-			fmt.Fprintln(cmd.ErrOrStderr(), forwardFallbackNote)
+			sayln(cmd.ErrOrStderr(), forwardFallbackNote)
 			if b.State != model.StateRunning {
-				return fmt.Errorf("den %s is %s: start it with `knoll den start %s%s`", b.Name, b.State, b.Name, nodeFlag())
+				return fmt.Errorf("den %s is %s: start it with `knoll den start %s%s`", b.Name, b.State, model.CommandArg(b.Name, b.ID), nodeFlag())
 			}
 			f := &forwarder{c: c, node: apiclient.NodeRef(n), id: b.ID, name: b.Name, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr()}
 			return f.run(ctx, specs, bind)
@@ -161,13 +160,13 @@ type forwardListener struct {
 func (f *forwarder) printf(format string, args ...any) {
 	f.outMu.Lock()
 	defer f.outMu.Unlock()
-	fmt.Fprintf(f.out, format+"\n", args...)
+	say(f.out, format+"\n", args...)
 }
 
 func (f *forwarder) errorf(format string, args ...any) {
 	f.outMu.Lock()
 	defer f.outMu.Unlock()
-	fmt.Fprintf(f.errOut, format+"\n", args...)
+	say(f.errOut, format+"\n", args...)
 }
 
 func (f *forwarder) run(ctx context.Context, specs []forwardSpec, bind string) error {
@@ -487,7 +486,7 @@ func denPortsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -507,15 +506,15 @@ func denPortsCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(out, portsView{Ports: ports, Listening: listening})
 			}
-			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "PORT\tNAME\tHTTP\tENABLED\tCONNS")
+			tw := newTable(out)
+			tw.row("PORT\tNAME\tHTTP\tENABLED\tCONNS")
 			enabled := map[string]bool{}
 			for _, p := range ports {
 				label := portArg(p.Port, p.Protocol)
 				enabled[label] = p.Enabled
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", label, dash(p.Name), yesNo(p.HTTP), yesNo(p.Enabled), p.Connections)
+				tw.row("%s\t%s\t%s\t%s\t%d", label, dash(p.Name), yesNo(p.HTTP), yesNo(p.Enabled), p.Connections)
 			}
-			if err := tw.Flush(); err != nil {
+			if err := tw.flush(); err != nil {
 				return err
 			}
 			var hint []string
@@ -533,7 +532,7 @@ func denPortsCmd() *cobra.Command {
 				hint = append(hint, s)
 			}
 			if len(hint) > 0 {
-				fmt.Fprintf(out, "LISTENING  %s: enable one with `knoll den ports enable %s <port>%s`\n", strings.Join(hint, ", "), b.Name, nodeFlag())
+				say(out, "LISTENING  %s: enable one with `knoll den ports enable %s <port>%s`\n", strings.Join(hint, ", "), model.CommandArg(b.Name, b.ID), nodeFlag())
 			}
 			return nil
 		},
@@ -570,8 +569,8 @@ func parsePort(s string) (int, string, error) {
 	return p, proto, nil
 }
 
-// portCmd runs do on the den and port of `den ports <verb> <den> <port>[/udp]`.
-func portCmd(use, short string, do func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, proto string) error) *cobra.Command {
+// portCmd runs do, which has effect eff, on the den and port of `den ports <verb> <den> <port>[/udp]`.
+func portCmd(use, short string, eff apiclient.Effect, do func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, proto string) error) *cobra.Command {
 	return &cobra.Command{
 		Use:   use + " <den> <port>[/udp]",
 		Short: short,
@@ -588,7 +587,7 @@ func portCmd(use, short string, do func(cmd *cobra.Command, c *apiclient.Client,
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], eff)
 			if err != nil {
 				return err
 			}
@@ -602,7 +601,7 @@ func portsEnableCmd() *cobra.Command {
 		name string
 		http bool
 	)
-	cmd := portCmd("enable", "Enable a port of a den; it is added when it is new", func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, proto string) error {
+	cmd := portCmd("enable", "Enable a port of a den; it is added when it is new", apiclient.EffectSend, func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, proto string) error {
 		req := model.PortRequest{Enabled: new(true)}
 		if cmd.Flags().Changed("name") {
 			req.Name = &name
@@ -621,7 +620,7 @@ func portsEnableCmd() *cobra.Command {
 		if p.HTTP {
 			kind = " (HTTP)"
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Enabled %s on %s%s\n", portLabel(p.Port, proto), b.Name, kind)
+		say(cmd.OutOrStdout(), "Enabled %s on %s%s\n", portLabel(p.Port, proto), b.Name, kind)
 		return nil
 	})
 	cmd.Flags().StringVar(&name, "name", "", "name of the port, for example web")
@@ -630,7 +629,7 @@ func portsEnableCmd() *cobra.Command {
 }
 
 func portsDisableCmd() *cobra.Command {
-	return portCmd("disable", "Disable a port of a den and close its connections", func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, proto string) error {
+	return portCmd("disable", "Disable a port of a den and close its connections", apiclient.EffectOther, func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, proto string) error {
 		p, err := c.SetPort(cmd.Context(), apiclient.NodeRef(n), b.ID, port, proto, model.PortRequest{Enabled: new(false)})
 		if err != nil {
 			return err
@@ -638,20 +637,20 @@ func portsDisableCmd() *cobra.Command {
 		if cli.json {
 			return printJSON(cmd.OutOrStdout(), p)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Disabled %s on %s\n", portLabel(p.Port, proto), b.Name)
+		say(cmd.OutOrStdout(), "Disabled %s on %s\n", portLabel(p.Port, proto), b.Name)
 		return nil
 	})
 }
 
 func portsRmCmd() *cobra.Command {
-	cmd := portCmd("rm", "Remove a port of a den and close its connections", func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, proto string) error {
+	cmd := portCmd("rm", "Remove a port of a den and close its connections", apiclient.EffectDestroy, func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, proto string) error {
 		if err := c.DeletePort(cmd.Context(), apiclient.NodeRef(n), b.ID, port, proto); err != nil {
 			return err
 		}
 		if cli.json {
 			return printJSON(cmd.OutOrStdout(), map[string]any{"removed": port})
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Removed %s from %s\n", portLabel(port, proto), b.Name)
+		say(cmd.OutOrStdout(), "Removed %s from %s\n", portLabel(port, proto), b.Name)
 		return nil
 	})
 	cmd.Aliases = []string{"remove"}
@@ -663,7 +662,7 @@ func portsURLCmd() *cobra.Command {
 		browser bool
 		o       = apiclient.PortURLOptions{By: model.ForwardByCLI}
 	)
-	cmd := portCmd("url", "Print a proxy URL of an HTTP port of a den that needs no other sign-in", func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, _ string) error {
+	cmd := portCmd("url", "Print a proxy URL of an HTTP port of a den that needs no other sign-in", apiclient.EffectSend, func(cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, b *model.Den, port int, _ string) error {
 		u, err := c.OpenPortURL(cmd.Context(), n, b.ID, port, o)
 		if err != nil {
 			return err
@@ -675,12 +674,12 @@ func portsURLCmd() *cobra.Command {
 		if browser {
 			link = u.BrowserURL
 		}
-		fmt.Fprintln(cmd.OutOrStdout(), link)
+		sayln(cmd.OutOrStdout(), link)
 		if u.Route != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "A secret link of route %s: it stops after a day without use. Remove it with `knoll den forwards rm %s`.\n", u.Route.Name, u.Route.Ref)
+			say(cmd.ErrOrStderr(), "A secret link of route %s: it stops after a day without use. Remove it with `knoll den forwards rm %s`.\n", u.Route.Name, model.CommandArg(u.Route.Ref, "<ref>"))
 		}
 		if u.Note != "" {
-			fmt.Fprintf(cmd.ErrOrStderr(), "A /p/ link on the relay address (no cookies, no absolute paths): %s\n", u.Note)
+			say(cmd.ErrOrStderr(), "A /p/ link on the relay address (no cookies, no absolute paths): %s\n", u.Note)
 		}
 		return nil
 	})
@@ -698,7 +697,7 @@ func portsURLCmd() *cobra.Command {
 		port, proto, err := parsePort(args[1])
 		if err == nil && proto == model.PortProtocolUDP {
 			return fmt.Errorf("port %s is UDP: a proxy URL is HTTP only. Use `knoll den forward %s %d/udp`, or `knoll den expose` with --relay-port or --connect",
-				args[1], args[0], port)
+				args[1], model.CommandArg(args[0], "<den>"), port)
 		}
 		if o.Via != "" && o.Via != apiclient.ViaLocal && o.Via != apiclient.ViaRelay {
 			return fmt.Errorf("--via %q: want local or relay", o.Via)

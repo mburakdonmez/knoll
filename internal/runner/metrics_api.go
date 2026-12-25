@@ -119,7 +119,7 @@ func (r *Runner) MetricsHistory(ctx context.Context, denID string, q HistoryQuer
 // historyDen finds a den, or a deleted one that still has history,
 // in the caller's link scope.
 func (r *Runner) historyDen(ctx context.Context, id string) (model.Resources, string, string, error) {
-	if !ValidID(id) {
+	if !model.ValidDenID(id) {
 		return model.Resources{}, "", "", notFound("no den %q on this node", id)
 	}
 	rec, err := r.store.Get(ctx, id)

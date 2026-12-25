@@ -113,23 +113,23 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if rel == nil {
-		fmt.Fprintln(out, "No release found.")
+		sayln(out, "No release found.")
 		return nil
 	}
-	fmt.Fprintf(out, "Installed: %s\n", buildinfo.Version)
+	say(out, "Installed: %s\n", buildinfo.Version)
 	label := "Latest (" + settings.Channel + ")"
 	if want != "" {
 		label = "Requested"
 	}
-	fmt.Fprintf(out, "%s: v%s%s\n", label, rel.Version, published(rel))
+	say(out, "%s: v%s%s\n", label, rel.Version, published(rel))
 	if want == "" && rel.Version.Compare(current) <= 0 {
-		fmt.Fprintf(out, "knoll is up to date.\n")
+		say(out, "knoll is up to date.\n")
 		return nil
 	}
 
 	if plan.Method == model.UpdateMethodNone {
 		if check, _ := f.GetBool("check"); check {
-			fmt.Fprintln(out, plan.Detail)
+			sayln(out, plan.Detail)
 			return nil
 		}
 		return errors.New(plan.Detail)
@@ -140,16 +140,16 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 	if check, _ := f.GetBool("check"); check {
 		switch plan.Method {
 		case model.UpdateMethodHomebrew:
-			fmt.Fprintf(out, "Method: Homebrew (%s). `knoll update` runs brew update, then %s.\n", plan.Brew.Brew, plan.Command(""))
+			say(out, "Method: Homebrew (%s). `knoll update` runs brew update, then %s.\n", plan.Brew.Brew, plan.Command(""))
 		case model.UpdateMethodDeb:
 			a := cliDebAccess(cmd)
-			fmt.Fprintf(out, "Method: Debian package. `knoll update` downloads the .deb and installs it with %s.\n", debWay(a))
+			say(out, "Method: Debian package. `knoll update` downloads the .deb and installs it with %s.\n", debWay(a))
 		case model.UpdateMethodSystem:
 			root := cliRootStep(cmd, plan, home)
-			fmt.Fprintf(out, "Method: System (%s is not writable for this user). `knoll update` replaces it with %s.\n",
+			say(out, "Method: System (%s is not writable for this user). `knoll update` replaces it with %s.\n",
 				filepath.Dir(plan.Target), rootWay(root))
 		default:
-			fmt.Fprintf(out, "Method: %s. Run `knoll update` to install it.\n", plan.MethodLabel())
+			say(out, "Method: %s. Run `knoll update` to install it.\n", plan.MethodLabel())
 		}
 		return nil
 	}
@@ -171,7 +171,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 
 	if root != nil {
 		if root.Way == update.RootSetup {
-			fmt.Fprintln(errOut, "Setting up the root access of Knoll (sudo asks for your password once)")
+			sayln(errOut, "Setting up the root access of Knoll (sudo asks for your password once)")
 			if err := cliRoot.Run(cmd.Context(), []string{plan.Target}, true, stdinTerminal(cmd)); err != nil {
 				return err
 			}
@@ -200,23 +200,23 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 	var staged *update.Staged
 	switch plan.Method {
 	case model.UpdateMethodHomebrew:
-		fmt.Fprintf(errOut, "Signature OK: v%s lists %s. Upgrading with Homebrew.\n", rel.Version, asset)
+		say(errOut, "Signature OK: v%s lists %s. Upgrading with Homebrew.\n", rel.Version, asset)
 		req.BrewSum = sum
 		done = fmt.Sprintf("Updated to v%s with Homebrew.", rel.Version)
 	default:
 		file = filepath.Join(home, "updates", rel.Version.String(), asset)
-		fmt.Fprintf(errOut, "Downloading %s\n", asset)
+		say(errOut, "Downloading %s\n", asset)
 		if err := src.Download(cmd.Context(), rel, asset, sum, file, downloadProgress(errOut)); err != nil {
 			return err
 		}
-		fmt.Fprintf(errOut, "Signature and checksum OK.\n")
+		say(errOut, "Signature and checksum OK.\n")
 		if err := update.WriteSums(filepath.Dir(file), ss); err != nil { // the root helper checks the files with them
 			return err
 		}
 		if plan.Method == model.UpdateMethodDeb {
 			a := cliDebAccess(cmd)
 			if a.Way == update.DebSetup {
-				fmt.Fprintln(errOut, "Setting up the root access of Knoll (asks for your password once)")
+				sayln(errOut, "Setting up the root access of Knoll (asks for your password once)")
 				if err := cliRoot.Run(cmd.Context(), nil, true, stdinTerminal(cmd)); err != nil {
 					return err
 				}
@@ -225,7 +225,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 			if a.Way == update.DebManual {
 				return fmt.Errorf("%w: run %s in a terminal", update.ErrManual, update.ManualCommand)
 			}
-			fmt.Fprintf(errOut, "Installing with %s\n", debWay(a))
+			say(errOut, "Installing with %s\n", debWay(a))
 			req.File, req.DebAsk = file, true
 			done = fmt.Sprintf("Updated the knoll package to v%s.", rel.Version)
 			break
@@ -240,7 +240,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 			if root.Way == update.RootHelper {
 				root.Archive = file
 			}
-			fmt.Fprintf(errOut, "Installing as root with %s\n", rootWay(root))
+			say(errOut, "Installing as root with %s\n", rootWay(root))
 			req.Root = root
 		} else if staged, err = plan.Stage(cmd.Context(), file, rel.Version); err != nil {
 			return err
@@ -273,7 +273,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		}
 		why = err.Error()
 	}
-	fmt.Fprintf(errOut, "The updater of v%s does not run (%s): this knoll installs it.\n", rel.Version, why)
+	say(errOut, "The updater of v%s does not run (%s): this knoll installs it.\n", rel.Version, why)
 	req.Updater, req.Fallback = executable(), why
 	if err := update.WriteRun(home, update.NewRunFile(req, time.Now())); err != nil {
 		return err
@@ -283,11 +283,11 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer closeLog()
-	u := &update.Updater{Home: home, Req: req, Token: token, Log: log, Print: func(s string) { fmt.Fprintln(errOut, s) },
+	u := &update.Updater{Home: home, Req: req, Token: token, Log: log, Print: func(s string) { sayln(errOut, ownText(s)) },
 		Exe: req.Updater, Version: buildinfo.Version}
 	if err := u.Run(cmd.Context()); err != nil {
 		if r := u.RunFile().Run; r.Result != "" {
-			return errors.New(r.Result)
+			return ownLines{errors.New(r.Result)}
 		}
 		return err
 	}
@@ -309,7 +309,7 @@ func waitsForJob(cmd *cobra.Command, home, from string, plan update.Plan, root *
 	ctx, cancel := context.WithTimeout(ctx, jobCheckTimeout)
 	defer cancel()
 	unknown := func(err error) error {
-		fmt.Fprintln(cmd.ErrOrStderr(), "knoll: cannot read the jobs of the running Knoll:", err)
+		sayln(cmd.ErrOrStderr(), "knoll: cannot read the jobs of the running Knoll:", err)
 		return nil
 	}
 	api, err := localServer(home)
@@ -339,7 +339,7 @@ func waitsForJob(cmd *cobra.Command, home, from string, plan update.Plan, root *
 		return update.Refuse(home, from, jobs.Waiting(j), now)
 	}
 	if over && len(jobs.Lost(js)) > 0 {
-		fmt.Fprintln(cmd.ErrOrStderr(), jobs.WaitOver+".")
+		sayln(cmd.ErrOrStderr(), jobs.WaitOver+".")
 	}
 	noteLostJobs(cmd.ErrOrStderr(), js, over)
 	return nil
@@ -348,7 +348,7 @@ func waitsForJob(cmd *cobra.Command, home, from string, plan update.Plan, root *
 // updated ends a successful `knoll update`.
 func updated(cmd *cobra.Command, out io.Writer, home string, v update.Version, done string) error {
 	os.RemoveAll(filepath.Join(home, "updates", v.String()))
-	fmt.Fprintln(out, done)
+	sayln(out, done)
 	serveNotice(cmd, out, home, v)
 	return nil
 }
@@ -364,7 +364,7 @@ func cliNewUpdater(cmd *cobra.Command, home, id string, plan update.Plan, src *u
 	} else {
 		dir := filepath.Join(home, "updates", rel.Version.String())
 		path, why, err := src.FetchUpdater(ctx, plan, rel, sums, file, dir, func(name string) update.ProgressFunc {
-			fmt.Fprintf(errOut, "Downloading %s (the updater of v%s)\n", name, rel.Version)
+			say(errOut, "Downloading %s (the updater of v%s)\n", name, rel.Version)
 			return downloadProgress(errOut)
 		})
 		if err != nil || why != "" {
@@ -402,7 +402,7 @@ func runNewUpdater(cmd *cobra.Command, exe, home string, req update.RunRequest) 
 	case f.Run.State == model.UpdateRunRunning:
 		return true, fmt.Errorf("the updater of v%s stopped before its end (%v): see %s", req.To, runErr, update.UpdaterLog(home))
 	case f.Run.State != model.UpdateRunSucceeded:
-		return true, errors.New(f.Run.Result)
+		return true, ownLines{errors.New(f.Run.Result)}
 	}
 	return true, nil
 }
@@ -410,7 +410,7 @@ func runNewUpdater(cmd *cobra.Command, exe, home string, req update.RunRequest) 
 // serveNotice tells about a `knoll serve` that still runs the old version.
 func serveNotice(cmd *cobra.Command, out io.Writer, home string, v update.Version) {
 	if api, _ := runningServer(cmd.Context(), home); api != nil {
-		fmt.Fprintf(out, "A `knoll serve` runs at %s: restart it (or its service) to use v%s.\n", api.url, v)
+		say(out, "A `knoll serve` runs at %s: restart it (or its service) to use v%s.\n", api.url, v)
 	}
 }
 
@@ -461,7 +461,7 @@ func cliRootStep(cmd *cobra.Command, plan update.Plan, home string) *update.Root
 	sys := update.HostRootSystem(cliRoot, plan.Target, stdinTerminal(cmd))
 	root, err := update.NewRootStep(cmd.Context(), nil, plan, home, sys, update.HostUnits(nil), os.Getpid(), true)
 	if err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), "knoll:", err)
+		sayln(cmd.ErrOrStderr(), "knoll:", err)
 	}
 	return root
 }
@@ -503,12 +503,12 @@ func downloadProgress(w io.Writer) update.ProgressFunc {
 			line = fmt.Sprintf("  %3.0f%%  %.1f of %.1f MB", float64(done)*100/float64(total), float64(done)/1e6, float64(total)/1e6)
 		}
 		if tty {
-			fmt.Fprintf(w, "\r\033[K%s", line)
+			say(w, "\r\033[K%s", line)
 			if end {
-				fmt.Fprintln(w)
+				sayln(w)
 			}
 			return
 		}
-		fmt.Fprintln(w, line)
+		sayln(w, line)
 	}
 }

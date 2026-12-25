@@ -69,10 +69,46 @@ A command goes to the first target that applies:
 Global flags:
 
 - `--profile NAME` (or `KNOLL_PROFILE`) selects a profile. The default is the current profile.
-- `--team TEAM` selects a team by id or slug. The default is the team of the profile.
+- `--team TEAM` selects a team by id or slug, and in some commands also by name. The default is the team of the profile. See [How Knoll finds a team](#how-knoll-finds-a-team).
 - `--json` prints JSON. Every command has it.
 
-With a local `knoll serve`, `--profile` and `--team` select which nodes `knoll node` and `knoll den` see. A node of a profile has a ref like `work:t1a2:n3b4`. Use the ref with `--node` when two nodes have the same name.
+With a local `knoll serve`, `--profile` and `--team` select which nodes `knoll node` and `knoll den` see. A node of a profile has a ref like `work:t1a2:n3b4`. Use the ref with `--node` when two nodes have the same name: see [How Knoll finds a den or a node](#how-knoll-finds-a-den-or-a-node).
+
+### How Knoll finds a team
+
+What `--team` takes depends on the command:
+
+| Command | `--team` takes | It looks at |
+|---|---|---|
+| Commands for nodes and dens, and the MCP tools for them, when `knoll serve` runs or with `--url` to it | The id, the slug or the name | The teams of all profiles, or of `--profile`, and the teams that this node is linked to |
+| `knoll link add` | The id, the slug or the name | The teams of the profile |
+| Commands that go directly to a relay, for example `knoll team`, `member`, `group`, `rule`, `secret`, `invite`, `pair`, `admin`, the MCP tools for secrets, and all other commands when no `knoll serve` runs | The id or the slug | The teams of the profile. The relay finds the team |
+
+For the first two rows, these rules apply:
+
+- A value of 16 characters, `0` to `9` and `a` to `f`, is an id. It never selects a team by its slug or name. If no profile and no link has a team with this id, the command stops and names the profiles that did not answer.
+- If Knoll finds more than one team id for a slug or a name, the command stops and lists each team with its id, slug, relay and profile. Uppercase and lowercase letters are the same. Use the id, with `--profile` when you have profiles on several relays. With `--url`, a profile has no effect: then use a node ref in `--node`, and no `--team`. A team counts also when its nodes are offline.
+- A value that no team has is an error.
+- A team is one team of one relay URL. If the command stops because several relay URLs have a team with the id, add `--profile`. With `--url`, a profile has no effect: use a node ref in `--node`, and no `--team`.
+- One relay can have two URLs, for example a name and an IP address. Knoll counts them as one relay only when it can prove this with a connected link of this node. So use one URL in your profiles and in the link. If a team id stops because of two URLs of one relay, add `--profile`. See [Which node a command uses](security.md#which-node-a-command-uses).
+- A link has no slug. When no profile gives the team, and this node only has a link to it, use its id, or its name from the time of the link.
+
+A slug or name of a team outside the current profile is not clear in two cases:
+
+- A profile gives no teams, because its relay does not answer in 10 seconds, refuses the list or ended the session.
+- This node has a link to another team, and no profile is in that team. The slug of that team is not known.
+
+The command then stops, and lists what is not known. It also shows what selects the team that it found. Use all that it shows:
+
+- `--team` with the id.
+- `--team` with the id, and `--profile`, for example when you have profiles on several relays.
+- With `--url`, where a profile has no effect: the id, or a node ref in `--node` and no `--team`. If no profile is in the team, sign in first. Then `knoll node ls` shows the ref.
+
+When Knoll knows no profile for the team, it says so in words. When it knows no profile that is in the team, the message can have a profile whose relay did not answer. Knoll does not know if that profile is in the team.
+
+In scripts, do not use a slug or a name. Use the id, with `--profile` when you have profiles on several relays. With `--url`, use a node ref in `--node`, and no `--team`. When a relay does not answer, a command can wait up to 10 seconds for it each time that it reads a list, as it does without `--team`.
+
+With `--team`, a second account at the relay URL of the team counts as missing when it did not answer. Then the rules for a name in [How Knoll finds a den or a node](#how-knoll-finds-a-den-or-a-node) apply. Use one relay URL in all your profiles of a relay.
 
 ## Sign in
 
@@ -233,9 +269,9 @@ knoll den create --kind shell --runtime builtin --isolation runsc
 knoll den create --kind desktop --prepare --source release   # prepare a missing image first
 ```
 
-`ls` shows NAME, NODE, TEAM (`local` for a den made on this machine), STATE, KIND, RUNTIME and AGE. A node that does not answer prints one line on stderr, and the others still list. A den argument is an id or a name. When two nodes have a den with that name, the command stops and lists the node refs: add `--node <ref>` or use the id.
+`ls` shows NAME, NODE, TEAM (`local` for a den made on this machine), STATE, KIND, RUNTIME and AGE. A node that does not answer prints one line on stderr, and the others still list. A den argument is an id or a name: see [How Knoll finds a den or a node](#how-knoll-finds-a-den-or-a-node).
 
-`create` needs `--node` when more than one node lets you create dens. On a terminal it asks for the node. `--runtime` picks the runtime (`docker`, `builtin`). A den stays on the runtime it was created on: to use another runtime, [clone it](#clone-a-den). `--isolation` picks the OCI runtime (`auto`, `runc`, `runsc`). When the image of the kind is not ready, `create` stops, creates nothing and prints both options with their size and time:
+`create` needs `--node` when more than one node lets you create dens. On a terminal it asks for the node. It also needs `--node` when the only node that can create is not this machine and a relay did not answer, or another node on which you can create dens is offline. `import` has the same rule. `--runtime` picks the runtime (`docker`, `builtin`). A den stays on the runtime it was created on: to use another runtime, [clone it](#clone-a-den). `--isolation` picks the OCI runtime (`auto`, `runc`, `runsc`). When the image of the kind is not ready, `create` stops, creates nothing and prints both options with their size and time:
 
 ```text
   Download (870 MB):       knoll image prepare desktop --node work:t1a2:n3b4 --source release
@@ -243,6 +279,49 @@ knoll den create --kind desktop --prepare --source release   # prepare a missing
 ```
 
 Or add `--prepare --source release` (or `build`) to the create command. Preparing needs `manage` on the node. Without it, ask a team manager.
+
+#### How Knoll finds a den or a node
+
+A den argument is a den id (12 characters, `0` to `9` and `a` to `f`) or a den name.
+
+1. Each node looks for a den with that id, then for a den with that name.
+2. If one node has a match, the command uses that den.
+3. If two or more nodes have a match, the command stops and lists each den with its id and its node ref. Add `--node <ref>`. The message says when the den id is sufficient too.
+
+The value of `--node`, and of each other node argument, is a node ref, a node id or a node name. A ref names one node. If an id or a name matches two nodes, the command stops and lists what selects each node. An empty node argument is an error, for example `knoll node rm ""`. An empty value of the flag (`--node ""`) is the same as no `--node`. So in a script, make sure that a variable in `--node "$NODE"` is not empty.
+
+On a direct connection to a relay, the ref is the node id. There, an id that Knoll did not generate (16 characters, `0` to `9` and `a` to `f`) does not win over the same name of another node. Then use the name of the node. If another node has that name too, use a local `knoll serve`, whose refs always name one node, or give the other node a new name.
+
+When a node is offline or slow, or a relay did not answer, a den with the same name can be there. Then a name without `--node` is not always sufficient:
+
+| Command | When a node or a relay did not answer |
+|---|---|
+| Deletes something: `den rm`, `den stop` and `den restart` of a `--rm` den (a restart that fails deletes it), `den set --rm`, `fs rm`, `fs mv`, `den activity delete`, `den record rm`, `den ports rm`, and `den clone` or `den export` when they stop the den. For a node: `node rm`, `runtime remove` | The command stops and changes nothing |
+| Sends data, opens the network or changes access: `den cp` into a den, `den exec`, `den shell`, `den input` with text or keys, `den secret`, a change of `den secrets`, `den forward`, `den expose`, `den ports enable`, `den ports url`, a change of `den tag`, `den clone`, `den export`. For a node: a change of `node tag`, `rule add`, and `--node` of `den create` and `den import` | The command stops. For a den or a node on this machine, it prints a warning and continues |
+| All other commands | The command prints a warning on stderr and continues |
+
+The message starts with what to give: the den id when it selects only one den, and the node ref. Then it names the den and the node, and what did not answer, with the reason: offline, no answer, no answer in time, or an error. `knoll den ls` shows the text of the error. Make sure that the node in the message is the node that you want, before you use the id or the ref. These commands run with no warning:
+
+```sh
+knoll den rm 4f1c2a9b7d3e --node work:t1a2:n3b4
+knoll den rm dev --node work:t1a2:n3b4
+```
+
+A node name follows the same table when a relay did not answer. An offline node stays in the node list, so its name is not a problem.
+
+A command that needs a node, but has no `--node`, uses the node of this machine. If this machine has no node, it uses the only node in the list. When a relay did not answer, that relay can have more nodes, so the command follows the same table: `runtime remove` stops, and `runtime ls` prints a warning.
+
+In a command that Knoll proposes, each name, id and ref of others has only characters that are safe to copy into a shell: letters, digits and `.`, `_`, `:`, `@`, `%`, `+`, `-`. In place of another value, the message gives the id, a placeholder such as `<ref>`, or the advice to give the profile or the node a new name. This is not so for URLs, for file paths, and for values that you typed in the same command. A node or a relay can also send a complete command, for example to update that machine. Knoll shows such a command as text, so read it before you run it.
+
+In a script, use `--node <ref>` together with the den id. Take the full ref from `knoll node ls`.
+
+After an update of the CLI, update the relay and the local `knoll serve` too, and restart `knoll serve`. See [Use Knoll safely](security.md#use-knoll-safely).
+
+A node can send a den with an id or a name that is not valid. Knoll does not use such a den. `den ls` prints one line about it on stderr.
+
+#### Text from other machines
+
+Names, tags, errors and other text that a node, a relay or a team member chose can have control characters. The CLI prints a control character, a Unicode format character or a line separator as an escape, for example `\x1b`. This is not so for JSON, and not for the output of `den exec`, `den shell`, `den logs` and `den cp <den>:<path> -`.
 
 #### Start, stop, restart and remove
 
@@ -278,7 +357,7 @@ With `--json`, the number of names in the command picks the output:
 
 Failures are on stderr and in the exit code, not in the JSON.
 
-In the questions, the output lines and the errors of these commands, a control character, a Unicode format character or a line separator in a name shows as an escape, for example `\x1b`. The questions and the output lines cut a name or an id after 64 characters and show `…` there. The JSON has the name as it is.
+The questions and the output lines of these commands cut a name or an id after 64 characters and show `…` there. The JSON has the name as it is.
 
 #### A den in the state error
 
@@ -369,27 +448,15 @@ It holds no attached team secrets, forwards, entrances or routes. Attach the sec
 A local den is in no team, and [team secrets](secrets.md) cannot attach to it. When the node has links to teams (`knoll link ls`) and you give no `--local`, `--node`, `--team` or `--profile` (or `KNOLL_PROFILE`), `import` makes sure that you know where the den goes:
 
 - On a terminal, it asks before it sends the archive. The list has the nodes that can create a den for you, this machine as a local den, and each linked team that you cannot use now, with the reason.
-- Without a terminal, with `--json` and with `-` as the file, it does not ask. It writes a warning to stderr before it makes a local den. To ask, `import` needs a terminal for stdin and for stderr, because the question goes to stderr.
+- Without a terminal, with `--json` and with `-` as the file, it does not ask. It writes a warning to stderr before it makes a local den. The warning lists each linked team with [what selects it](#how-knoll-finds-a-team). It does not wait for a relay. To ask, `import` needs a terminal for stdin and for stderr, because the question goes to stderr.
 
 | Flag | Where the den goes |
 |---|---|
 | `--local` | This machine, in no team. No question and no warning. Do not use it with `--team`, `--profile` or `--node`. `KNOLL_PROFILE` has no effect. |
-| `--team TEAM` | A node of the team. When several nodes of the team can create, `import` asks. When it does not ask (no terminal, `--json` or `-`), this machine gets the den if it is linked to the team and can create there. If not, `import` stops: choose with `--node`. |
+| `--team TEAM` | A node of the team. When several nodes of the team can create, `import` asks. When it does not ask (no terminal, `--json` or `-`), this machine gets the den if it has a connected link to the team and can create there. One link that works is sufficient. If the link and the profile use two URLs, Knoll must also have the [proof](#how-knoll-finds-a-team) that they are one relay. In all other cases, `import` stops: choose with `--node`. It also stops when only one other node of the team can create, and a node of the team on which you can create dens is offline. |
 | `--node NODE` | That node. |
 
-When `knoll serve` runs, `--team` takes the id, the slug or the name of a team, and there is no default team:
-
-- `import` looks at the teams of all your profiles and at the teams that this node is linked to. With `--profile` (or `KNOLL_PROFILE`), it looks only at the teams of that profile.
-- A link has no slug. When no profile gives the team, and this node only has a link to it, use its id or its name. The name of a linked team is its name from the time of the link, so the id is safer.
-- An id selects its team, also when another team has that id as its name.
-- If several teams have the value as slug or name, `import` stops and lists each team with its id, relay and profile. Uppercase and lowercase letters are the same. Use the id, or add `--profile`.
-
-A slug or name of a team outside the current profile is not clear in two cases:
-
-- A profile gives no teams, because its relay does not answer in 10 seconds, refuses the list or ended the session.
-- This node has a link to another team, and no profile is in that team. The slug of that team is not known.
-
-`import` then stops, lists these linked teams with their ids, and shows the command with the id of the team that it found. A team that is not usable now is also an error: `import` never goes on to another team. The line that starts the import names the node, the team and the relay.
+`--team` finds the team as [other commands for dens do](#how-knoll-finds-a-team). When `knoll serve` runs, there is no default team. When a team is not clear, `import` also shows the command that selects the team that it found. The command has `--profile` when you have a profile on another relay, or when you gave a profile. When Knoll knows no profile for the team, it says what to add. With `--url` and a profile on another relay, it asks for a node ref in `--node`. A team that is not usable now is an error: `import` never goes on to another team. The line that starts the import names the node, the team and the relay.
 
 Directly on a relay (no `knoll serve`, or `--url` with a relay), `--team` takes the id or the slug, not the name. The default is the team of the profile.
 
@@ -397,8 +464,8 @@ With `--url`, a profile has no effect: the hub at the URL uses the profiles of i
 
 An import into a team goes through the relay, so it needs a signed-in profile that is in the team and has **create** on the node. If not, `import` makes no den and says what to do:
 
-- No profile is in the linked team: it prints the two commands to run, the sign-in and the same import with `--team`. If this node is also offline in that team, it says so: look at `knoll link ls`.
-- A saved profile is on the relay of the team, and the relay did not answer or the session ended: it is not known if the profile is in the team. Look at `knoll link ls` or `knoll profile ls --check`. Sign in again only if the session ended. `import` prints the sign-in and the same import with `--team`.
+- No profile is in the linked team: it prints the sign-in and the same import with `--team`. If you have a profile on another relay, it prints only the sign-in, and says which profile to add to the import. If this node is also offline in that team, it says so: look at `knoll link ls`.
+- A saved profile is on the relay of the team, and the relay did not answer or the session ended: it is not known if the profile is in the team. Look at `knoll link ls` or `knoll profile ls --check`. Sign in again only if the session ended. `import` prints the sign-in and the same import.
 - A saved profile is on the relay of the team, and the relay refused the list of teams: `import` prints the error of the relay, for example that you must confirm your email address.
 - Only profiles on other relays gave no teams: `import` prints the sign-in to the relay of the team, and says which profiles it does not know about.
 - The profile may not create: ask a team manager for the permission.
@@ -696,6 +763,7 @@ When `knoll serve` runs, link changes apply at once. Else the next `knoll serve`
 - `set-url` changes only the relay URL of a link. The link keeps its id, node token and dens. Knoll first makes sure that the new URL is the same relay and team. If the check fails, nothing changes. See [Move a relay to a new URL](relay.md#move-a-relay-to-a-new-url).
 - `set-url` changes one link. Each link of the relay needs its own `set-url`.
 - `ls` also shows the lost links. See [Dens without a link](#dens-without-a-link). `ls --json` prints only the links.
+- `add --team` takes the id, the slug or the name of a team of the profile. If several teams have the value, it stops and lists them. See [How Knoll finds a team](#how-knoll-finds-a-team).
 - `add` with a profile renews the link of the same team at the same URL, and keeps its id and dens. If the node has a link to that team at another URL, `add` stops before it changes anything. The error gives the commands for the two solutions.
 - `add` with a pairing code cannot stop there, because the code names its team only after the registration. It makes a second link, and the first link cannot connect any more. To repair the first link, sign in at its URL and run `knoll link add` with that profile.
 - `set-url` and `add` refuse an `http://` URL that is not loopback, unless you set `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`. When `knoll serve` runs, its own setting decides, and the flag of the command is not sufficient. Start `knoll serve` with `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`.
@@ -922,7 +990,7 @@ The relay operator (`--owner-email` of the relay) manages the relay with `knoll 
 | `knoll admin teams delete <team>` | Deletes a team and unlinks its nodes |
 | `knoll admin teams limits <team> [--bandwidth MB] [--connections N] [--requests-per-min N] [--default]` | Shows or sets the own entrance limits of a team (its `public` and `link` entrances), over the relay defaults. A flag that is not given keeps its value. `--bandwidth` is in MB/s (1 MB = 1,000,000 bytes). `--default` removes the own limits. |
 | `knoll admin nodes` | Lists every node registration |
-| `knoll admin nodes unlink <team> <node>` | Removes a node from a team. Its tunnel closes. |
+| `knoll admin nodes unlink <team> <node>` | Removes a node from a team. Its tunnel closes. `<team>` is a team id, slug or name. |
 | `knoll admin signup`, `knoll admin signup set open\|invite\|closed\|default` | Shows or sets the signup mode. `default` uses the `--signup` flag of the relay again. |
 | `knoll admin entrances`, `knoll admin entrances set [--modes M] [--routes-url U] [--relay-ports a-b] [--bandwidth MB] [--connections N] [--requests-per-min N]` | Shows or changes the entrance settings, as the Entrances card of the relay settings does: the modes that are on (`team`, `link`, `public`, `port`, `connect`), the routes host, the relay port range and the default limits of each team. `""` for `--routes-url` or `--relay-ports` uses the relay flag again. `0` is no limit. |
 | `knoll admin usage` | Totals of the relay |

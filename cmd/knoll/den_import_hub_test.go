@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/apiclient/apiclienttest"
 )
 
@@ -141,9 +142,9 @@ func TestImportLocalWithoutHub(t *testing.T) {
 
 // A relay that holds the request for its teams does not stop the import.
 func TestImportRelayHoldsTeams(t *testing.T) {
-	old := teamsTimeout
-	teamsTimeout = time.Second
-	defer func() { teamsTimeout = old }()
+	old := apiclient.TeamsTimeout
+	apiclient.TeamsTimeout = time.Second
+	defer func() { apiclient.TeamsTimeout = old }()
 	var released atomic.Bool
 	hold := func(_ http.ResponseWriter, r *http.Request) bool {
 		select {

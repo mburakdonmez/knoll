@@ -31,7 +31,7 @@ func (r *Runner) cloneOut(ctx context.Context, id string, cr model.CloneRequest,
 	if r.cfg.Clones == nil {
 		return model.CloneResponse{}, errorf(model.ErrUnavailable, "this node has no relay link")
 	}
-	if !ValidID(grant) {
+	if !model.ValidDenID(grant) {
 		return model.CloneResponse{}, badRequest("invalid clone grant %q", grant)
 	}
 	if cr.Node == "" {

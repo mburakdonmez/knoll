@@ -71,7 +71,7 @@ func getDenUsage(ctx context.Context, c *apiclient.Client, in denUsageInput) (*s
 			return nil, nil, err
 		}
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -107,7 +107,7 @@ func getDenUsage(ctx context.Context, c *apiclient.Client, in denUsageInput) (*s
 }
 
 func getNodeUsage(ctx context.Context, c *apiclient.Client, in nodeInput) (*sdk.CallToolResult, any, error) {
-	n, err := c.ResolveNode(ctx, in.Node)
+	n, err := c.ResolveNode(ctx, in.Node, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
