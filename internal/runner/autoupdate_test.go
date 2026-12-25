@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,5 +142,55 @@ func TestCloseCancelsRunnerJobs(t *testing.T) {
 	}
 	if got := recorded(t, r); got[model.EngineDocker] != "" {
 		t.Fatalf("an unfinished auto update must be queued again: %v", got)
+	}
+}
+
+// Close cancels a job that the queue started, but that did not reach the runner yet. It does not fail. A retry after
+// Close ends at once and does no work: the queue can outlive the runner.
+func TestCloseCancelsAJobThatStarts(t *testing.T) {
+	q := jobs.New("node")
+	t.Cleanup(q.Close)
+	r := newTestRunner(t, tempHome(t), seedImages(newFake()), Config{Jobs: q})
+	var worked atomic.Bool
+	run := r.jobRun(func(context.Context, func(*model.Progress)) error { worked.Store(true); return nil })
+	started, reach := make(chan struct{}, 2), make(chan struct{})
+	var cleaned atomic.Bool
+	j, err := r.enqueue(jobs.Spec{Kind: model.JobImageDownload, Title: "Download", OnCancel: func() { cleaned.Store(true) },
+		Run: func(ctx context.Context, report func(*model.Progress)) error {
+			started <- struct{}{}
+			<-reach
+			return run(ctx, report)
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	closed := make(chan struct{})
+	go func() { r.Close(); close(closed) }()
+	for !r.shuttingDown() {
+		time.Sleep(time.Millisecond)
+	}
+	close(reach)
+	<-closed
+	if got, _ := q.Get(j.ID); got.State != model.JobCanceled || !cleaned.Load() {
+		t.Fatalf("job after Close %+v, cleaned %v", got, cleaned.Load())
+	}
+
+	if _, err := q.Retry(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, _ := q.Get(j.ID)
+		if got.State == model.JobFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a retry after Close %+v", got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if worked.Load() {
+		t.Fatal("the job worked after Close")
 	}
 }
