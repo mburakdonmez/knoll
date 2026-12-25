@@ -69,9 +69,14 @@ func (c *Client) call(ctx context.Context, op string, args, result any, line fun
 		}
 	}
 	b, _ := json.Marshal(req)
-	if _, err := conn.Write(append(b, '\n')); err != nil {
-		return fmt.Errorf("send to the Knoll root helper: %w", err)
-	}
+	// The helper refuses a caller before it reads the request: it answers and closes the connection. So the client reads
+	// the answer also after a failed write. The read does not wait for the write: the Windows pipe has no buffer, so the
+	// two sides would wait for each other.
+	sent := make(chan error, 1)
+	go func() {
+		_, err := conn.Write(append(b, '\n'))
+		sent <- err
+	}()
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 64<<10), 8<<20)
 	for sc.Scan() {
@@ -95,6 +100,9 @@ func (c *Client) call(ctx context.Context, op string, args, result any, line fun
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if err := <-sent; err != nil {
+		return fmt.Errorf("send to the Knoll root helper: %w", err)
 	}
 	if err := sc.Err(); err != nil {
 		return fmt.Errorf("read from the Knoll root helper: %w", err)

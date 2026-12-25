@@ -4,6 +4,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- When the root helper refuses a user, Knoll always says that the helper does not allow this user yet. Before, it sometimes showed "write: broken pipe" (#64).
+
 ## [0.3.2] - 2026-12-25
 
 ### Security fix: update now
