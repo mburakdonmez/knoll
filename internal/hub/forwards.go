@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/forward"
@@ -22,6 +23,9 @@ type PortOpener interface {
 	OpenLocalPort(ctx context.Context, den string, port int) (forward.Conn, error)
 	OpenLocalUDP(ctx context.Context, den string, port, idleSec int) (forward.DatagramConn, error)
 }
+
+// Times of forward.Config, 0 for the default. Tests shorten them.
+var forwardPoll, forwardPortRetry time.Duration
 
 func (h *Hub) forwardRoutes() {
 	h.mux.HandleFunc("GET /api/v1/local/forwards", func(w http.ResponseWriter, r *http.Request) {
@@ -79,12 +83,13 @@ func (n hubNode) Ports(ctx context.Context, node, den string) ([]model.Port, err
 	return ps, err
 }
 
-func (n hubNode) SetPort(ctx context.Context, node, den string, port int, protocol string, req model.PortRequest) error {
+func (n hubNode) SetPort(ctx context.Context, node, den string, port int, protocol string, req model.PortRequest) (p model.Port, err error) {
 	path, err := n.portPath(ctx, node, den, port, protocol)
 	if err != nil {
-		return err
+		return p, err
 	}
-	return n.h.nodeJSON(ctx, http.MethodPut, node, path, req, nil)
+	err = n.h.nodeJSON(context.WithValue(ctx, ownCall{}, true), http.MethodPut, node, path, req, &p)
+	return p, err
 }
 
 func (n hubNode) DeletePort(ctx context.Context, node, den string, port int, protocol string) error {

@@ -242,7 +242,8 @@ func New(cfg Config) (*Hub, error) {
 	h.mux.HandleFunc("/api/v1/profiles/{name}/relay/{rest...}", h.handleProfileRelay)
 	h.local = recording.NewLocal(cfg.Home, h.nodeDo, cfg.Logger)
 	h.recordingRoutes()
-	h.forwards = forward.New(forward.Config{Home: cfg.Home, Node: hubNode{h}, Logger: cfg.Logger, Events: h.forwardEvent})
+	h.forwards = forward.New(forward.Config{Home: cfg.Home, Node: hubNode{h}, Logger: cfg.Logger, Events: h.forwardEvent,
+		Poll: forwardPoll, PortRetry: forwardPortRetry})
 	h.forwardRoutes()
 	h.entranceRoutes()
 	h.agentRoutes()
@@ -470,6 +471,12 @@ func (h *Hub) handleNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, model.ErrNotFound, "no such endpoint")
 		return
 	}
+	done, err := h.takePort(r, rest)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	defer done()
 	if localID, local := h.b.LocalNode(); local != nil && ref == localID {
 		serveLocal(w, r, local, rest)
 		return

@@ -178,12 +178,20 @@ func (s hubDenEntrances) Create(ctx context.Context, req model.EntranceRequest) 
 			return model.Entrance{}, err
 		}
 	}
+	done, err := s.h.forwards.UsePort(ctx, req.Den, req.RemotePort, req.Protocol)
+	if err != nil {
+		return model.Entrance{}, err
+	}
+	defer done()
 	if err := s.enable(ctx, target, req.Den, req.RemotePort, req.Protocol); err != nil {
 		return model.Entrance{}, err
 	}
 	var e model.Entrance
 	if err := s.call(ctx, http.MethodPost, listen, denRest(req.ListenDen)+"/entrances", body, &e); err != nil {
 		return model.Entrance{}, err
+	}
+	if req.Hold && req.CreatedBy == model.ForwardByCLI { // `den forward --into` makes it again after a cut
+		s.h.forwards.HoldPort(req.Den, req.RemotePort, req.Protocol, req.HoldPID)
 	}
 	return denView(listen, e), nil
 }
@@ -238,7 +246,8 @@ func (s hubDenEntrances) enable(ctx context.Context, node, den string, port int,
 	}) {
 		return nil
 	}
-	return n.SetPort(ctx, node, den, port, protocol, model.PortRequest{Enabled: new(true)})
+	_, err = n.SetPort(ctx, node, den, port, protocol, model.PortRequest{Enabled: new(true)})
+	return err
 }
 
 // split reads <listen node ref>:<entrance id>.

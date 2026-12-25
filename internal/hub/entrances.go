@@ -40,7 +40,13 @@ func (h *Hub) entranceRoutes() {
 		if !decodeJSON(w, r, &p) {
 			return
 		}
-		h.respond(w, func() (any, error) { return d.Update(withClient(r.Context(), r), r.PathValue("ref"), p) })
+		h.respond(w, func() (any, error) {
+			e, err := d.Update(withClient(r.Context(), r), r.PathValue("ref"), p)
+			if err == nil && p.Running != nil && !*p.Running {
+				h.portReleased(e)
+			}
+			return e, err
+		})
 	})
 	h.mux.HandleFunc("DELETE /api/v1/entrances/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		ctx := withClient(r.Context(), r)
@@ -52,11 +58,20 @@ func (h *Hub) entranceRoutes() {
 			h.writeErr(w, err)
 			return
 		}
+		h.portReleased(e)
 		if e.Kind == model.EntranceMachine {
 			h.entranceEvent(ctx, "entrance.remove", e)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// portReleased tells the forwards that a user stopped or removed e, a den or relay entrance: a
+// port that a forward added can go now. The end of a machine entrance removes the port itself.
+func (h *Hub) portReleased(e model.Entrance) {
+	if e.Kind != model.EntranceMachine {
+		h.forwards.ReleasePort(e.Den, e.RemotePort, e.Protocol)
+	}
 }
 
 // entranceEvent reports a machine entrance change to nodes with the entrances feature.

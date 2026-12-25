@@ -106,8 +106,14 @@ type fakeRelay struct {
 	// api answers for the nodes (default nodeAPI).
 	api func(id string) http.Handler
 
-	mu        sync.Mutex
-	entrances []model.Entrance // relay entrances of every team
+	// failEntrances makes GET /api/v1/entrances answer 502.
+	failEntrances atomic.Bool
+	// denEntrances are the den entrances of the nodes (default: none).
+	denEntrances func(node string) []model.Entrance
+
+	mu         sync.Mutex
+	entrances  []model.Entrance // relay entrances of every team
+	listErrors []model.EntranceListError
 }
 
 func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fakeRelay {
@@ -150,6 +156,35 @@ func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fake
 		r2.URL.RawPath = ""
 		fr.api(r.PathValue("id")).ServeHTTP(w, r2)
 	}))
+	mux.HandleFunc("GET /api/v1/entrances", authed(func(w http.ResponseWriter, r *http.Request) {
+		if fr.failEntrances.Load() {
+			writeError(w, http.StatusBadGateway, model.ErrUnavailable, "the relay restarts")
+			return
+		}
+		team := r.Header.Get("X-Knoll-Team")
+		nodes, member := fr.nodes[team]
+		if !member {
+			writeError(w, 404, model.ErrNotFound, "no such team")
+			return
+		}
+		fr.mu.Lock()
+		defer fr.mu.Unlock()
+		out := model.EntranceList{Entrances: []model.Entrance{}, Errors: append([]model.EntranceListError{}, fr.listErrors...)}
+		for _, e := range fr.entrances {
+			if e.TeamID == team {
+				out.Entrances = append(out.Entrances, e)
+			}
+		}
+		for _, id := range nodes {
+			if fr.denEntrances != nil {
+				out.Entrances = append(out.Entrances, fr.denEntrances(id)...)
+			}
+		}
+		writeJSON(w, 200, out)
+	}))
+	mux.HandleFunc("GET /api/v1/relay/info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, model.RelayInfo{Name: "relay", Version: "0.3.1", APIFeatures: model.RelayFeatures()})
+	})
 	mux.HandleFunc("GET /api/v1/teams/{team}/entrances", authed(func(w http.ResponseWriter, r *http.Request) {
 		fr.mu.Lock()
 		defer fr.mu.Unlock()

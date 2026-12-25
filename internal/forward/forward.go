@@ -1,6 +1,7 @@
 // Package forward keeps the local forwards of the local hub: a listener on
 // this machine for each one, and a pipe from each accepted connection to a
-// port of a den. Persistent forwards are saved in $KNOLL_HOME.
+// port of a den. Persistent forwards, and the den ports that forwards added,
+// are saved in $KNOLL_HOME.
 package forward
 
 import (
@@ -26,7 +27,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// FileName is the file in $KNOLL_HOME with the persistent forwards.
+// FileName is the file in $KNOLL_HOME with the persistent forwards and the added den ports.
 const FileName = "forwards.json"
 
 // Conn is a connection to a den port.
@@ -50,8 +51,11 @@ const MaxDatagram = 65507
 type Node interface {
 	Den(ctx context.Context, node, den string) (*model.Den, error)
 	Ports(ctx context.Context, node, den string) ([]model.Port, error)
-	SetPort(ctx context.Context, node, den string, port int, protocol string, req model.PortRequest) error
+	SetPort(ctx context.Context, node, den string, port int, protocol string, req model.PortRequest) (model.Port, error)
 	DeletePort(ctx context.Context, node, den string, port int, protocol string) error
+	// Unused reports for each port whether no entrance on a node or a relay uses it. It is also
+	// false when a place that can have such an entrance does not answer.
+	Unused(ctx context.Context, ports []DenPort) []bool
 	Dial(ctx context.Context, node, den string, port int) (Conn, error)
 	// DialUDP opens one UDP flow; idleSec > 0 is the idle timeout on the node.
 	DialUDP(ctx context.Context, node, den string, port, idleSec int) (DatagramConn, error)
@@ -111,6 +115,12 @@ type Config struct {
 	Logger *slog.Logger
 	// Poll is how often the manager reads the state of the dens (default 3 s).
 	Poll time.Duration
+	// PortRetry is how often the manager looks again at an added den port that is in use, or
+	// whose node does not answer (default 45 s).
+	PortRetry time.Duration
+	// PortWait is how long an added den port waits for a command that runs and can make its
+	// forward or entrance again (default 4 min).
+	PortWait time.Duration
 	// Alive reports whether a process of this machine runs (default: processAlive).
 	Alive func(pid int) bool
 	// Events, when set, gets the start, stop and error of each forward. It
@@ -144,9 +154,14 @@ type Manager struct {
 	alive  func(int) bool
 	events func(context.Context, Event)
 
-	mu     sync.Mutex
-	list   []*fwd // in creation order
-	closed bool
+	portRetry, portWait time.Duration
+
+	mu       sync.Mutex
+	list     []*fwd // in creation order
+	added    []*addedPort
+	gates    map[portKey]*portGate // den ports with a create or a removal that runs
+	sweeping bool                  // the poll loop looks at the added ports
+	closed   bool
 	// startMu makes starts and stops of one forward run one at a time.
 	startMu sync.Map // id → *sync.Mutex
 
@@ -160,8 +175,6 @@ type Manager struct {
 type fwd struct {
 	model.Forward
 	running bool // the user wants it to run
-	// addedPort: this forward added the port to the node; Remove deletes it.
-	addedPort bool
 	// enablePending: enable the port on the node when it answers again.
 	enablePending bool
 	ln            io.Closer // net.Listener (tcp) or net.PacketConn (udp)
@@ -184,13 +197,14 @@ type stored struct {
 	Bind           string    `json:"bind"`
 	LocalPort      int       `json:"local_port"`
 	Running        bool      `json:"running"`
-	AddedPort      bool      `json:"added_port,omitempty"`
+	AddedPort      bool      `json:"added_port,omitempty"` // for hubs up to 0.3.2, which have no storeFile.Ports
 	CreatedBy      string    `json:"created_by"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
 type storeFile struct {
-	Forwards []stored `json:"forwards"`
+	Forwards []stored     `json:"forwards"`
+	Ports    []*addedPort `json:"ports"` // nil: a file of 0.3.2 or older
 }
 
 // New loads the persistent forwards, starts those that ran, and polls the
@@ -202,15 +216,24 @@ func New(cfg Config) *Manager {
 	if cfg.Poll <= 0 {
 		cfg.Poll = 3 * time.Second
 	}
+	if cfg.PortRetry <= 0 {
+		cfg.PortRetry = defaultPortRetry
+	}
+	if cfg.PortWait <= 0 {
+		cfg.PortWait = defaultPortWait
+	}
 	if cfg.Alive == nil {
 		cfg.Alive = processAlive
 	}
-	m := &Manager{node: cfg.Node, log: cfg.Logger.With("component", "forwards"), poll: cfg.Poll, alive: cfg.Alive, events: cfg.Events}
+	m := &Manager{node: cfg.Node, log: cfg.Logger.With("component", "forwards"), poll: cfg.Poll, alive: cfg.Alive, events: cfg.Events,
+		portRetry: cfg.PortRetry, portWait: cfg.PortWait, gates: map[portKey]*portGate{}}
 	if cfg.Home != "" {
 		m.path = filepath.Join(cfg.Home, FileName)
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
-	for _, s := range m.load() {
+	sf := m.load()
+	m.added = sf.Ports
+	for _, s := range sf.Forwards {
 		proto := s.Protocol
 		if proto == "" {
 			proto = model.PortProtocolTCP
@@ -220,8 +243,11 @@ func New(cfg Config) *Manager {
 			Protocol: proto, IdleTimeoutSec: s.IdleTimeoutSec,
 			Bind: s.Bind, LocalPort: s.LocalPort, Mode: model.ForwardPersistent, State: model.ForwardStopped,
 			CreatedBy: s.CreatedBy, CreatedAt: s.CreatedAt,
-		}, running: s.Running, addedPort: s.AddedPort, conns: map[io.Closer]struct{}{}}
+		}, running: s.Running, conns: map[io.Closer]struct{}{}}
 		m.list = append(m.list, f)
+		if sf.Ports == nil && s.AddedPort {
+			m.recordLocked(f, time.Time{})
+		}
 		if f.running {
 			// The port was enabled when it ran: the poll reports a disable since.
 			if err := m.listen(f); err != nil {
@@ -238,39 +264,39 @@ func New(cfg Config) *Manager {
 	return m
 }
 
-func (m *Manager) load() []stored {
+func (m *Manager) load() (sf storeFile) {
 	if m.path == "" {
-		return nil
+		return sf
 	}
 	data, err := os.ReadFile(m.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return sf
 	}
-	var sf storeFile
 	if err == nil {
 		err = json.Unmarshal(data, &sf)
 	}
 	if err != nil {
 		m.log.Warn("read forwards", "path", m.path, "err", err)
-		return nil
+		return storeFile{}
 	}
-	return sf.Forwards
+	return sf
 }
 
-// save writes the persistent forwards. Call it with m.mu held.
+// save writes the persistent forwards and the added den ports. Call it with m.mu held.
 func (m *Manager) save() {
 	if m.path == "" {
 		return
 	}
-	sf := storeFile{Forwards: []stored{}}
+	sf := storeFile{Forwards: []stored{}, Ports: m.savedPortsLocked()}
 	for _, f := range m.list {
 		if f.Mode != model.ForwardPersistent {
 			continue
 		}
+		added := slices.ContainsFunc(m.added, func(a *addedPort) bool { return a.key() == f.key() })
 		sf.Forwards = append(sf.Forwards, stored{
 			ID: f.ID, Node: f.Node, Den: f.Den, DenName: f.DenName, RemotePort: f.RemotePort,
 			Protocol: f.Protocol, IdleTimeoutSec: f.IdleTimeoutSec,
-			Bind: f.Bind, LocalPort: f.LocalPort, Running: f.running, AddedPort: f.addedPort,
+			Bind: f.Bind, LocalPort: f.LocalPort, Running: f.running, AddedPort: added,
 			CreatedBy: f.CreatedBy, CreatedAt: f.CreatedAt,
 		})
 	}
@@ -287,7 +313,8 @@ func (m *Manager) save() {
 }
 
 // Close stops every listener and connection. Persistent forwards stay saved
-// as they are; ephemeral forwards are gone.
+// as they are; ephemeral forwards are gone. The added den ports stay on their
+// nodes: the next hub removes those that nothing uses.
 func (m *Manager) Close() {
 	m.cancel()
 	m.mu.Lock()
@@ -295,7 +322,6 @@ func (m *Manager) Close() {
 	for _, f := range m.list {
 		m.closeLocked(f)
 	}
-	m.list = nil
 	m.mu.Unlock()
 	m.wg.Wait()
 }
@@ -305,6 +331,9 @@ func (m *Manager) List(node, den string) []model.Forward {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []model.Forward{}
+	if m.closed {
+		return out
+	}
 	for _, f := range m.list {
 		if (node == "" || f.Node == node) && (den == "" || f.Den == den) {
 			out = append(out, m.viewLocked(f))
@@ -345,7 +374,12 @@ func (m *Manager) emitLocked(ctx context.Context, kind string, f *fwd, msg strin
 	m.events(ctx, Event{Kind: kind, Forward: m.viewLocked(f), Connections: f.accepted.Load(), Message: msg})
 }
 
+// findLocked is the forward with id, or nil. After Close no forward is left, and
+// the list is only for save.
 func (m *Manager) findLocked(id string) *fwd {
+	if m.closed {
+		return nil
+	}
 	for _, f := range m.list {
 		if f.ID == id {
 			return f
@@ -437,6 +471,13 @@ func (m *Manager) Create(ctx context.Context, req model.ForwardRequest) (model.F
 	}, conns: map[io.Closer]struct{}{}}
 	unlock := m.lock(f.ID)
 	defer unlock()
+	// Until the forward is in the list, a removal of the port does not see it.
+	done, err := m.UsePort(ctx, f.Den, f.RemotePort, f.Protocol)
+	if err != nil {
+		m.startMu.Delete(f.ID)
+		return model.Forward{}, err
+	}
+	defer done()
 	if err := m.start(ctx, f, true); err != nil {
 		m.startMu.Delete(f.ID)
 		m.startFailed(ctx, f, err)
@@ -444,7 +485,14 @@ func (m *Manager) Create(ctx context.Context, req model.ForwardRequest) (model.F
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		m.closeLocked(f) // Close did not see it
+		return model.Forward{}, errStops()
+	}
 	m.list = append(m.list, f)
+	for a := range m.addedLocked(f.key()) {
+		a.PIDs, a.until = slices.DeleteFunc(a.PIDs, func(pid int) bool { return pid > 0 && pid == f.OwnerPID }), time.Time{}
+	}
 	m.save()
 	return m.viewLocked(f), nil
 }
@@ -528,21 +576,26 @@ func (m *Manager) Update(ctx context.Context, id string, p model.ForwardPatch) (
 		}
 	case stop:
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		f.running = false
 		m.stopLocked(ctx, f)
 		f.State, f.Message = model.ForwardStopped, ""
-		if f.Mode == model.ForwardEphemeral {
+		ended := f.Mode == model.ForwardEphemeral
+		if ended {
 			m.dropLocked(f)
 		}
 		m.save()
-		return m.viewLocked(f), nil
+		v := m.viewLocked(f)
+		m.mu.Unlock()
+		if ended {
+			m.sweepPort(ctx, f)
+		}
+		return v, nil
 	}
 	return m.Get(id)
 }
 
-// Remove stops a forward and forgets it. A port that the forward added to
-// the node is removed when no other forward uses it.
+// Remove stops a forward and forgets it. A port that a forward added to the
+// node is removed when no other forward and no entrance uses it.
 func (m *Manager) Remove(ctx context.Context, id string) error {
 	unlock := m.lock(id)
 	defer unlock()
@@ -555,28 +608,17 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.stopLocked(ctx, f)
 	m.dropLocked(f)
 	m.save()
-	removePort := f.addedPort && !m.portUsedLocked(f.Node, f.Den, f.RemotePort, f.Protocol)
 	m.mu.Unlock()
-	if removePort {
-		if err := m.node.DeletePort(ctx, f.Node, f.Den, f.RemotePort, f.Protocol); err != nil && statusOf(err) != http.StatusNotFound {
-			m.log.Warn("remove the port of a forward", "forward", f.ID, "port", f.RemotePort, "err", err)
-		}
-	}
+	m.sweepPort(ctx, f)
 	return nil
-}
-
-func (m *Manager) portUsedLocked(node, den string, port int, proto string) bool {
-	for _, o := range m.list {
-		if o.Node == node && o.Den == den && o.RemotePort == port && o.Protocol == proto {
-			return true
-		}
-	}
-	return false
 }
 
 func (m *Manager) dropLocked(f *fwd) {
 	m.list = slices.DeleteFunc(m.list, func(o *fwd) bool { return o == f })
 	m.startMu.Delete(f.ID)
+	for a := range m.addedLocked(f.key()) {
+		a.next = time.Time{}
+	}
 }
 
 // start checks the den, listens and enables the port. strict (a new
@@ -617,10 +659,9 @@ func (m *Manager) start(ctx context.Context, f *fwd, strict bool) error {
 		return err
 	}
 
-	added, pending := false, false
+	pending := false
 	if b != nil && !portEnabled(b, port, f.Protocol) {
-		added, err = m.enable(bctx, f)
-		if err != nil {
+		if err := m.enable(bctx, f); err != nil {
 			m.mu.Lock()
 			m.closeLocked(f)
 			m.mu.Unlock()
@@ -633,7 +674,6 @@ func (m *Manager) start(ctx context.Context, f *fwd, strict bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f.running = true
-	f.addedPort = f.addedPort || added
 	f.enablePending = pending
 	if waiting != "" {
 		f.State, f.Message = model.ForwardWaiting, waiting
@@ -663,17 +703,27 @@ func portEnabled(b *model.Den, port int, proto string) bool {
 	return slices.Contains(b.Ports, port)
 }
 
-// enable enables the port of f on the node. added is true when the node
-// did not have the port at all.
-func (m *Manager) enable(ctx context.Context, f *fwd) (added bool, err error) {
+// enable enables the port of f on the node, and records it when the node did
+// not have the port at all.
+func (m *Manager) enable(ctx context.Context, f *fwd) error {
+	done, err := m.UsePort(ctx, f.Den, f.RemotePort, f.Protocol)
+	if err != nil {
+		return err
+	}
+	defer done()
 	ports, err := m.node.Ports(ctx, f.Node, f.Den)
 	if err != nil {
-		return false, err
+		return err
 	}
-	added = !slices.ContainsFunc(ports, func(p model.Port) bool {
-		return p.Port == f.RemotePort && (p.Protocol == f.Protocol || p.Protocol == "" && f.Protocol == model.PortProtocolTCP)
-	})
-	return added, m.node.SetPort(ctx, f.Node, f.Den, f.RemotePort, f.Protocol, model.PortRequest{Enabled: new(true)})
+	p, err := m.node.SetPort(ctx, f.Node, f.Den, f.RemotePort, f.Protocol, model.PortRequest{Enabled: new(true)})
+	if err != nil || slices.ContainsFunc(ports, func(p model.Port) bool { return isPort(p, f.RemotePort, f.Protocol) }) {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recordLocked(f, p.CreatedAt)
+	m.save()
+	return nil
 }
 
 // listen opens the local port of f. A local port 0 takes the remote port
@@ -953,20 +1003,36 @@ func (m *Manager) loop() {
 type denKey struct{ node, den string }
 
 // check reads the dens of running forwards and moves each forward to the
-// state of its den. It removes ephemeral forwards whose owner ended.
+// state of its den. It removes ephemeral forwards whose owner ended, and
+// starts the removal of the added den ports that nothing uses.
 func (m *Manager) check() {
 	m.mu.Lock()
-	keys := map[denKey]bool{}
+	keys, ended := map[denKey]bool{}, false
 	for _, f := range slices.Clone(m.list) {
 		if f.OwnerPID > 0 && f.Mode == model.ForwardEphemeral && !m.alive(f.OwnerPID) {
 			m.log.Info("the owner of a forward ended", "forward", f.ID, "pid", f.OwnerPID)
 			m.stopLocked(m.ctx, f)
 			m.dropLocked(f)
+			ended = true
 			continue
 		}
 		if f.running {
 			keys[denKey{f.Node, f.Den}] = true
 		}
+	}
+	if ended {
+		m.save()
+	}
+	if !m.sweeping && m.dueLocked(time.Now()) {
+		m.sweeping = true
+		m.wg.Go(func() {
+			ctx, cancel := context.WithTimeout(m.ctx, sweepLimit)
+			defer cancel()
+			m.sweep(ctx, func(*addedPort) bool { return true })
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.sweeping = false
+		})
 	}
 	m.mu.Unlock()
 	var wg sync.WaitGroup
@@ -1009,10 +1075,9 @@ func (m *Manager) apply(ctx context.Context, f *fwd, b *model.Den, err error) {
 	enabled := b != nil && portEnabled(b, f.RemotePort, f.Protocol)
 	m.mu.Unlock()
 	if err == nil && !enabled && pending && b.State == model.StateRunning {
-		added, eerr := m.enable(ctx, f)
+		eerr := m.enable(ctx, f)
 		m.mu.Lock()
 		f.enablePending = false
-		f.addedPort = f.addedPort || added
 		if eerr != nil {
 			f.running = false
 			m.closeLocked(f)

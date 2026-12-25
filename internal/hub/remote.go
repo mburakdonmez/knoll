@@ -104,6 +104,14 @@ func (h *Hub) handleProfileRelay(w http.ResponseWriter, r *http.Request) {
 		h.upgradeRemote(w, r, rel, h.relayRemote(e))
 		return
 	}
+	if strings.HasPrefix(rest, "/api/v1/nodes/") {
+		done, err := h.takePort(r, nodeRest(rest))
+		if err != nil {
+			h.writeErr(w, err)
+			return
+		}
+		defer done()
+	}
 	h.proxyRelay(w, r, e, r.Header.Get("X-Knoll-Team"), rest)
 }
 

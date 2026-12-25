@@ -99,6 +99,11 @@ func (s hubRelayEntrances) Create(ctx context.Context, req model.EntranceRequest
 	if err != nil {
 		return model.Entrance{}, err
 	}
+	done, err := s.h.forwards.UsePort(ctx, req.Den, req.RemotePort, req.Protocol)
+	if err != nil {
+		return model.Entrance{}, err
+	}
+	defer done()
 	req.Node = nodeID
 	e, err := c.CreateTeamEntrance(ctx, team, req)
 	if err != nil {
