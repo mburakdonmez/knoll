@@ -51,6 +51,7 @@ type Hub struct {
 	engines      map[string][]*model.Engine // by node id
 	engineTarget map[string]engineTarget    // engine id -> status after busy polls
 	engineReqs   []model.EngineActionRequest
+	enginesBusy  bool // KeepEnginesBusy
 
 	images       map[string]map[string][]*model.ImageStatus // node id -> engine -> rows
 	imageReqs    []model.ImageActionRequest
@@ -555,6 +556,14 @@ func (h *Hub) SetEngines(node string, engines []model.Engine) {
 	h.engines[node] = list
 }
 
+// KeepEnginesBusy keeps an install or a start busy until a cancel. A test that interrupts one needs it: else the
+// polls of the command can end the install before the interrupt arrives.
+func (h *Hub) KeepEnginesBusy() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.enginesBusy = true
+}
+
 // EngineActions returns the engine actions received so far, as "id:action".
 func (h *Hub) EngineActions() []model.EngineActionRequest {
 	h.mu.Lock()
@@ -575,7 +584,7 @@ func (h *Hub) listEngines(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []model.Engine{}
 	for _, e := range h.engines[node] {
-		if t, ok := h.engineTarget[e.ID]; ok {
+		if t, ok := h.engineTarget[e.ID]; ok && !h.enginesBusy {
 			t.left--
 			if t.left <= 0 {
 				e.Status, e.Progress = t.status, nil

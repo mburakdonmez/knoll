@@ -389,6 +389,7 @@ func TestRuntimeCtrlCCancels(t *testing.T) {
 	hub.SetEngines("n1", []model.Engine{
 		{ID: model.EngineBuiltin, Name: "Built-in (gVisor)", Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionCancel}},
 	})
+	hub.KeepEnginesBusy()
 	sig := make(chan os.Signal, 1)
 	sig <- os.Interrupt // Ctrl-C at once
 	oldInt, oldAsk := interrupts, askCancel
