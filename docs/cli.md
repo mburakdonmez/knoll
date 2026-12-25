@@ -827,7 +827,7 @@ You can use these dens on this machine, but their team cannot. A den with team s
 - A new link to the same team gives this machine a new node token. The relay refuses the token in an older `config.json`, so a restore of that file does not connect the link. Use `move-dens --to` with the new link.
 - A lost link with the status "removed" is a link that you removed, but some of its dens are still there. The next start of `knoll serve` deletes the dens that the link had when you removed it. If their containers are in another engine, the dens wait for a start with that engine. Dens that came later stay, and the status says so. A move keeps all of them.
 
-CAUTION: Knoll v0.3.1 and older delete the dens of each lost link at their start. Before you go back to such a version, move these dens with `--local`, or delete them. If you moved dens with `--to`, delete their activity logs first, because v0.3.1 shows all entries to the new team.
+CAUTION: Knoll v0.3.1 and older delete the dens of each lost link at their start. Before you go back to such a version, move these dens with `--local`, or delete them. If you moved dens with `--to`, delete their activity logs first, because v0.3.1 shows all entries to the new team. Do not start v0.3.1 with a backup that is older than one of your links: it deletes the dens of that link too.
 
 ## Permission rules
 

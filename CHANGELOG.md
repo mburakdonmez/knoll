@@ -4,6 +4,54 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+### Security fix: update now
+
+This version fixes a security problem of medium severity: [GHSA-m6gr-crv2-4pvp](https://github.com/mburakdonmez/knoll/security/advisories/GHSA-m6gr-crv2-4pvp). A hostile node of a team could take a CLI or MCP command that was for another den or node. All versions up to 0.3.1 have the problem. You are affected when your node list has a node that you do not fully trust.
+
+Do these steps on each computer where you use Knoll:
+
+1. Update Knoll.
+2. Restart the local hub (`knoll serve` or the app).
+3. Restart the MCP server: start your AI agent again.
+
+Update the relay too. See `docs/security.md`, "Which node a command uses".
+
+### Before you update
+
+1. **Look for running jobs.** Version 0.3.1 does not wait for a build, a download or a load of a den image, or for a den clone. The restart cancels such a job. Run `knoll job ls` for each node, and wait until no job runs.
+2. **Make a backup.** Stop `knoll serve` or the app. Then copy the Knoll folder (`~/.knoll`, or the folder in `KNOLL_HOME`) to another place. This folder does not have the files of the dens. To keep these files, run `knoll den export <den>`.
+3. **Update the relay first**, then the nodes, then each computer where you only use the CLI. Version 0.3.1 and this version work together, so you can update them one at a time. Your dens run on during the update.
+4. **Start the long-running commands again** after the update, for example `knoll mcp` and `knoll den forward`. A process that started before the update uses the old version until it ends.
+
+CAUTION: Before you go back to version 0.3.1, run `knoll link ls`. If it shows a lost link, move its dens with `knoll link move-dens <lost id> --local`. Version 0.3.1 deletes the dens of each lost link at its start, with all files in them. For the same reason, do not start version 0.3.1 with a backup that is older than one of your links.
+
+The den images did not change after 0.3.1.
+
+### Check your scripts
+
+- `knoll den rm` asks before it deletes, when it runs in a terminal. Add `--yes` to a script that a person starts in a terminal. Without a terminal, nothing changes.
+- `knoll den stop` with several dens also asks, when one of them is a temporary den (`--rm`).
+- `knoll logout` and `knoll profile rm` need `--yes` without a terminal, when they can delete dens.
+- The `type` and `keys` calls of one den run one after the other. A typed secret waits at most 30 seconds for the other calls. After that it fails, and Knoll types nothing.
+- Characters outside ASCII, and key names that are not standard keys, need `python3` in the den. The Knoll images have it.
+- The typing mode `immediate` refuses control characters that have no key. Before, it dropped them.
+- A den whose container somebody removed outside Knoll can now show **In another engine**. Then `knoll den rm` refuses it. Use `knoll den rm --forget`.
+- **A den name without `--node` can stop.** When a node or a relay does not answer, a den with the same name can be there. Then a command that deletes, sends data or opens the network stops with exit code 1. Give `--node <ref>` in scripts. `knoll node ls` shows the ref. A den id without `--node` works too.
+- `knoll den create` and `knoll den import` without `--node` can stop for the same reason.
+- `--team` with a slug or a name of several teams stops and lists the team ids. Use the team id in scripts.
+- A text that is the id of one den or node and the name of another one stops. Before, the id won.
+- An empty node argument or forward id is an error.
+
+### Main changes
+
+- **Knoll keeps your dens.** A missing, empty or old `config.json` does not delete dens any more. Knoll deletes the dens of a node link only after you remove that link.
+- **Another Docker engine.** When Knoll finds another Docker engine than before, your dens stay in the list and show **In another engine**. They come back when their engine is back.
+- **Move a link to a new relay URL** with `knoll link set-url`, and keep its dens. The relay needs this version too.
+- **Typing is reliable.** Characters such as `ü`, `ş`, `Ç` and `€` arrive also when the app is slow.
+- **Updates wait for your jobs.** From this version on, an update waits at most 6 hours for a running image job or den clone.
+
 ### Added
 
 - UI: a click on the ports badge of a den in a dens list opens the **Ports** tab of that den (#13).
@@ -54,6 +102,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - API: on a local hub, an entry of `GET /api/v1/nodes` with `via: self` has the new optional field `link`: the id of the link that proves it, or `host` for the relay in the same process.
 - Docs and the tap README: run `brew trust mburakdonmez/knoll` once before `brew install`, because Homebrew asks you to trust third-party taps.
 - Releases: the messages about a published release say whether the release is immutable and whether immutable releases are on for the repository, instead of always saying that they are on.
+- Dependency updates for Go, and a new Go base image for the server image.
 
 ### Fixed
 
