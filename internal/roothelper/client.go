@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"time"
 )
@@ -59,14 +60,21 @@ func (c *Client) call(ctx context.Context, op string, args, result any, line fun
 		}
 		return fmt.Errorf("connect to the Knoll root helper: %w", err)
 	}
+	return exchange(ctx, conn, op, args, result, line)
+}
+
+// exchange sends one request on conn, reads the answer and closes conn.
+func exchange(ctx context.Context, conn net.Conn, op string, args, result any, line func(string)) error {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	req := Request{V: ProtocolVersion, Op: op}
 	if args != nil {
-		if req.Args, err = json.Marshal(args); err != nil {
+		raw, err := json.Marshal(args)
+		if err != nil {
 			return err
 		}
+		req.Args = raw
 	}
 	b, _ := json.Marshal(req)
 	// The helper refuses a caller before it reads the request: it answers and closes the connection. So the client reads

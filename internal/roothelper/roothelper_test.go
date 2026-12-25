@@ -109,7 +109,7 @@ func TestPeerUIDAllowedAndDenied(t *testing.T) {
 // The helper refuses a caller without a read of the request. This request does not fit in the socket, so its write
 // always fails when the helper closes the connection. The client still gives the answer.
 func TestAnswerBeforeRequest(t *testing.T) {
-	denied := serve(t, &Server{Config: testConfig(os.Getuid() + 1), Peer: func(net.Conn) (Caller, error) { return Caller{UID: os.Getuid()}, nil }})
+	denied := serve(t, &Server{Config: testConfig(4243), Peer: func(net.Conn) (Caller, error) { return Caller{UID: 4242}, nil }})
 	big := ServiceArgs{Name: strings.Repeat("a", 8<<20)}
 	if err := denied.Call(context.Background(), OpServiceRestart, big, nil, nil); !IsCode(err, CodeDenied) {
 		t.Fatalf("denied before the request: %v", err)
