@@ -780,7 +780,7 @@ func (s *Server) LinkOn(ctx context.Context, p profiles.Entry, team string) (str
 		return "", hub.NoProof
 	}
 	s.mu.Lock()
-	links, host := append([]StoredLink(nil), s.links...), s.host
+	links := append([]StoredLink(nil), s.links...)
 	s.mu.Unlock()
 	atProfile := func(u string) bool { return tunnel.SameRelay(u, p.RelayURL) }
 	links = slices.DeleteFunc(links, func(l StoredLink) bool {
@@ -792,8 +792,8 @@ func (s *Server) LinkOn(ctx context.Context, p profiles.Entry, team string) (str
 			return l.ID, hub.ProofLinkURL
 		}
 	}
-	if host != nil && host.isAt(p.RelayURL) && host.relay.HostTeam(ctx, p.Session) == team {
-		return HostLinkID, hub.ProofLinkURL
+	if link, on := s.HostLink(ctx, p); on == team {
+		return link, hub.ProofLinkURL
 	}
 	for _, l := range links {
 		if s.proofs.confirmed(ctx, l, p.RelayURL) {
@@ -806,6 +806,20 @@ func (s *Server) LinkOn(ctx context.Context, p profiles.Entry, team string) (str
 		}
 	}
 	return "", hub.NoProof
+}
+
+// HostLink implements hub.Backend. While the settings start the relay again, it has the link and no team.
+func (s *Server) HostLink(ctx context.Context, p profiles.Entry) (link, team string) {
+	s.mu.Lock()
+	on, host := s.cfg.RelayHost, s.host
+	s.mu.Unlock()
+	if !on {
+		return "", ""
+	}
+	if host != nil && host.isAt(p.RelayURL) {
+		team = host.relay.HostTeam(ctx, p.Session)
+	}
+	return HostLinkID, team
 }
 
 // isAt reports whether relayURL is the public URL of the relay, or its listener on loopback.

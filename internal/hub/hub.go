@@ -52,6 +52,9 @@ type Backend interface {
 	// LinkOn returns the id of the link (label knoll.link of its dens) that proves that this node
 	// is the one with its id in team on the relay of profile p, or "" and NoProof.
 	LinkOn(ctx context.Context, p profiles.Entry, team string) (link string, proof LinkProof)
+	// HostLink returns the id of the link of the relay in this process ("": this process has no
+	// relay), and the team of its node when p is a profile of that relay ("": it is not).
+	HostLink(ctx context.Context, p profiles.Entry) (link, team string)
 	Links() []model.NodeLink
 	CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error)
 	// SetLinkURL moves a link to a new URL of its relay and keeps its dens.
@@ -477,6 +480,7 @@ func (h *Hub) handleNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
+	defer h.holdEnded(r, rest)
 	if localID, local := h.b.LocalNode(); local != nil && ref == localID {
 		serveLocal(w, r, local, rest)
 		return

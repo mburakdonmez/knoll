@@ -53,9 +53,10 @@ type Node interface {
 	Ports(ctx context.Context, node, den string) ([]model.Port, error)
 	SetPort(ctx context.Context, node, den string, port int, protocol string, req model.PortRequest) (model.Port, error)
 	DeletePort(ctx context.Context, node, den string, port int, protocol string) error
-	// Unused reports for each port whether no entrance on a node or a relay uses it. It is also
-	// false when a place that can have such an entrance does not answer.
-	Unused(ctx context.Context, ports []DenPort) []bool
+	// Unused calls each one time for each port as soon as it knows the answer, in more than one
+	// goroutine, and returns after the last call. unused is false when an entrance on a node or a relay
+	// uses the port, and when a place that can have such an entrance does not answer.
+	Unused(ctx context.Context, ports []DenPort, each func(i int, unused bool))
 	Dial(ctx context.Context, node, den string, port int) (Conn, error)
 	// DialUDP opens one UDP flow; idleSec > 0 is the idle timeout on the node.
 	DialUDP(ctx context.Context, node, den string, port, idleSec int) (DatagramConn, error)
@@ -156,12 +157,11 @@ type Manager struct {
 
 	portRetry, portWait time.Duration
 
-	mu       sync.Mutex
-	list     []*fwd // in creation order
-	added    []*addedPort
-	gates    map[portKey]*portGate // den ports with a create or a removal that runs
-	sweeping bool                  // the poll loop looks at the added ports
-	closed   bool
+	mu     sync.Mutex
+	list   []*fwd // in creation order
+	added  []*addedPort
+	gates  map[portKey]*portGate // den ports with a create or a removal that runs
+	closed bool
 	// startMu makes starts and stops of one forward run one at a time.
 	startMu sync.Map // id → *sync.Mutex
 
@@ -1007,33 +1007,25 @@ type denKey struct{ node, den string }
 // starts the removal of the added den ports that nothing uses.
 func (m *Manager) check() {
 	m.mu.Lock()
-	keys, ended := map[denKey]bool{}, false
+	keys, ended := map[denKey]bool{}, map[portKey]bool{}
 	for _, f := range slices.Clone(m.list) {
 		if f.OwnerPID > 0 && f.Mode == model.ForwardEphemeral && !m.alive(f.OwnerPID) {
 			m.log.Info("the owner of a forward ended", "forward", f.ID, "pid", f.OwnerPID)
 			m.stopLocked(m.ctx, f)
 			m.dropLocked(f)
-			ended = true
+			ended[f.key()] = true
 			continue
 		}
 		if f.running {
 			keys[denKey{f.Node, f.Den}] = true
 		}
 	}
-	if ended {
+	if len(ended) > 0 {
 		m.save()
+		m.sweepLocked(m.ctx, func(a *addedPort) bool { return ended[a.key()] }, false)
 	}
-	if !m.sweeping && m.dueLocked(time.Now()) {
-		m.sweeping = true
-		m.wg.Go(func() {
-			ctx, cancel := context.WithTimeout(m.ctx, sweepLimit)
-			defer cancel()
-			m.sweep(ctx, func(*addedPort) bool { return true })
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			m.sweeping = false
-		})
-	}
+	now := time.Now()
+	m.sweepLocked(m.ctx, func(a *addedPort) bool { return !a.looking && !now.Before(a.next) }, true)
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for k := range keys {

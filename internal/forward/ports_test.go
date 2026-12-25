@@ -1,11 +1,15 @@
 package forward
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -197,7 +201,7 @@ func TestAddedPortWithTwoUsers(t *testing.T) {
 		n := newFakeNode(t)
 		m := newManager(t, "", n, nil)
 		f := create(t, m, model.ForwardRequest{})
-		m.ReleasePort("b1", denPort, model.PortProtocolTCP)
+		m.PortReleased()
 		remove(t, m, f)
 		if n.has() {
 			t.Fatal("the end of the forward must remove the port at once")
@@ -495,4 +499,177 @@ func TestCloseDuringCreate(t *testing.T) {
 	m = newManager(t, home, n, nil)
 	wantGone(t, n)
 	waitState(t, m, keep.ID, model.ForwardListening)
+}
+
+// slowRetry is a manager whose poll loop does not look again at a port by itself.
+func slowRetry(t *testing.T, home string, n *fakeNode, a *alivePIDs, log *slog.Logger) *Manager {
+	t.Helper()
+	if a == nil {
+		a = &alivePIDs{pids: map[int]bool{}}
+	}
+	m := New(Config{Home: home, Node: n, Logger: log, Poll: 5 * time.Millisecond, PortRetry: time.Hour, PortWait: time.Hour, Alive: a.alive})
+	t.Cleanup(m.Close)
+	return m
+}
+
+// The end of a forward does not wait for a place that hangs, or for its client, but the removal goes on.
+func TestRemovalGoesOnAfterEnd(t *testing.T) {
+	for name, end := range map[string]func(t *testing.T, m *Manager, id string){
+		"the entrances hang": func(t *testing.T, m *Manager, id string) {
+			done := make(chan error, 1)
+			go func() { done <- m.Remove(t.Context(), id) }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2500 * time.Millisecond):
+				t.Fatal("the end of a forward waits too long")
+			}
+		},
+		"the client goes away": func(t *testing.T, m *Manager, id string) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := m.Update(ctx, id, model.ForwardPatch{Running: new(false)}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n, hang := newFakeNode(t), make(chan struct{})
+			m := slowRetry(t, "", n, nil, nil)
+			f := create(t, m, model.ForwardRequest{})
+			n.set(func(n *fakeNode) { n.hang = hang })
+			end(t, m, f.ID)
+			wantPort(t, n, "its users are not known yet")
+			close(hang)
+			wantGone(t, n)
+		})
+	}
+	t.Run("the hub stops", func(t *testing.T) {
+		home, n := t.TempDir(), newFakeNode(t)
+		m := slowRetry(t, home, n, nil, nil)
+		f := create(t, m, model.ForwardRequest{})
+		n.set(func(n *fakeNode) { n.hang = make(chan struct{}) })
+		remove(t, m, f)
+		m.Close() // it ends the look
+		wantPort(t, n, "its users are not known")
+		if ps := savedPorts(t, home); len(ps) != 1 {
+			t.Fatalf("the next hub must find the port: %+v", ps)
+		}
+	})
+}
+
+// No created_at of a node stops the saves of the file.
+func TestPortTimeThatCannotBeSaved(t *testing.T) {
+	for at, added := range map[string]bool{
+		"2026-01-01T00:00:00+24:00": true,  // JSON holds it in UTC only
+		"9999-12-31T23:59:59-23:00": false, // the year 10000 in UTC
+		"0000-01-01T00:00:00+23:00": false, // the year -1 in UTC
+	} {
+		t.Run(at, func(t *testing.T) {
+			created, err := time.Parse(time.RFC3339, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			home, n := t.TempDir(), newFakeNode(t)
+			n.newPortAt = &created
+			m := newManager(t, home, n, nil)
+			f := create(t, m, model.ForwardRequest{})
+			if _, err := m.Create(t.Context(), model.ForwardRequest{Node: "n1", Den: "b1", RemotePort: 9000, LocalPort: freePort(t), Mode: model.ForwardPersistent}); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if added {
+				want = 2
+			}
+			if ps := savedPorts(t, home); len(ps) != want {
+				t.Fatalf("saved ports %+v, want %d", ps, want)
+			}
+			remove(t, m, f)
+			if n.has() == added {
+				t.Fatalf("the port is there: %v, want %v", n.has(), !added)
+			}
+		})
+	}
+}
+
+// lockedBuffer is the log of a manager.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuffer) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+// A removal that fails again and again writes one short line.
+func TestRemovalErrorInLog(t *testing.T) {
+	n, log := newFakeNode(t), &lockedBuffer{}
+	m := New(Config{Node: n, Logger: slog.New(slog.NewTextHandler(log, nil)), Poll: 5 * time.Millisecond, PortRetry: time.Millisecond})
+	t.Cleanup(m.Close)
+	f := create(t, m, model.ForwardRequest{})
+	n.set(func(n *fakeNode) { n.deleteErr = errors.New(strings.Repeat("\u00e9", 1<<20)) })
+	remove(t, m, f)
+	n.looked(t)
+	if s := log.String(); strings.Count(s, "level=WARN") != 1 || len(s) > 1000 {
+		t.Fatalf("%d bytes, %d warnings: %.500s", len(s), strings.Count(s, "level=WARN"), s)
+	}
+	n.set(func(n *fakeNode) { n.deleteErr = nil })
+	wantGone(t, n)
+}
+
+// A port with open connections stays, but not for the connections of the forward that ends.
+func TestAddedPortWithConnections(t *testing.T) {
+	connections := func(n *fakeNode, count int) {
+		n.set(func(n *fakeNode) { n.taken[denPort] = model.Port{Connections: count} })
+	}
+	t.Run("after a restart", func(t *testing.T) {
+		home, n := t.TempDir(), newFakeNode(t)
+		m := newManager(t, home, n, nil)
+		create(t, m, model.ForwardRequest{})
+		connections(n, 1)
+		m.Close()
+		newManager(t, home, n, nil)
+		n.looked(t)
+		wantPort(t, n, "it has an open connection")
+		connections(n, 0)
+		wantGone(t, n)
+	})
+	t.Run("the forward ends", func(t *testing.T) {
+		n := newFakeNode(t)
+		m := slowRetry(t, "", n, nil, nil)
+		f := create(t, m, model.ForwardRequest{})
+		connections(n, 1)
+		remove(t, m, f)
+		if n.has() {
+			t.Fatal("the end of the forward must remove the port at once")
+		}
+	})
+	t.Run("the process of the forward ends", func(t *testing.T) {
+		n, a := newFakeNode(t), &alivePIDs{pids: map[int]bool{7: true}}
+		m := slowRetry(t, "", n, a, nil)
+		create(t, m, model.ForwardRequest{OwnerPID: 7})
+		connections(n, 1)
+		a.set(7, false)
+		wantGone(t, n)
+	})
+}
+
+// The end of an entrance makes the poll loop look at once, and again while the node still closes it.
+func TestPortReleased(t *testing.T) {
+	n := newFakeNode(t)
+	m := slowRetry(t, "", n, nil, nil)
+	f := create(t, m, model.ForwardRequest{})
+	n.set(func(n *fakeNode) { n.entrance[denPort] = true })
+	remove(t, m, f)
+	m.PortReleased()
+	n.looked(t)
+	wantPort(t, n, "the node still has the entrance")
+	n.set(func(n *fakeNode) { n.entrance[denPort] = false })
+	wantGone(t, n)
 }

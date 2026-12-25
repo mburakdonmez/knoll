@@ -112,6 +112,7 @@ func (h *Hub) handleProfileRelay(w http.ResponseWriter, r *http.Request) {
 		}
 		defer done()
 	}
+	defer h.holdEnded(r, rest)
 	h.proxyRelay(w, r, e, r.Header.Get("X-Knoll-Team"), rest)
 }
 

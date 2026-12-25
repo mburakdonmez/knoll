@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/apiclient/apiclienttest"
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/profiles"
 )
 
 const (
@@ -18,6 +20,8 @@ const (
 	appDen  = "bbbbbbbbbbbb" // on this machine
 	farDen  = "cccccccccccc" // on node nA of the relay
 	teamDen = "dddddddddddd" // on this machine, of the link l1
+	hostDen = "eeeeeeeeeeee" // on this machine, of the relay in this process
+	slowDen = "ffffffffffff" // on node nB of another relay
 )
 
 // portEnv is a hub with the local node n1, and the relay p1 with team t1: node nA, and n1 through the link l1.
@@ -36,10 +40,11 @@ func newPortEnv(t *testing.T) *portEnv {
 	node := apiclienttest.New(t, "tok")
 	node.AddNode(model.NodeSummary{ID: "n1", Name: "laptop", Local: true, Online: true})
 	node.AddNode(model.NodeSummary{ID: "nA", Name: "a"})
-	for id, on := range map[string]string{devDen: "n1", appDen: "n1", teamDen: "n1", farDen: "nA"} {
+	node.AddNode(model.NodeSummary{ID: "nB", Name: "b"})
+	for id, on := range map[string]string{devDen: "n1", appDen: "n1", teamDen: "n1", hostDen: "n1", farDen: "nA", slowDen: "nB"} {
 		b := model.Den{ID: id, Name: "den-" + id[:1], Kind: model.KindShell, State: model.StateRunning}
-		if id == teamDen {
-			b.Labels = map[string]string{backend.LabelLink: "l1"}
+		if link := map[string]string{teamDen: "l1", hostDen: "host"}[id]; link != "" {
+			b.Labels = map[string]string{backend.LabelLink: link}
 		}
 		node.AddDen(on, b)
 	}
@@ -85,6 +90,22 @@ func (e *portEnv) remove(en model.Entrance) {
 	e.t.Helper()
 	if code, body := e.do("DELETE", "/api/v1/entrances/"+url.PathEscape(en.Ref), nil, nil); code != http.StatusNoContent {
 		e.t.Fatalf("remove %s: %d %s", en.Ref, code, body)
+	}
+}
+
+// signOut removes the profile p1, or adds it again.
+func (e *portEnv) signOut(out bool) {
+	e.t.Helper()
+	if !out {
+		e.addProfile("p1", e.relay, "s1")
+		return
+	}
+	ps, err := profiles.Open(e.home)
+	if err == nil {
+		err = ps.Remove("p1")
+	}
+	if err != nil {
+		e.t.Fatal(err)
 	}
 }
 
@@ -193,11 +214,41 @@ func TestForwardPortPlaceDoesNotAnswer(t *testing.T) {
 			dead.srv.Close()
 		}
 	}
+	links := func(e *portEnv, ls ...model.NodeLink) {
+		e.bk.mu.Lock()
+		defer e.bk.mu.Unlock()
+		e.bk.links = ls
+	}
+	hostRelay := func(e *portEnv) {
+		e.bk.mu.Lock()
+		defer e.bk.mu.Unlock()
+		e.bk.hostURL = e.relay.srv.URL
+	}
 	for name, tc := range map[string]struct {
 		node, den string
 		fail      func(e *portEnv, on bool)
 		stays     bool
 	}{
+		"relay in this process":                           {"n1", hostDen, func(e *portEnv, on bool) { hostRelay(e); failRelay(e, on) }, true},
+		"another relay, den of the relay in this process": {"n1", hostDen, func(e *portEnv, on bool) { hostRelay(e); otherRelay(e, on) }, false},
+		"relay in this process, no sign-in":               {"n1", hostDen, func(e *portEnv, on bool) { hostRelay(e); e.signOut(on) }, true},
+		"no sign-in for the link":                         {"n1", teamDen, func(e *portEnv, on bool) { e.signOut(on) }, true},
+		"no sign-in, den without a link":                  {"n1", devDen, func(e *portEnv, on bool) { e.signOut(on) }, false},
+		"lost link":                                       {"n1", teamDen, func(e *portEnv, _ bool) { links(e) }, false},
+		"the user is not in the team of the link": {"n1", teamDen, func(e *portEnv, on bool) {
+			team := "t1"
+			if on {
+				team = "t9"
+			}
+			links(e, model.NodeLink{ID: "l1", RelayURL: e.relay.srv.URL, TeamID: team, NodeID: "n1", Connected: true})
+		}, true},
+		"link with another URL that nothing proves": {"n1", teamDen, func(e *portEnv, on bool) {
+			at := e.relay.srv.URL
+			if on {
+				at = "https://relay.example.com"
+			}
+			links(e, model.NodeLink{ID: "l1", RelayURL: at, TeamID: "t1", NodeID: "n1", Connected: true})
+		}, true},
 		"another relay, den of a relay node": {"p1:t1:nA", farDen, otherRelay, false},
 		"another relay, den of a link":       {"n1", teamDen, otherRelay, false},
 		"relay, den without a link":          {"n1", devDen, failRelay, false},
@@ -212,9 +263,7 @@ func TestForwardPortPlaceDoesNotAnswer(t *testing.T) {
 			}
 		}, true},
 		"relay with another URL, link not connected": {"n1", teamDen, func(e *portEnv, on bool) {
-			e.bk.mu.Lock()
-			e.bk.links = []model.NodeLink{{ID: "l1", RelayURL: "https://relay.example.com", TeamID: "t1", NodeID: "n1"}}
-			e.bk.mu.Unlock()
+			links(e, model.NodeLink{ID: "l1", RelayURL: "https://relay.example.com", TeamID: "t1", NodeID: "n1"})
 			failRelay(e, on)
 		}, true},
 	} {
@@ -283,4 +332,56 @@ func TestForwardPortAfterHubRestart(t *testing.T) {
 	e.wantPort(devDen, "the den entrance uses it")
 	e.remove(other)
 	e.wantGone(devDen)
+}
+
+// A relay that accepts a call and does not answer keeps only the ports that it can matter for.
+func TestRelayThatHangsKeepsOnlyItsPorts(t *testing.T) {
+	e := newPortEnv(t)
+	slow := newFakeRelay(t, "s2", map[string][]string{"t2": {"nB"}})
+	slow.api = e.node.NodeAPI
+	e.addProfile("p2", slow, "s2")
+	e.entrance(model.EntranceRequest{Kind: model.EntranceMachine, Node: "n1", Den: devDen})
+	e.entrance(model.EntranceRequest{Kind: model.EntranceMachine, Node: "p1:t1:nA", Den: farDen})
+	e.entrance(model.EntranceRequest{Kind: model.EntranceMachine, Node: "p2:t2:nB", Den: slowDen})
+	slow.hangEntrances.Store(true)
+	e.start() // the later pass has all three ports
+	e.wantGone(devDen)
+	e.wantGone(farDen)
+	e.wantPort(slowDen, "its relay does not answer")
+}
+
+// The end of a hold makes the hub look at the port at once.
+func TestForwardPortGoesAfterHold(t *testing.T) {
+	for name, tc := range map[string]struct {
+		node, den string
+		held      model.EntranceRequest
+	}{
+		"den entrance": {"n1", devDen, model.EntranceRequest{Kind: model.EntranceDen, Node: "n1", Den: devDen, ListenDen: appDen, Hold: true}},
+		"den entrance through a relay": {"p1:t1:nA", farDen, model.EntranceRequest{Kind: model.EntranceDen, Node: "p1:t1:nA", Den: farDen,
+			ListenNode: "p1:t1:n1", ListenDen: teamDen, Hold: true}},
+		"relay entrance": {"p1:t1:nA", farDen, model.EntranceRequest{Kind: model.EntranceRoute, Node: "p1:t1:nA", Den: farDen, Name: "app", Mode: model.ForwardEphemeral}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newPortEnv(t)
+			forwardPortRetry = time.Hour // newPortEnv sets it back
+			e.start()
+			fw, held := e.entrance(model.EntranceRequest{Kind: model.EntranceMachine, Node: tc.node, Den: tc.den}), e.entrance(tc.held)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := apiclient.New(e.hub.URL, "local-token")
+			var err error
+			if held.Kind == model.EntranceDen {
+				_, err = c.HoldDenEntrance(ctx, held.ListenNode, held.ListenDen, held.ID)
+			} else {
+				_, err = c.HoldEntrance(ctx, &held)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.remove(fw)
+			e.wantPort(tc.den, "the held entrance uses it")
+			cancel()
+			e.wantGone(tc.den)
+		})
+	}
 }

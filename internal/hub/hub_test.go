@@ -108,6 +108,8 @@ type fakeRelay struct {
 
 	// failEntrances makes GET /api/v1/entrances answer 502.
 	failEntrances atomic.Bool
+	// hangEntrances makes it accept the call and not answer.
+	hangEntrances atomic.Bool
 	// denEntrances are the den entrances of the nodes (default: none).
 	denEntrances func(node string) []model.Entrance
 
@@ -157,6 +159,10 @@ func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fake
 		fr.api(r.PathValue("id")).ServeHTTP(w, r2)
 	}))
 	mux.HandleFunc("GET /api/v1/entrances", authed(func(w http.ResponseWriter, r *http.Request) {
+		if fr.hangEntrances.Load() {
+			<-r.Context().Done()
+			return
+		}
 		if fr.failEntrances.Load() {
 			writeError(w, http.StatusBadGateway, model.ErrUnavailable, "the relay restarts")
 			return
@@ -237,6 +243,17 @@ func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fake
 		}
 		writeError(w, 404, model.ErrNotFound, "no such entrance")
 	}))
+	mux.HandleFunc("GET /api/v1/teams/{team}/entrances/{id}/hold", authed(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		<-c.CloseRead(r.Context()).Done()
+		fr.mu.Lock()
+		defer fr.mu.Unlock()
+		fr.entrances = slices.DeleteFunc(fr.entrances, func(e model.Entrance) bool { return e.ID == r.PathValue("id") })
+	}))
 	mux.HandleFunc("DELETE /api/v1/teams/{team}/entrances/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
 		fr.mu.Lock()
 		defer fr.mu.Unlock()
@@ -288,6 +305,7 @@ type fakeBackend struct {
 	localID     string
 	local       http.Handler
 	links       []model.NodeLink
+	hostURL     string // of the relay in this process: link "host", team t1
 	lost        []model.LostLink
 	moved       []model.MoveDensRequest
 	proofs      map[string]LinkProof // by relay URL of a link; default ProofLinkURL
@@ -315,7 +333,21 @@ func (f *fakeBackend) LinkOn(_ context.Context, p profiles.Entry, team string) (
 			return l.ID, cmp.Or(f.proofs[p.RelayURL], ProofLinkURL)
 		}
 	}
+	if _, on := f.HostLink(context.Background(), p); on != "" && on == team {
+		return "host", ProofLinkURL
+	}
 	return "", NoProof
+}
+func (f *fakeBackend) HostLink(_ context.Context, p profiles.Entry) (link, team string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch f.hostURL {
+	case "":
+		return "", ""
+	case p.RelayURL:
+		return "host", "t1"
+	}
+	return "host", ""
 }
 func (f *fakeBackend) CreateLink(_ context.Context, req model.LinkRequest) (model.NodeLink, error) {
 	if req.Code == "" && req.Profile == "" {

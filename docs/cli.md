@@ -532,7 +532,7 @@ knoll den forward dev 3000 --bind 0.0.0.0   # on every interface
 ```
 
 - Each argument is `<den port>[:<local port>][/udp]`. `/udp` forwards a UDP port (perl or python3 in the den). Without a local port (or with `0`), the hub takes the den port when it is free, else the next free port.
-- `forward` enables a port that is not enabled. It does this at its start only, not when a forward comes back. The hub removes such a port after the last forward that uses it ends: see [When the hub removes a den port](ports.md#when-the-hub-removes-a-den-port).
+- `forward` enables a port that is not enabled. It does this at its start only, not when a forward comes back. The hub removes such a port after the last entrance that uses it ends. A port that `forward --into` or `expose` enabled stays enabled. See [When the hub removes a den port](ports.md#when-the-hub-removes-a-den-port).
 - It prints one `Forwarding <local address> -> <den>:<port> (<mode>, id <id>)` line for each port.
 - `--bind` sets the local address. The default is `127.0.0.1`.
 - Without `--persist`, the forward is ephemeral. The command prints state and connection changes, and Ctrl-C removes the forward. When the forward stops elsewhere, the command exits with "no forwarded port is left".

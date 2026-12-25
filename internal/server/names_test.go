@@ -330,6 +330,9 @@ func TestHostDenShowsOnce(t *testing.T) {
 		if got, _ := s.LinkOn(context.Background(), p, tc.team); got != tc.want {
 			t.Errorf("%s: LinkOn = %q, want %q", tc.name, got, tc.want)
 		}
+		if link, on := s.HostLink(context.Background(), p); link != HostLinkID || (on == tc.team) != (tc.want != "") {
+			t.Errorf("%s: HostLink = %q %q, want the team: %v", tc.name, link, on, tc.want != "")
+		}
 	}
 	e.RelayURL = proxy.URL
 	if err := ps.Put(e); err != nil {

@@ -3,8 +3,10 @@ package forward
 import (
 	"context"
 	"iter"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -20,10 +22,12 @@ const (
 	// defaultPortWait is how long a port waits for a command that makes its forward again. It is
 	// longer than `knoll den forward` tries: 2 minutes, after calls of at most 75 seconds.
 	defaultPortWait = 4 * time.Minute
-	// endLimit bounds the removal of a port in the call that ends its forward. The CLI waits 5 s.
-	endLimit = 3 * time.Second
-	// sweepLimit bounds one later pass over the ports.
-	sweepLimit = 30 * time.Second
+	// endLimit is how long the call that ends a forward waits for the removal of its port. The CLI
+	// waits 5 s for all its forwards.
+	endLimit = time.Second
+	// releaseTime is how long the poll loop looks at each poll after the end of an entrance: its
+	// node can still list it, or close its connections.
+	releaseTime = 15 * time.Second
 	// removeLimit bounds the removal of one port: a create on it waits.
 	removeLimit = 5 * time.Second
 )
@@ -60,9 +64,12 @@ type addedPort struct {
 	// of the forwards that run.
 	PIDs []int `json:"pids,omitempty"`
 
-	until time.Time // end of the wait for PIDs; zero: not started
-	next  time.Time // the next look of the poll loop
-	uses  int       // creates that ended: a list from before one can miss its entrance
+	until   time.Time // end of the wait for PIDs; zero: not started
+	next    time.Time // the next look of the poll loop
+	soon    time.Time // until then, the poll loop looks at each poll
+	looking bool      // a look runs: the poll loop starts no other one
+	failed  bool      // a removal failed, and the log has it
+	uses    int       // creates that ended: a list from before one can miss its entrance
 }
 
 func (a *addedPort) key() portKey { return portKey{a.Den, a.Port, a.Protocol} }
@@ -133,13 +140,13 @@ func (m *Manager) HoldPort(den string, port int, protocol string, pid int) {
 	}
 }
 
-// ReleasePort tells that a user ended an entrance of a den port: the poll loop
-// looks at once if the port is still in use.
-func (m *Manager) ReleasePort(den string, port int, protocol string) {
+// PortReleased tells that an entrance of some den port ended: the poll loop looks at the added
+// ports at once.
+func (m *Manager) PortReleased() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for a := range m.addedLocked(portKey{den, port, protocol}) {
-		a.next = time.Time{}
+	for _, a := range m.added {
+		a.next, a.soon = time.Time{}, time.Now().Add(releaseTime)
 	}
 }
 
@@ -170,6 +177,13 @@ func (m *Manager) recordLocked(f *fwd, createdAt time.Time) {
 	if g := m.gates[k]; g != nil && g.taken {
 		return
 	}
+	// A time that JSON cannot hold would stop each save of the file. Without it, the hub cannot tell
+	// this port from a later one of the user. So the port counts as not added, and it stays.
+	createdAt = createdAt.UTC()
+	if _, err := createdAt.MarshalJSON(); err != nil {
+		m.log.Warn("the node gave a port a time that cannot be saved: the port stays", "node", f.Node, "den", f.Den, "port", f.RemotePort)
+		return
+	}
 	m.added = slices.DeleteFunc(m.added, func(a *addedPort) bool { return a.Node == f.Node && a.key() == k })
 	m.added = append(m.added, &addedPort{Node: f.Node, Den: f.Den, Port: f.RemotePort, Protocol: f.Protocol, CreatedAt: createdAt})
 }
@@ -198,49 +212,72 @@ func (m *Manager) idleLocked(a *addedPort, now time.Time) bool {
 		!(now.Before(a.until) && slices.ContainsFunc(a.PIDs, m.canReturn))
 }
 
-// dueLocked reports whether the poll loop must look at the ports now.
-func (m *Manager) dueLocked(now time.Time) bool {
-	return slices.ContainsFunc(m.added, func(a *addedPort) bool { return !now.Before(a.next) && m.idleLocked(a, now) })
-}
-
-// sweepPort removes the port of a forward that ended, when nothing else uses it.
+// sweepPort removes the port of a forward that ended, when nothing else uses it. The removal
+// goes on after endLimit, and after the end of ctx.
 func (m *Manager) sweepPort(ctx context.Context, f *fwd) {
-	ctx, cancel := context.WithTimeout(ctx, endLimit)
-	defer cancel()
 	k := f.key()
-	m.sweep(ctx, func(a *addedPort) bool { return a.key() == k })
+	m.mu.Lock()
+	done := m.sweepLocked(ctx, func(a *addedPort) bool { return a.key() == k }, false)
+	m.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(endLimit):
+	case <-ctx.Done():
+	}
 }
 
-// sweep removes the added ports that match and that nothing uses. A port that
-// is in use, or whose users are not known, stays for the poll loop.
-func (m *Manager) sweep(ctx context.Context, match func(*addedPort) bool) {
-	var idle []*addedPort
+// look is one look at an added port, with its uses from before the look.
+type look struct {
+	*addedPort
+	uses int
+}
+
+// sweepLocked starts the removal of the added ports that match and that nothing uses. A port that
+// is in use, or whose users are not known, stays for the poll loop. late keeps a port with open
+// connections: at the end of a forward they can be its own. The removal ends with the manager.
+func (m *Manager) sweepLocked(ctx context.Context, match func(*addedPort) bool, late bool) (done <-chan struct{}) {
+	end := make(chan struct{})
+	var looks []look
 	var ports []DenPort
-	var uses []int
-	m.mu.Lock()
 	now := time.Now()
 	for _, a := range m.added {
-		if match(a) && m.idleLocked(a, now) {
-			a.next = now.Add(m.portRetry)
-			idle, uses = append(idle, a), append(uses, a.uses)
-			ports = append(ports, DenPort{Node: a.Node, Den: a.Den, Port: a.Port, Protocol: a.Protocol})
+		if m.closed || !match(a) || !m.idleLocked(a, now) {
+			continue
 		}
-	}
-	m.mu.Unlock()
-	if len(idle) == 0 {
-		return
-	}
-	for i, unused := range m.node.Unused(ctx, ports) {
-		if a := idle[i]; m.startRemoval(ctx, a, unused, uses[i]) {
-			m.endRemoval(a, m.removePort(ctx, ports[i], a.CreatedAt))
+		a.looking, a.next = true, now.Add(m.portRetry)
+		if now.Before(a.soon) {
+			a.next = time.Time{}
 		}
+		looks = append(looks, look{a, a.uses})
+		ports = append(ports, DenPort{Node: a.Node, Den: a.Den, Port: a.Port, Protocol: a.Protocol})
 	}
+	if len(looks) == 0 {
+		close(end)
+		return end
+	}
+	m.wg.Go(func() {
+		defer close(end)
+		ctx, cancel := context.WithCancel(context.WithoutCancel(ctx)) // it keeps the client for the activity log
+		defer cancel()
+		defer context.AfterFunc(m.ctx, cancel)()
+		m.node.Unused(ctx, ports, func(i int, unused bool) {
+			l := looks[i]
+			if m.startRemoval(ctx, l, unused) {
+				gone, err := m.removePort(ctx, ports[i], l.CreatedAt, late)
+				m.endRemoval(l.addedPort, gone, err)
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			l.looking = false
+		})
+	})
+	return end
 }
 
-// startRemoval reports whether the port of a can go now, and then stops the
-// creates on it until endRemoval. unused and uses are from the same moment.
-func (m *Manager) startRemoval(ctx context.Context, a *addedPort, unused bool, uses int) bool {
-	k := a.key()
+// startRemoval reports whether the port of l can go now, and then stops the
+// creates on it until endRemoval.
+func (m *Manager) startRemoval(ctx context.Context, l look, unused bool) bool {
+	a, k := l.addedPort, l.key()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for m.gates[k] != nil && m.gates[k].removing != nil {
@@ -260,7 +297,7 @@ func (m *Manager) startRemoval(ctx context.Context, a *addedPort, unused bool, u
 	case !unused:
 		a.until = time.Time{}
 		return false
-	case m.gates[k] != nil || a.uses != uses || !slices.Contains(m.added, a) || !m.idleLocked(a, now):
+	case m.gates[k] != nil || a.uses != l.uses || !slices.Contains(m.added, a) || !m.idleLocked(a, now):
 		return false
 	case a.until.IsZero() && slices.ContainsFunc(a.PIDs, m.canReturn):
 		a.until, a.next = now.Add(m.portWait), time.Time{} // look at once when the wait ends
@@ -270,38 +307,58 @@ func (m *Manager) startRemoval(ctx context.Context, a *addedPort, unused bool, u
 	return true
 }
 
-func (m *Manager) endRemoval(a *addedPort, done bool) {
+// endRemoval forgets a when its port is gone, or belongs to a user. The log gets the first error of a.
+func (m *Manager) endRemoval(a *addedPort, gone bool, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if done {
+	switch {
+	case gone:
 		m.forgetLocked(func(o *addedPort) bool { return o == a })
+	case err != nil && !m.closed:
+		level := slog.LevelWarn
+		if a.failed {
+			level = slog.LevelDebug
+		}
+		a.failed = true
+		m.log.Log(m.ctx, level, "cannot remove the port of a forward now", "node", a.Node, "den", a.Den, "port", a.Port, "err", Short(err))
 	}
 	close(m.gates[a.key()].removing)
 	delete(m.gates, a.key())
 }
 
-// removePort deletes p from its den when it is still the port that a forward
-// added. done is false when the node did not answer.
-func (m *Manager) removePort(ctx context.Context, p DenPort, createdAt time.Time) (done bool) {
+// removePort deletes p from its den when it is still the port that a forward added. gone is false
+// after an error, and for a late removal of a port with open connections.
+func (m *Manager) removePort(ctx context.Context, p DenPort, createdAt time.Time, late bool) (gone bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, removeLimit)
 	defer cancel()
 	ports, err := m.node.Ports(ctx, p.Node, p.Den)
+	if statusOf(err) == http.StatusNotFound {
+		return true, nil // the den is gone
+	}
 	if err != nil {
-		if statusOf(err) == http.StatusNotFound {
-			return true // the den is gone
-		}
-		m.log.Debug("read the ports of a den", "node", p.Node, "den", p.Den, "err", err)
-		return false
+		return false, err
 	}
 	i := slices.IndexFunc(ports, func(o model.Port) bool { return isPort(o, p.Port, p.Protocol) })
-	if i < 0 || !createdAt.IsZero() && !createdAt.Equal(ports[i].CreatedAt) || ports[i].Name != "" || ports[i].HTTP {
-		return true // it is gone, or it belongs to a user now
+	switch {
+	case i < 0 || !createdAt.IsZero() && !createdAt.Equal(ports[i].CreatedAt) || ports[i].Name != "" || ports[i].HTTP:
+		return true, nil // it is gone, or it belongs to a user now
+	case late && ports[i].Connections > 0:
+		return false, nil // for example of a forward on another machine
 	}
-	if err := m.node.DeletePort(ctx, p.Node, p.Den, p.Port, p.Protocol); err != nil && statusOf(err) != http.StatusNotFound {
-		m.log.Warn("remove the port of a forward", "node", p.Node, "den", p.Den, "port", p.Port, "err", err)
-		return false
+	err = m.node.DeletePort(ctx, p.Node, p.Den, p.Port, p.Protocol)
+	if statusOf(err) == http.StatusNotFound {
+		err = nil
 	}
-	return true
+	return err == nil, err
+}
+
+// Short is the text of err for the log. A node chooses the text, so it has at most 300 bytes.
+func Short(err error) string {
+	s := err.Error()
+	if len(s) > 300 {
+		s = strings.ToValidUTF8(s[:300], "") + "..."
+	}
+	return s
 }
 
 // isPort reports whether p is port with protocol. A node before UDP ports sends no protocol.

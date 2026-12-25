@@ -27,60 +27,90 @@ import (
 // profile sees it, or this machine ("", "").
 type entrancePlace struct{ profile, team string }
 
-// Unused implements forward.Node with one list of each place that can hold an entrance to
-// one of the ports. A place that fails keeps only the ports that it can hold.
-func (n hubNode) Unused(ctx context.Context, ports []forward.DenPort) []bool {
-	out := make([]bool, len(ports))
+var (
+	errPortUsed  = errors.New("an entrance uses it")
+	errNotMember = errors.New("the user of the profile is not in the team")
+)
+
+// Unused implements forward.Node. The ports share one list of each place, and wait only for the
+// places that can hold an entrance to them.
+func (n hubNode) Unused(ctx context.Context, ports []forward.DenPort, each func(i int, unused bool)) {
 	entries, err := n.h.profiles.List()
-	if err != nil {
-		n.h.log.Warn("read profiles", "err", err)
-		return out
-	}
-	type answer struct {
-		list []model.Entrance
-		err  error
-	}
-	places := make([][]entrancePlace, len(ports))
-	answers := map[entrancePlace]*answer{}
-	for i, p := range ports {
-		if places[i], err = n.entrancePlaces(ctx, entries, p); err != nil {
-			n.h.log.Debug("keep a den port", "den", p.Den, "port", p.Port, "err", err)
-			continue
+	var mu sync.Mutex
+	lists := map[entrancePlace]func() ([]model.Entrance, error){}
+	list := func(pl entrancePlace) ([]model.Entrance, error) {
+		mu.Lock()
+		get := lists[pl]
+		if get == nil {
+			get = sync.OnceValues(func() ([]model.Entrance, error) { return n.entrancesAt(ctx, entries, pl) })
+			lists[pl] = get
 		}
-		out[i] = true
-		for _, pl := range places[i] {
-			answers[pl] = &answer{}
-		}
+		mu.Unlock()
+		return get()
 	}
 	var wg sync.WaitGroup
-	for pl, a := range answers {
-		wg.Go(func() { a.list, a.err = n.entrancesAt(ctx, entries, pl) })
+	for i, p := range ports {
+		wg.Go(func() {
+			err := err
+			if err == nil {
+				err = n.unused(ctx, entries, p, list)
+			}
+			if err != nil {
+				n.h.log.Debug("keep a den port", "den", p.Den, "port", p.Port, "err", forward.Short(err))
+			}
+			each(i, err == nil)
+		})
 	}
 	wg.Wait()
-	for i, p := range ports {
-		for _, pl := range places[i] {
-			a := answers[pl]
-			if a.err != nil {
-				n.h.log.Debug("keep a den port", "den", p.Den, "port", p.Port, "err", a.err)
-			}
+}
+
+// unused is nil when no entrance uses p. An error of a place that can hold one is an error.
+func (n hubNode) unused(ctx context.Context, entries []profiles.Entry, p forward.DenPort, list func(entrancePlace) ([]model.Entrance, error)) error {
+	places, linked, err := n.entrancePlaces(ctx, entries, p)
+	if err != nil {
+		return err
+	}
+	errs := make([]error, len(places))
+	var wg sync.WaitGroup
+	for i, pl := range places {
+		wg.Go(func() {
+			l, err := list(pl)
 			// The den id only: one den can have two node refs.
-			out[i] = out[i] && a.err == nil && !slices.ContainsFunc(a.list, func(e model.Entrance) bool {
+			if slices.ContainsFunc(l, func(e model.Entrance) bool {
 				return e.Den == p.Den && e.RemotePort == p.Port && cmp.Or(e.Protocol, model.PortProtocolTCP) == p.Protocol
-			})
+			}) {
+				err = errPortUsed
+			}
+			errs[i] = err
+		})
+	}
+	wg.Wait()
+	asked := false // the relay team
+	for i, pl := range places {
+		switch {
+		case errs[i] == nil:
+			asked = asked || pl.team != ""
+		case errs[i] != errNotMember:
+			return errs[i]
 		}
 	}
-	return out
+	if linked && !asked {
+		return errors.New("no profile of this machine can ask the relay team of the den")
+	}
+	return nil
 }
 
 // entrancePlaces are the places that can hold an entrance to p: the relay team of its den, and
 // this machine for a den of this machine. An entrance to a den without a team is on its own node.
-func (n hubNode) entrancePlaces(ctx context.Context, entries []profiles.Entry, p forward.DenPort) ([]entrancePlace, error) {
-	var out []entrancePlace
+// linked: a relay reaches the den through a link of this machine, so its team must answer.
+func (n hubNode) entrancePlaces(ctx context.Context, entries []profiles.Entry, p forward.DenPort) (out []entrancePlace, linked bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, relayTimeout)
+	defer cancel()
 	profile, team, nodeID, viaRelay := ParseRef(p.Node)
 	if viaRelay {
 		home := slices.IndexFunc(entries, func(e profiles.Entry) bool { return e.Name == profile })
 		if home < 0 {
-			return nil, errors.New("no profile " + profile)
+			return nil, false, errors.New("no profile " + profile)
 		}
 		for _, e := range entries {
 			if tunnel.SameRelay(e.RelayURL, entries[home].RelayURL) {
@@ -90,65 +120,71 @@ func (n hubNode) entrancePlaces(ctx context.Context, entries []profiles.Entry, p
 	}
 	localID, local := n.h.b.LocalNode()
 	if nodeID != localID && viaRelay {
-		return out, nil
+		return out, false, nil
 	}
 	if local == nil {
-		return nil, errors.New("the runner is off on this machine")
+		return nil, false, errors.New("the runner is off on this machine")
 	}
 	b, err := n.Den(ctx, localID, p.Den)
 	var se statusError
 	switch {
 	case errors.As(err, &se) && se.HTTPStatus() == http.StatusNotFound:
-		return out, nil // gone, or a den of another node with the same node id
+		return out, false, nil // gone, or a den of another node with the same node id
 	case err != nil:
-		return nil, err
+		return nil, false, err
 	}
 	out = append(out, entrancePlace{})
 	if link := b.Labels[backend.LabelLink]; link != "" {
-		out = append(out, n.linkPlaces(ctx, entries, link)...)
+		var team []entrancePlace
+		team, linked = n.linkPlaces(ctx, entries, link)
+		out = append(out, team...)
 	}
-	return out, nil
+	return out, linked, nil
 }
 
-// linkPlaces are the places of the relay team of a link of this machine.
-func (n hubNode) linkPlaces(ctx context.Context, entries []profiles.Entry, link string) (out []entrancePlace) {
+// linkPlaces are the places of the relay team of a link of this machine: one for each profile
+// that is on its relay for sure. linked is false for a lost link, which no relay reaches.
+func (n hubNode) linkPlaces(ctx context.Context, entries []profiles.Entry, link string) (out []entrancePlace, linked bool) {
+	var teamOf func(e profiles.Entry) string // "": not on the relay, or no proof
 	links := n.h.b.Links()
 	if i := slices.IndexFunc(links, func(l model.NodeLink) bool { return l.ID == link }); i >= 0 {
 		l := links[i]
-		for _, e := range entries {
-			// Only a connected link proves that a profile with another URL has another relay.
-			same := !l.Connected || tunnel.SameRelay(e.RelayURL, l.RelayURL)
-			if !same {
-				on, _ := n.h.b.LinkOn(ctx, e, l.TeamID)
-				same = on == link
+		teamOf = func(e profiles.Entry) string {
+			// Only a connected link can prove that a profile with another URL has its relay.
+			if l.Connected && !tunnel.SameRelay(e.RelayURL, l.RelayURL) {
+				if on, _ := n.h.b.LinkOn(ctx, e, l.TeamID); on != link {
+					return ""
+				}
 			}
-			if same {
-				out = append(out, entrancePlace{e.Name, l.TeamID})
-			}
+			return l.TeamID
 		}
-		return out
-	}
-	// The relay of this process, which answers, or a lost link, which no relay reaches.
-	states, err := n.h.profileStates(ctx)
-	if err != nil {
-		n.h.log.Warn("read profiles", "err", err)
-	}
-	for _, st := range states {
-		if st.err != nil {
-			continue
+	} else if host, _ := n.h.b.HostLink(ctx, profiles.Entry{}); host == link {
+		teamOf = func(e profiles.Entry) string {
+			_, team := n.h.b.HostLink(ctx, e)
+			return team
 		}
-		for _, t := range st.me.Teams {
-			if on, _ := n.h.b.LinkOn(ctx, st.entry, t.ID); on == link {
-				out = append(out, entrancePlace{st.entry.Name, t.ID})
-			}
+	} else {
+		return nil, false
+	}
+	teams := make([]string, len(entries))
+	var wg sync.WaitGroup
+	for i, e := range entries {
+		wg.Go(func() { teams[i] = teamOf(e) })
+	}
+	wg.Wait()
+	for i, team := range teams {
+		if team != "" {
+			out = append(out, entrancePlace{entries[i].Name, team})
 		}
 	}
-	return out
+	return out, true
 }
 
 // entrancesAt lists the entrances of one place. A relay answers with its own entrances and the
 // den entrances of the nodes of the team, and with an error for each node that did not answer.
 func (n hubNode) entrancesAt(ctx context.Context, entries []profiles.Entry, pl entrancePlace) ([]model.Entrance, error) {
+	ctx, cancel := context.WithTimeout(ctx, relayTimeout)
+	defer cancel()
 	if pl == (entrancePlace{}) {
 		localID, _ := n.h.b.LocalNode()
 		var list []model.Entrance
@@ -158,14 +194,24 @@ func (n hubNode) entrancesAt(ctx context.Context, entries []profiles.Entry, pl e
 	l, err := apiclient.New(e.RelayURL, e.Session).WithTeam(pl.team).Entrances(ctx, apiclient.EntranceFilter{})
 	var ae *apiclient.Error
 	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusNotFound && strings.HasPrefix(ae.Message, "no such endpoint"):
+		return nil, nil // an older relay has no entrances
 	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusForbidden):
-		return nil, nil // the user of this profile is not in the team
+		return nil, errNotMember
 	case err != nil:
 		return nil, err
 	case len(l.Errors) > 0:
 		return nil, fmt.Errorf("node %s: %s", l.Errors[0].Name, l.Errors[0].Error)
 	}
 	return l.Entrances, nil
+}
+
+// holdEnded tells the forwards that the request r to the node or relay path rest ended, when it
+// was the hold of an entrance.
+func (h *Hub) holdEnded(r *http.Request, rest string) {
+	if r.Method == http.MethodGet && strings.Contains(rest, "/entrances/") && strings.HasSuffix(rest, "/hold") {
+		h.forwards.PortReleased()
+	}
 }
 
 // ownCall is the context key of a port change that the hub makes for a forward or an entrance.
