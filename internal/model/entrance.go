@@ -134,6 +134,7 @@ type EntranceRequest struct {
 	CreatedBy      string          `json:"created_by,omitempty"`
 	OwnerPID       int             `json:"owner_pid,omitempty"` // machine only
 	Hold           bool            `json:"hold,omitempty"`      // den and relay kinds: end when the hold WebSocket closes
+	HoldPID        int             `json:"hold_pid,omitempty"`  // den kind with hold: the process on this machine that makes the entrance again after a cut. Only the local hub reads it (after 0.3.2).
 	Confirm        string          `json:"confirm,omitempty"`   // public and relay_port: must be the den name
 	// Quick: the one-click relay link of a port (a link route, automatic name, idle expiry of a day; reused per user and port).
 	Quick bool `json:"quick,omitempty"`

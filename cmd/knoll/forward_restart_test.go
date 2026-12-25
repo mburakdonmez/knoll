@@ -396,6 +396,9 @@ func TestForwardHubRestart(t *testing.T) {
 			if fs := hubForwardsList(t, r.url()); len(fs) != 0 {
 				t.Fatalf("Ctrl-C must remove the new forwards: %+v", fs)
 			}
+			if ps := r.node.Ports(devID); len(ps) != 0 {
+				t.Fatalf("Ctrl-C must remove the den ports that the first hub added: %+v", ps)
+			}
 			wantCount(t, out, "Forwarding again", 3)
 			if strings.HasPrefix(name, "outage") {
 				wantCount(t, out, "Trying again", 1)

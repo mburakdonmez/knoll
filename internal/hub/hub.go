@@ -52,6 +52,9 @@ type Backend interface {
 	// LinkOn returns the id of the link (label knoll.link of its dens) that proves that this node
 	// is the one with its id in team on the relay of profile p, or "" and NoProof.
 	LinkOn(ctx context.Context, p profiles.Entry, team string) (link string, proof LinkProof)
+	// HostLink returns the id of the link of the relay in this process, also while that relay is off:
+	// it is never a lost link. team is the one of its node when p is a profile of that relay, else "".
+	HostLink(ctx context.Context, p profiles.Entry) (link, team string)
 	Links() []model.NodeLink
 	CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error)
 	// SetLinkURL moves a link to a new URL of its relay and keeps its dens.
@@ -242,7 +245,8 @@ func New(cfg Config) (*Hub, error) {
 	h.mux.HandleFunc("/api/v1/profiles/{name}/relay/{rest...}", h.handleProfileRelay)
 	h.local = recording.NewLocal(cfg.Home, h.nodeDo, cfg.Logger)
 	h.recordingRoutes()
-	h.forwards = forward.New(forward.Config{Home: cfg.Home, Node: hubNode{h}, Logger: cfg.Logger, Events: h.forwardEvent})
+	h.forwards = forward.New(forward.Config{Home: cfg.Home, Node: hubNode{h}, Logger: cfg.Logger, Events: h.forwardEvent,
+		Poll: forwardPoll, PortRetry: forwardPortRetry})
 	h.forwardRoutes()
 	h.entranceRoutes()
 	h.agentRoutes()
@@ -470,6 +474,13 @@ func (h *Hub) handleNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, model.ErrNotFound, "no such endpoint")
 		return
 	}
+	done, err := h.takePort(r, rest)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	defer done()
+	defer h.holdEnded(r, rest)
 	if localID, local := h.b.LocalNode(); local != nil && ref == localID {
 		serveLocal(w, r, local, rest)
 		return

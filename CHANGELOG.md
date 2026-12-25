@@ -10,6 +10,8 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `knoll den expose` without `--persist` ends with exit code 1 when its route, relay port or connect entrance is gone: after a removal in the UI or with `knoll den forwards rm`, or together with its den, node, team or creator. Before, the command continued to run and printed nothing. The error of a lost connection to the relay has another text. The relay needs this version too: with an older relay, the command still does not see the removal (#40).
 - A route, relay port or connect entrance without `--persist` goes with its den, node, team or creator, as a persistent one does. Before, the relay kept it until its command ended (#40).
 - When you change the mode of a route, relay port or connect entrance with `PATCH /api/v1/entrances/{ref}`, the answer has the new mode. Before, it had the old mode (#40).
+- A den port that `knoll den forward` or the UI enabled is removed after a restart of the hub too, when its forward does not come back. Before, it stayed enabled. This also applies to a stopped ephemeral forward, and to a command that was killed (#29).
+- The end of a forward on this machine keeps the den port while a den entrance (`--into`), a route, a relay port or a connect entrance uses it. The hub removes the port after the last one ends. A port that you enabled, named or marked HTTP while the forward runs stays (#39).
 
 ## [0.3.2] - 2026-12-25
 

@@ -28,8 +28,9 @@ func (b hubBackend) Settings() model.Settings { return model.Settings{} }
 func (b hubBackend) UpdateSettings(context.Context, model.Settings) (model.Settings, error) {
 	return model.Settings{}, nil
 }
-func (b hubBackend) LocalNode() (string, http.Handler) { return "n1", b.node.NodeAPI("n1") }
-func (b hubBackend) Links() []model.NodeLink           { return nil }
+func (b hubBackend) LocalNode() (string, http.Handler)                         { return "n1", b.node.NodeAPI("n1") }
+func (b hubBackend) Links() []model.NodeLink                                   { return nil }
+func (b hubBackend) HostLink(context.Context, profiles.Entry) (string, string) { return "", "" }
 func (b hubBackend) LinkOn(context.Context, profiles.Entry, string) (string, hub.LinkProof) {
 	return "", hub.NoProof
 }

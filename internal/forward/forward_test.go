@@ -33,6 +33,16 @@ type fakeNode struct {
 	dials    int
 	udpDials int
 	udpIdle  int // idleSec of the last DialUDP
+
+	created                   map[DenPort]time.Time // of the ports that SetPort added; no node ref
+	taken                     map[int]model.Port    // name, HTTP mark and connections of a TCP port
+	entrance                  map[int]bool          // den ports with an entrance on a node or a relay
+	unsure                    bool                  // a place that can have an entrance does not answer
+	looks                     int                   // calls of Unused
+	newPortAt                 *time.Time            // created_at of denPort
+	hang                      chan struct{}         // Unused waits for its end
+	deleteErr                 error                 // of DeletePort
+	onUnused, onSet, onDelete func()                // run in the call, without the lock
 }
 
 func newFakeNode(t *testing.T) *fakeNode {
@@ -69,7 +79,8 @@ func newFakeNode(t *testing.T) *fakeNode {
 			_, _ = pc.WriteTo(buf[:n], src)
 		}
 	}()
-	return &fakeNode{den: model.Den{ID: "b1", Name: "dev", State: model.StateRunning}, ports: map[int]bool{}, udpPorts: map[int]bool{}, echo: ln, udpEcho: pc}
+	return &fakeNode{den: model.Den{ID: "b1", Name: "dev", State: model.StateRunning}, ports: map[int]bool{}, udpPorts: map[int]bool{}, echo: ln, udpEcho: pc,
+		created: map[DenPort]time.Time{}, taken: map[int]model.Port{}, entrance: map[int]bool{}}
 }
 
 func (n *fakeNode) set(f func(n *fakeNode)) {
@@ -84,7 +95,7 @@ func (n *fakeNode) Den(_ context.Context, node, den string) (*model.Den, error) 
 	if n.offline {
 		return nil, &nodeErr{http.StatusBadGateway}
 	}
-	if node != "n1" || den != n.den.ID {
+	if node != "n1" && node != "p:t:n1" || den != n.den.ID {
 		return nil, &nodeErr{http.StatusNotFound}
 	}
 	b := n.den
@@ -102,17 +113,55 @@ func (n *fakeNode) Den(_ context.Context, node, den string) (*model.Den, error) 
 	return &b, nil
 }
 
-func (n *fakeNode) Ports(_ context.Context, _, _ string) ([]model.Port, error) {
+func (n *fakeNode) Ports(_ context.Context, _, den string) ([]model.Port, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	var out []model.Port
-	for p, on := range n.ports {
-		out = append(out, model.Port{Port: p, Protocol: model.PortProtocolTCP, Enabled: on})
+	switch {
+	case n.offline:
+		return nil, &nodeErr{http.StatusBadGateway}
+	case den != n.den.ID:
+		return nil, &nodeErr{http.StatusNotFound}
 	}
-	for p, on := range n.udpPorts {
-		out = append(out, model.Port{Port: p, Protocol: model.PortProtocolUDP, Enabled: on})
+	var out []model.Port
+	for p := range n.ports {
+		out = append(out, n.port(den, p, model.PortProtocolTCP))
+	}
+	for p := range n.udpPorts {
+		out = append(out, n.port(den, p, model.PortProtocolUDP))
 	}
 	return out, nil
+}
+
+func (n *fakeNode) port(den string, port int, proto string) model.Port {
+	p := model.Port{Port: port, Protocol: proto, Enabled: n.table(proto)[port], CreatedAt: n.created[DenPort{Den: den, Port: port, Protocol: proto}]}
+	if proto == model.PortProtocolTCP {
+		p.Name, p.HTTP, p.Connections = n.taken[port].Name, n.taken[port].HTTP, n.taken[port].Connections
+	}
+	return p
+}
+
+func (n *fakeNode) Unused(ctx context.Context, ports []DenPort, each func(i int, unused bool)) {
+	n.mu.Lock()
+	n.looks++
+	out := make([]bool, len(ports))
+	for i, p := range ports {
+		out[i] = !n.unsure && !n.entrance[p.Port]
+	}
+	hook, hang := n.onUnused, n.hang
+	n.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if hang != nil {
+		select {
+		case <-hang:
+		case <-ctx.Done():
+			clear(out)
+		}
+	}
+	for i := range out {
+		each(i, out[i])
+	}
 }
 
 func (n *fakeNode) table(proto string) map[int]bool {
@@ -122,19 +171,41 @@ func (n *fakeNode) table(proto string) map[int]bool {
 	return n.ports
 }
 
-func (n *fakeNode) SetPort(_ context.Context, _, _ string, port int, proto string, req model.PortRequest) error {
+func (n *fakeNode) SetPort(_ context.Context, _, den string, port int, proto string, req model.PortRequest) (model.Port, error) {
+	n.mu.Lock()
+	hook := n.onSet
+	n.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.den.Allowed != nil && !slices.Contains(n.den.Allowed, model.ActionUse) {
-		return &nodeErr{http.StatusForbidden}
+		return model.Port{}, &nodeErr{http.StatusForbidden}
+	}
+	if _, ok := n.table(proto)[port]; !ok {
+		at := time.Now().UTC()
+		if n.newPortAt != nil && port == denPort {
+			at = *n.newPortAt
+		}
+		n.created[DenPort{Den: den, Port: port, Protocol: proto}] = at
 	}
 	n.table(proto)[port] = req.Enabled == nil || *req.Enabled
-	return nil
+	return n.port(den, port, proto), nil
 }
 
 func (n *fakeNode) DeletePort(_ context.Context, _, _ string, port int, proto string) error {
 	n.mu.Lock()
+	hook := n.onDelete
+	n.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.deleteErr != nil {
+		return n.deleteErr
+	}
 	delete(n.table(proto), port)
 	return nil
 }
@@ -183,13 +254,15 @@ func (n *fakeNode) Dial(ctx context.Context, _, _ string, port int) (Conn, error
 
 // alivePIDs is a fake process table.
 type alivePIDs struct {
-	mu   sync.Mutex
-	pids map[int]bool
+	mu    sync.Mutex
+	pids  map[int]bool
+	asked int // calls of alive
 }
 
 func (a *alivePIDs) alive(pid int) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.asked++
 	return a.pids[pid]
 }
 
@@ -204,7 +277,7 @@ func newManager(t *testing.T, home string, n *fakeNode, a *alivePIDs) *Manager {
 	if a == nil {
 		a = &alivePIDs{pids: map[int]bool{}}
 	}
-	m := New(Config{Home: home, Node: n, Poll: 20 * time.Millisecond, Alive: a.alive})
+	m := New(Config{Home: home, Node: n, Poll: 20 * time.Millisecond, PortRetry: 20 * time.Millisecond, PortWait: time.Hour, Alive: a.alive})
 	t.Cleanup(m.Close)
 	return m
 }

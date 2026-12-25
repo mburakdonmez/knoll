@@ -79,6 +79,31 @@ func TestForwardIntoDen(t *testing.T) {
 	}
 }
 
+// The end of a forward on this machine keeps the den port that a den entrance uses (#39). The command
+// of the entrance makes it again after a restart of the hub, on the port that no hub removed.
+func TestForwardEndsBeforeInto(t *testing.T) {
+	shortForwardTimes(t, time.Minute, time.Minute)
+	r := newRestartHub(t)
+	_, end, ended := r.forwardTo("dev", portSpec(8000, freePort(t)))
+	out, cancel, done := r.forwardTo("dev", "8000", "--into", "desk")
+	end()
+	if err := waitDone(t, ended); err != nil {
+		t.Fatal(err)
+	}
+	if ps := r.node.Ports(devID); len(ps) != 1 || !ps[0].Enabled {
+		t.Fatalf("the den entrance uses the port: %+v", ps)
+	}
+	r.stop()
+	out.waitMatch(t, `Trying again`)
+	r.waitReleased()
+	r.start()
+	out.waitMatch(t, `Forwarding again desk:8000 -> dev:8000 \(ephemeral, ref n:n1:be_\w+\)\n`)
+	cancel()
+	if err := waitDone(t, done); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestForwardIntoDenPersist(t *testing.T) {
 	srv, node := entranceHub(t)
 	run := func(args ...string) (string, error) {

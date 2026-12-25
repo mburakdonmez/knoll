@@ -106,8 +106,18 @@ type fakeRelay struct {
 	// api answers for the nodes (default nodeAPI).
 	api func(id string) http.Handler
 
-	mu        sync.Mutex
-	entrances []model.Entrance // relay entrances of every team
+	// failEntrances makes GET /api/v1/entrances answer 502.
+	failEntrances atomic.Bool
+	// refuseEntrances is a status that a proxy answers for it.
+	refuseEntrances atomic.Int64
+	// hangEntrances makes it accept the call and not answer.
+	hangEntrances atomic.Bool
+	// denEntrances are the den entrances of the nodes (default: none).
+	denEntrances func(node string) []model.Entrance
+
+	mu         sync.Mutex
+	entrances  []model.Entrance // relay entrances of every team
+	listErrors []model.EntranceListError
 }
 
 func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fakeRelay {
@@ -150,6 +160,43 @@ func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fake
 		r2.URL.RawPath = ""
 		fr.api(r.PathValue("id")).ServeHTTP(w, r2)
 	}))
+	mux.HandleFunc("GET /api/v1/entrances", authed(func(w http.ResponseWriter, r *http.Request) {
+		if fr.hangEntrances.Load() {
+			<-r.Context().Done()
+			return
+		}
+		if code := fr.refuseEntrances.Load(); code != 0 {
+			http.Error(w, "refused", int(code))
+			return
+		}
+		if fr.failEntrances.Load() {
+			writeError(w, http.StatusBadGateway, model.ErrUnavailable, "the relay restarts")
+			return
+		}
+		team := r.Header.Get("X-Knoll-Team")
+		nodes, member := fr.nodes[team]
+		if !member {
+			writeError(w, 404, model.ErrNotFound, "no such team")
+			return
+		}
+		fr.mu.Lock()
+		defer fr.mu.Unlock()
+		out := model.EntranceList{Entrances: []model.Entrance{}, Errors: append([]model.EntranceListError{}, fr.listErrors...)}
+		for _, e := range fr.entrances {
+			if e.TeamID == team {
+				out.Entrances = append(out.Entrances, e)
+			}
+		}
+		for _, id := range nodes {
+			if fr.denEntrances != nil {
+				out.Entrances = append(out.Entrances, fr.denEntrances(id)...)
+			}
+		}
+		writeJSON(w, 200, out)
+	}))
+	mux.HandleFunc("GET /api/v1/relay/info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, model.RelayInfo{Name: "relay", Version: "0.3.1", APIFeatures: model.RelayFeatures()})
+	})
 	mux.HandleFunc("GET /api/v1/teams/{team}/entrances", authed(func(w http.ResponseWriter, r *http.Request) {
 		fr.mu.Lock()
 		defer fr.mu.Unlock()
@@ -202,6 +249,17 @@ func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fake
 		}
 		writeError(w, 404, model.ErrNotFound, "no such entrance")
 	}))
+	mux.HandleFunc("GET /api/v1/teams/{team}/entrances/{id}/hold", authed(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		<-c.CloseRead(r.Context()).Done()
+		fr.mu.Lock()
+		defer fr.mu.Unlock()
+		fr.entrances = slices.DeleteFunc(fr.entrances, func(e model.Entrance) bool { return e.ID == r.PathValue("id") })
+	}))
 	mux.HandleFunc("DELETE /api/v1/teams/{team}/entrances/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
 		fr.mu.Lock()
 		defer fr.mu.Unlock()
@@ -253,6 +311,7 @@ type fakeBackend struct {
 	localID     string
 	local       http.Handler
 	links       []model.NodeLink
+	hostURL     string // of the relay in this process: link "host", team t1; "": it is off
 	lost        []model.LostLink
 	moved       []model.MoveDensRequest
 	proofs      map[string]LinkProof // by relay URL of a link; default ProofLinkURL
@@ -280,7 +339,25 @@ func (f *fakeBackend) LinkOn(_ context.Context, p profiles.Entry, team string) (
 			return l.ID, cmp.Or(f.proofs[p.RelayURL], ProofLinkURL)
 		}
 	}
+	if _, on := f.HostLink(context.Background(), p); on != "" && on == team {
+		return "host", ProofLinkURL
+	}
+	if proof := f.proofs[p.RelayURL]; proof != NoProof { // of a link with another URL
+		for _, l := range f.Links() {
+			if l.TeamID == team {
+				return l.ID, proof
+			}
+		}
+	}
 	return "", NoProof
+}
+func (f *fakeBackend) HostLink(_ context.Context, p profiles.Entry) (link, team string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.hostURL != "" && f.hostURL == p.RelayURL {
+		return "host", "t1"
+	}
+	return "host", ""
 }
 func (f *fakeBackend) CreateLink(_ context.Context, req model.LinkRequest) (model.NodeLink, error) {
 	if req.Code == "" && req.Profile == "" {

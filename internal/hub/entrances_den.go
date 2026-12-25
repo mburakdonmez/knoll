@@ -178,6 +178,11 @@ func (s hubDenEntrances) Create(ctx context.Context, req model.EntranceRequest) 
 			return model.Entrance{}, err
 		}
 	}
+	done, err := s.h.forwards.UsePort(ctx, req.Den, req.RemotePort, req.Protocol)
+	if err != nil {
+		return model.Entrance{}, err
+	}
+	defer done()
 	if err := s.enable(ctx, target, req.Den, req.RemotePort, req.Protocol); err != nil {
 		return model.Entrance{}, err
 	}
@@ -185,8 +190,14 @@ func (s hubDenEntrances) Create(ctx context.Context, req model.EntranceRequest) 
 	if err := s.call(ctx, http.MethodPost, listen, denRest(req.ListenDen)+"/entrances", body, &e); err != nil {
 		return model.Entrance{}, err
 	}
+	if req.Hold && req.CreatedBy == model.ForwardByCLI { // `den forward --into` makes it again after a cut
+		s.h.forwards.HoldPort(req.Den, req.RemotePort, req.Protocol, listenAddr(e), req.HoldPID)
+	}
 	return denView(listen, e), nil
 }
+
+// listenAddr names a den entrance for its hold: a command makes it again on the same address, with another id.
+func listenAddr(e model.Entrance) string { return fmt.Sprintf("%s %s:%d", e.ListenDen, e.Bind, e.Port) }
 
 // needsUpgrade is the 409 of a node or relay without a feature.
 func needsUpgrade(format string, args ...any) error {
@@ -238,7 +249,8 @@ func (s hubDenEntrances) enable(ctx context.Context, node, den string, port int,
 	}) {
 		return nil
 	}
-	return n.SetPort(ctx, node, den, port, protocol, model.PortRequest{Enabled: new(true)})
+	_, err = n.SetPort(ctx, node, den, port, protocol, model.PortRequest{Enabled: new(true)})
+	return err
 }
 
 // split reads <listen node ref>:<entrance id>.
@@ -284,5 +296,9 @@ func (s hubDenEntrances) Remove(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.call(ctx, http.MethodDelete, e.ListenNode, denRest(e.ListenDen)+"/entrances/"+url.PathEscape(e.ID), nil, nil)
+	if err := s.call(ctx, http.MethodDelete, e.ListenNode, denRest(e.ListenDen)+"/entrances/"+url.PathEscape(e.ID), nil, nil); err != nil {
+		return err
+	}
+	s.h.forwards.UnholdPort(e.Den, e.RemotePort, cmp.Or(e.Protocol, model.PortProtocolTCP), listenAddr(e))
+	return nil
 }

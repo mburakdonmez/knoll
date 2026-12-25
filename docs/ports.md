@@ -166,10 +166,11 @@ The command stops all its forwards and exits with an error in these cases:
 
 A forward that you stop or remove stays removed: the command makes a forward again only after a restart of the hub. A hub of Knoll 0.3.1 or older does not tell the command that it restarted. With such a hub, the command makes a forward again only when it saw that the hub did not answer. Else it exits with "no forwarded port is left".
 
-A den port that the command enabled stays enabled after a restart of the hub, also when the command ends.
+The hub removes a den port that the command enabled when the command ends, also after a restart of the hub. See [When the hub removes a den port](#when-the-hub-removes-a-den-port).
 
 `--into` has the same rules, with these differences:
 
+- A den port that `--into` enabled stays enabled when the command ends.
 - The node removes the entrance when the connection from the command to the node ends: the hub, the relay or the node restarts, or the network has a short cut. The command then makes the entrance again on the same port in den B. When the entrance is still on the node, the command holds it again.
 - The node tells the command when somebody removes the entrance. The command does not make such an entrance again.
 - The den that must run is den B. When den A is stopped, the entrance waits for it.
@@ -184,11 +185,29 @@ A den port that the command enabled stays enabled after a restart of the hub, al
 - A port in use gives a 409 with a free `suggested_port`.
 - An ephemeral forward needs a running den. A persistent forward of a stopped den waits.
 - The local port and the bind address change only while there is no listener.
-- **Remove** deletes a node port that the forward enabled, when no other forward uses it.
+- **Remove** deletes a node port that the forward enabled, when no other entrance uses it. See [When the hub removes a den port](#when-the-hub-removes-a-den-port).
 - Disable closes the open connections of that port at once. Stop closes all connections of the den.
 - A port marked **HTTP** also serves proxy URLs. Turn HTTP off to close those connections.
 - Connections without traffic close after 1 hour (`knoll serve --port-idle-timeout 30m`, env `KNOLL_PORT_IDLE_TIMEOUT`, `off` for never).
 - Permissions: a list of ports needs `view` on the den. Enable, disable and forwards need `forward`. Proxy URLs need `use`. `use` also gives `forward`, unless a rule denies `forward`. A viewer gets 403.
+
+### When the hub removes a den port
+
+A machine forward adds its port to the den when the den does not have it. The hub removes such a port when the last entrance to it ends: a machine forward, a den entrance or a relay entrance. A stopped entrance in the list still uses the port.
+
+The hub removes only ports that a machine forward added. A port that `knoll den forward --into` or `knoll den expose` enabled stays enabled. To remove it, use `knoll den ports rm <den> <port>`.
+
+- At the end of the last machine forward, the hub removes the port at once. When a node or a relay is slow, the command does not wait for it, and the port goes some seconds later.
+- When another entrance is the last one, the hub removes the port some seconds after you end that entrance on this machine. When it ends in another way, the hub removes the port in less than one minute.
+- When a node or a relay that can have an entrance to the port does not answer, the port stays. The hub looks again every 45 seconds. For a den of a relay team, this includes each offline node of the team.
+- When no profile on this machine can ask the relay team of a den for its entrances, the port stays. Examples are a session that ended, or a relay on this machine that is off. Sign in to the relay with `knoll login`, start the relay, or remove the port.
+- When no other entrance uses the port, the end of the last machine forward does not wait for open connections. The hub removes the port and closes them, also the connections of another machine.
+- When the hub removes the port later, for example after a restart of the hub, it first waits until the open connections of the port close.
+- After a restart of the hub, the port waits for a `knoll den forward` that still runs, for at most 4 minutes. When the command ends, the hub removes the port. A port of a forward from the UI does not wait. The same wait applies after a network cut to a command with `--into`.
+
+A port that you enabled stays. When you enable a port again on this machine (UI, CLI or MCP), give it a name, or change its **HTTP** mark, it is your port, and the hub does not remove it. Disable alone does not change this.
+
+Limits: the hub does not see the machine forwards of another machine, or the entrances that you may not view. It can remove a port that only such an entrance uses. To keep the port, give it a name: `knoll den ports enable <den> <port> --name <name>`. The hub sees a name from each machine, but not a second enable from another machine.
 
 ## Relay routes
 

@@ -1272,7 +1272,7 @@ func (rl *Relay) handleAnyEntrances(w http.ResponseWriter, r *http.Request, tc *
 
 // nodeEntrances lists the den entrances of the team nodes that are online
 // and have the entrances feature, as the caller may view them. An offline node
-// adds an error: its version is not known.
+// adds an error, and so does a node that did not answer its first poll: its version is not known.
 func (rl *Relay) nodeEntrances(r *http.Request, tc *teamCaller) ([]model.Entrance, []model.EntranceListError, error) {
 	ctx := r.Context()
 	acc, err := rl.accessFor(ctx, tc)
@@ -1298,7 +1298,12 @@ func (rl *Relay) nodeEntrances(r *http.Request, tc *teamCaller) ([]model.Entranc
 			results[i] = &result{err: errors.New("node is offline")}
 			continue
 		}
-		if info, _ := l.snapshot(); info == nil || !model.HasFeature(info.Version, info.APIFeatures, model.FeatureEntrances) {
+		info, _ := l.snapshot()
+		if info == nil {
+			results[i] = &result{err: errors.New("the version of the node is not known yet")}
+			continue
+		}
+		if !model.HasFeature(info.Version, info.APIFeatures, model.FeatureEntrances) {
 			continue
 		}
 		results[i] = &result{}

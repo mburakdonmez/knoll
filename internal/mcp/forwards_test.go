@@ -35,6 +35,7 @@ func (b hubBackend) Links() []model.NodeLink           { return nil }
 func (b hubBackend) LinkOn(context.Context, profiles.Entry, string) (string, hub.LinkProof) {
 	return "", hub.NoProof
 }
+func (b hubBackend) HostLink(context.Context, profiles.Entry) (string, string) { return "", "" }
 func (b hubBackend) CreateLink(context.Context, model.LinkRequest) (model.NodeLink, error) {
 	return model.NodeLink{}, nil
 }

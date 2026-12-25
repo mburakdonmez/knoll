@@ -6,6 +6,7 @@ import (
 
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/profiles"
 )
 
 // Relay host with a runner: the host's node joins the owner's team through
@@ -78,6 +79,10 @@ func TestHostModeWithRunner(t *testing.T) {
 	}
 	if _, err := http.Get(relayURL + "/api/v1/relay/info"); err == nil {
 		t.Fatal("relay listener still open")
+	}
+	// Its link is not a lost link: its entrances come back with it.
+	if link, team := s.HostLink(t.Context(), profiles.Entry{Profile: *lr.Profile, Session: sess.Token}); link != HostLinkID || team != "" {
+		t.Fatalf("host link while the relay is off = %q %q", link, team)
 	}
 	if code := do(t, "PUT", u+"/api/v1/settings", tok, model.Settings{RelayHost: &on}, &st); code != 200 || !*st.RelayHost {
 		t.Fatalf("relay on = %d %+v", code, st)

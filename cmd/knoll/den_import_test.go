@@ -31,6 +31,7 @@ func (b linkedBackend) Links() []model.NodeLink {
 }
 
 // LinkOn has a proof for the URL of a link, and for localhost and 127.0.0.1 as two URLs of one relay.
+func (b linkedBackend) HostLink(context.Context, profiles.Entry) (string, string) { return "", "" }
 func (b linkedBackend) LinkOn(_ context.Context, p profiles.Entry, team string) (string, hub.LinkProof) {
 	for _, l := range b.h.links {
 		if l.TeamID == team && l.NodeID == "n1" && l.Connected && strings.Replace(l.RelayURL, "localhost", "127.0.0.1", 1) == p.RelayURL {

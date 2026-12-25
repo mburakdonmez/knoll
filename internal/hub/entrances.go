@@ -40,7 +40,13 @@ func (h *Hub) entranceRoutes() {
 		if !decodeJSON(w, r, &p) {
 			return
 		}
-		h.respond(w, func() (any, error) { return d.Update(withClient(r.Context(), r), r.PathValue("ref"), p) })
+		h.respond(w, func() (any, error) {
+			e, err := d.Update(withClient(r.Context(), r), r.PathValue("ref"), p)
+			if err == nil && p.Running != nil && !*p.Running {
+				h.forwards.PortReleased()
+			}
+			return e, err
+		})
 	})
 	h.mux.HandleFunc("DELETE /api/v1/entrances/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		ctx := withClient(r.Context(), r)
@@ -52,6 +58,7 @@ func (h *Hub) entranceRoutes() {
 			h.writeErr(w, err)
 			return
 		}
+		h.forwards.PortReleased()
 		if e.Kind == model.EntranceMachine {
 			h.entranceEvent(ctx, "entrance.remove", e)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -88,6 +89,9 @@ func (h *denEntrancer) run(ctx context.Context, specs []forwardSpec, bind string
 		req := model.EntranceRequest{
 			Kind: model.EntranceDen, Node: h.node, Den: h.den.ID, RemotePort: s.remote, Protocol: s.proto,
 			ListenNode: h.intoNode, ListenDen: h.into.ID, Port: port, Bind: bind, Mode: mode, CreatedBy: model.ForwardByCLI, Hold: !persist,
+		}
+		if !persist {
+			req.HoldPID = os.Getpid()
 		}
 		e, err := h.client().CreateEntrance(ctx, req)
 		if err != nil {
