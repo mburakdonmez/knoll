@@ -43,8 +43,9 @@ Environment:
   KNOLL_ARM64_SSH   ssh command for that host
   KNOLL_TAP_PUBLIC  1: plain release URLs in the tap (generate.sh --public), 0: GitHub API URLs with
                      a token. Default: 1 when the GitHub repository is public, else 0
-  KNOLL_RELEASE_EMAIL  the only author and committer email allowed in the commits since the last
-                     release tag (default: the author email of the commit of that tag)
+  KNOLL_RELEASE_EMAIL  the author and committer email of the commits since the last release tag
+                     (default: the author email of the commit of that tag). A merge on GitHub has the
+                     committer noreply@github.com, and its author is this email or Dependabot.
   KNOLL_UPLOAD_JOBS files that upload at the same time (default: 4; 1 sends one file at a time)
   KNOLL_TAP_URL     the URL that clones and pushes the tap (default: https://github.com/<tap>.git
                      with the gh token; the release workflow uses SSH with a deploy key)
@@ -322,18 +323,22 @@ upload_queue() {
 }
 
 # Identity guard: every commit since the last release tag has the release identity as author and as
-# committer. Another address of this machine (for example a work address) must never be published.
+# committer, or it is a merge on GitHub (committer noreply@github.com) with the release identity or
+# Dependabot as author. Another address (for example a work address) must never be published.
 prev_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$tag" HEAD 2>/dev/null || true)"
 if [ -z "$prev_tag" ]; then
 	log "identity: HEAD has no earlier release tag v*: the commit identities are not checked"
 else
 	release_email="${KNOLL_RELEASE_EMAIL:-$(git log -1 --format=%ae "$prev_tag^{commit}")}"
 	others="$(git log --format='%h%x09%ae%x09%ce%x09%s' "$prev_tag..HEAD" |
-		awk -F '\t' -v e="$release_email" '$2 != e || $3 != e { printf "\n  %s author %s, committer %s: %s", $1, $2, $3, $4 }')"
+		awk -F '\t' -v e="$release_email" -v bot='49699333+dependabot[bot]@users.noreply.github.com' '
+			$2 == e && $3 == e { next }
+			($2 == e || $2 == bot) && $3 == "noreply@github.com" { next }
+			{ printf "\n  %s author %s, committer %s: %s", $1, $2, $3, $4 }')"
 	if [ -n "$others" ]; then
-		need_publish "commits since $prev_tag have another email than $release_email (KNOLL_RELEASE_EMAIL):$others"
+		need_publish "commits since $prev_tag have another email than $release_email (KNOLL_RELEASE_EMAIL), and are not merges on GitHub with the author $release_email or Dependabot:$others"
 	else
-		log "identity: the $(git rev-list --count "$prev_tag..HEAD") commits since $prev_tag have author and committer $release_email"
+		log "identity: the $(git rev-list --count "$prev_tag..HEAD") commits since $prev_tag have author and committer $release_email, or are merges on GitHub with the author $release_email or Dependabot"
 	fi
 fi
 
