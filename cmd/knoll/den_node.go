@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -61,7 +62,8 @@ func pickLine(ctx context.Context, cmd *cobra.Command, lines []string) (int, err
 // maxRef is the longest node ref in a question. A ref has the name of its profile: at most 200 characters.
 const maxRef = 300
 
-// nodeWhere is the place of a node in a choice: "this machine" or "team Acme (profile), ref …".
+// nodeWhere is the place of a node in a choice: "this machine", or the team with the profile and the ref. The quotes
+// keep the team name apart from the words around it.
 func nodeWhere(n model.NodeSummary) string {
 	ready := "not prepared"
 	if n.Ready {
@@ -70,9 +72,12 @@ func nodeWhere(n model.NodeSummary) string {
 	if n.Local {
 		return "this machine · " + ready
 	}
-	where := "team " + dash(label(n.TeamName))
+	where := "team " + model.Quoted(cmp.Or(n.TeamName, n.TeamID), maxLabel)
 	if n.Profile != "" {
 		where += " (" + label(n.Profile) + ")"
+	}
+	if n.Via == "self" {
+		where += " · this machine"
 	}
 	return where + " · " + ready + " · " + model.Word(apiclient.NodeRef(&n), maxRef)
 }

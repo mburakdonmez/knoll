@@ -30,7 +30,7 @@ var (
 
 // NormalizeRelayURL checks a relay base URL and drops a trailing slash. A URL
 // without a scheme gets https://. Plain http:// is refused unless the host is
-// a loopback address or insecure is true.
+// a loopback address or insecure is true. The path keeps its percent codes: a decoded one can be another URL.
 func NormalizeRelayURL(raw string, insecure bool) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -55,7 +55,18 @@ func NormalizeRelayURL(raw string, insecure bool) (string, error) {
 	default:
 		return "", fmt.Errorf("relay URL %q: use http or https", raw)
 	}
-	return strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/"), nil
+	return strings.TrimRight(u.Scheme+"://"+u.Host+u.EscapedPath(), "/"), nil
+}
+
+// SignInURL is a relay URL for `knoll login`, without a user name and a password, or "" when it is not valid. plainHTTP
+// reports whether the sign-in, and the `knoll serve` that uses it, need --insecure-relay.
+func SignInURL(relay string) (signIn string, plainHTTP bool) {
+	signIn, err := NormalizeRelayURL(relay, true)
+	if err != nil {
+		return "", false
+	}
+	_, err = NormalizeRelayURL(signIn, false)
+	return signIn, err != nil
 }
 
 func isLoopback(host string) bool {

@@ -321,6 +321,7 @@ type fakeBackend struct {
 	releases    Releases
 	// onDeleteProfile runs in each removal of the links of a profile.
 	onDeleteProfile func()
+	hostTeam        func(context.Context) *model.HostTeam // nil: no relay in this process
 }
 
 func (f *fakeBackend) Updater() Updater { return f.updater }
@@ -331,9 +332,14 @@ func (f *fakeBackend) Settings() model.Settings { return model.Settings{NodeName
 func (f *fakeBackend) UpdateSettings(_ context.Context, s model.Settings) (model.Settings, error) {
 	return s, nil
 }
-func (f *fakeBackend) LocalNode() (string, http.Handler)        { return f.localID, f.local }
-func (f *fakeBackend) Links() []model.NodeLink                  { f.mu.Lock(); defer f.mu.Unlock(); return f.links }
-func (f *fakeBackend) HostTeam(context.Context) *model.HostTeam { return nil }
+func (f *fakeBackend) LocalNode() (string, http.Handler) { return f.localID, f.local }
+func (f *fakeBackend) Links() []model.NodeLink           { f.mu.Lock(); defer f.mu.Unlock(); return f.links }
+func (f *fakeBackend) HostTeam(ctx context.Context) *model.HostTeam {
+	if f.hostTeam == nil {
+		return nil
+	}
+	return f.hostTeam(ctx)
+}
 func (f *fakeBackend) LinkOn(_ context.Context, p profiles.Entry, team string) (string, LinkProof) {
 	for _, l := range f.Links() {
 		if l.RelayURL == p.RelayURL && l.TeamID == team {
@@ -747,6 +753,30 @@ func TestRemovalPassesTheCountedDens(t *testing.T) {
 	}
 	if got := fmt.Sprintf("%q %v", e.b.counted, e.b.counted[0] == nil); got != `[[] [""] ["a" "b"] ["a" "b"]] true` {
 		t.Fatalf("counted %s", got)
+	}
+}
+
+// The team of the relay in this process comes from its database: when that is slow, the links still come soon.
+func TestLinksDoNotWaitForTheHostTeam(t *testing.T) {
+	e := newEnv(t)
+	e.b.links = []model.NodeLink{{ID: "l1", TeamID: "t"}}
+	late := make(chan struct{})
+	e.b.hostTeam = func(ctx context.Context) *model.HostTeam {
+		select {
+		case <-ctx.Done():
+		case <-time.After(6 * time.Second):
+			close(late)
+		}
+		return nil
+	}
+	var got model.LinkList
+	if code, body := e.do("GET", "/api/v1/links?host=true", nil, &got); code != 200 || len(got.Links) != 1 || got.Host != nil {
+		t.Fatalf("links = %d %s", code, body)
+	}
+	select {
+	case <-late:
+		t.Fatal("the links waited for the host team")
+	default:
 	}
 }
 

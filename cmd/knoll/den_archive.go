@@ -134,7 +134,7 @@ name of the archive; when a den has that name, it is <name>-copy. The isolation 
 default of the runtime, or runsc when the archive has runsc: runc never comes from an archive.
 Use - to read the archive from stdin.
 
-A local den is in no team, and team secrets cannot attach to it. When this node has team links and
+A local den is in no team, and team secrets cannot attach to it. When this node is in a team and
 you give no --local, --node, --team or --profile, the command asks where to make the den. It asks
 before it sends the archive. It does not ask with --json, with -, or when stdin or stderr is not a
 terminal: it writes a warning to stderr before it makes a local den.

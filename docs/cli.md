@@ -450,7 +450,8 @@ It holds no attached team secrets, forwards, entrances or routes. Attach the sec
 A local den is in no team, and [team secrets](secrets.md) cannot attach to it. These rules are for `knoll den import` and for `knoll den create`. When the node has links to teams (`knoll link ls`) and you give no `--local`, `--node`, `--team` or `--profile` (or `KNOLL_PROFILE`), the command makes sure that you know where the den goes:
 
 - On a terminal, it asks before it makes the den or sends the archive. The list has the nodes that can create a den for you, this machine as a local den, and each linked team that you cannot use now, with the reason.
-- Without a terminal, with `--json` and with `-` as the file, it does not ask. It writes a warning to stderr before it makes a local den. The warning lists each linked team with [what selects it](#how-knoll-finds-a-team). It does not wait for a relay. The den, stdout and the exit code are the same as without the warning. To ask, the command needs a terminal for stdin and for stderr, because the question goes to stderr.
+- Without a terminal, with `--json` and with `-` as the file, it does not ask. It writes a warning to stderr before it makes a local den. The warning lists each linked team with [what selects it](#how-knoll-finds-a-team). It lists at most five teams, and `knoll link ls --json` has the rest. It does not wait for a relay. The den, stdout and the exit code are the same as without the warning. To ask, the command needs a terminal for stdin and for stderr, because the question goes to stderr.
+- When several nodes can create and you gave no `--node`, there is a question for the node. `import` needs both terminals for it too. `create` needs only stdin as a terminal, as in earlier versions. Thus, when only stderr is a file, `create` writes this question to the file and waits for the answer. To prevent this, add `--node`, `--local` or `--json`. The question marks this machine.
 
 | Flag | Where the den goes |
 |---|---|
@@ -458,7 +459,7 @@ A local den is in no team, and [team secrets](secrets.md) cannot attach to it. T
 | `--team TEAM` | A node of the team. When several nodes of the team can create, the command asks. When it does not ask (no terminal, `--json` or `-`), this machine gets the den if it has a connected link to the team and can create there. One link that works is sufficient. If the link and the profile use two URLs, Knoll must also have the [proof](#how-knoll-finds-a-team) that they are one relay. In all other cases, the command stops: choose with `--node`. It also stops when only one other node of the team can create, and a node of the team on which you can create dens is offline. |
 | `--node NODE` | That node. |
 
-`--team` finds the team as [other commands for dens do](#how-knoll-finds-a-team). When `knoll serve` runs, there is no default team. When a team is not clear, `import` also shows the command that selects the team that it found. The command has `--profile` when you have a profile on another relay, or when you gave a profile. When Knoll knows no profile for the team, it says what to add. With `--url` and a profile on another relay, it asks for a node ref in `--node`. A team that is not usable now is an error: `import` never goes on to another team. The line that starts the import names the node, the team and the relay.
+`--team` finds the team as [other commands for dens do](#how-knoll-finds-a-team). When `knoll serve` runs, there is no default team. When a team is not clear, `import` also shows the command that selects the team that it found. The command has `--profile` when you have a profile on another relay, or when you gave a profile. When Knoll knows no profile for the team, it says what to add. With `--url` and a profile on another relay, it asks for a node ref in `--node`. A team that is not usable now is an error: `import` never goes on to another team. If Knoll cannot read the links of this node, `--team` is an error too, because the value can mean the team of a link. On stderr, `import` and `create` name the node, the team and the relay of the den (not with `--json`). An error of `--team` has its code, for example `(not_found)`, after the problem.
 
 Directly on a relay (no `knoll serve`, or `--url` with a relay), `--team` takes the id or the slug, not the name. The default is the team of the profile.
 
@@ -470,12 +471,13 @@ An import into a team goes through the relay, so it needs a signed-in profile th
 - A saved profile is on the relay of the team, and the relay did not answer or the session ended: it is not known if the profile is in the team. Look at `knoll link ls` or `knoll profile ls --check`. Sign in again only if the session ended. `import` prints the sign-in and the same import.
 - A saved profile is on the relay of the team, and the relay refused the list of teams: `import` prints the error of the relay, for example that you must confirm your email address.
 - Only profiles on other relays gave no teams: `import` prints the sign-in to the relay of the team, and says which profiles it does not know about.
+- The running `knoll serve` does not use the profile, because the relay has an `http://` URL that is not loopback: a new sign-in does not help. Start `knoll serve` with `--insecure-relay` or `KNOLL_INSECURE_RELAY=1`, only on a network that you trust. Then run the command again.
 - The profile may not create: ask a team manager for the permission.
 - The relay did not list this node in the team: try again. If the relay still does not list it, look at `knoll link ls` or ask a team manager.
 
 `create` does the same as `import` in each of these cases. The command that it prints has the flags that you gave. If you gave `--env`, it prints only the flags to add, because an environment variable can hold a secret.
 
-The own node of a relay host is in a team of its own relay, but `knoll link ls` does not list it. `create` and `import` know this team, and the same rules apply. The running `knoll serve` must be newer than v0.3.2. With an older one, there is no question and no warning: use `--team`.
+The own node of a relay host is in a team of its own relay, but `knoll link ls` does not list it. `create` and `import` know this team, and the same rules apply. A profile at another URL of this relay can show the node without a proof that it is this machine. Then the text says so, and names the node ref for `--node`. The running `knoll serve` must be newer than v0.3.2. With an older one, there is no question and no warning: use `--team`.
 
 #### Den archives are trusted input
 

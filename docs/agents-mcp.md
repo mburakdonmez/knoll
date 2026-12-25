@@ -430,12 +430,13 @@ A den that must not restart gets the value with `use_secret_in_den` and `action:
 
 ## Local dens
 
-A local den is in no team, and team secrets cannot attach to it. When `create_den` or `import_den` gets no `node`, it can make a local den on this machine. If this machine is in a team, the result then has one more text after the JSON: the den is local, the teams of this machine, and what to do for a den in a team:
+A local den is in no team, and team secrets cannot attach to it. When `create_den` or `import_den` gets no `node`, it can make a local den on this machine. If this machine is in a team, the result then has one more text after the JSON: the den is local, the teams of this machine (at most five), and what to do for a den in a team. A local den is correct when the task needs no team. For a den in a team:
 
-1. Call `list_nodes`, and find a node of the team.
-2. Call the tool again with the ref of that node as `node`. The local den stays: use another name, or delete it first.
+1. Ask the user first: people in the team can see the den. Ask also before you delete the local den.
+2. Call `list_nodes`, and find a node of the team.
+3. Call the tool again with the ref of that node as `node`, and with another name. The local den stays.
 
-If `list_nodes` has no node of the team, no signed-in profile is in the team, or its relay did not answer. Then ask the user to sign in with `knoll login --relay <relay URL>`. The text has the relay URL.
+If `list_nodes` has no node of the team, ask the user to check the relay with `knoll link ls` and `knoll profile ls --check`. If the relay answers and no signed-in profile is in the team, the user must sign in. The text has the command, with `--insecure-relay` for a relay with plain HTTP. `knoll serve` must run with that setting too. When the relay URL has a character that a shell can read in another way, the text has no command and no URL, and says where the URL is. The text also says when this machine is offline in a team.
 
 ## Dev servers
 

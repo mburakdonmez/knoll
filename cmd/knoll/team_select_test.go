@@ -80,7 +80,7 @@ func TestNodeQuestionQuotesTheName(t *testing.T) {
 		}
 		r := runCLI(t, h.home, "x\n", append(args, "--url", h.url)...)
 		wantFail(t, r, "not a node number")
-		for _, line := range []string{`  1) "laptop"  this machine · `, `  2) "laptop  this machine · ready"  team acme (p) · `} {
+		for _, line := range []string{`  1) "laptop"  this machine · `, `  2) "laptop  this machine · ready"  team "acme" (p) · `} {
 			if !strings.Contains(r.stderr, line) {
 				t.Errorf("%v: question %q\nhas no %q", args, r.stderr, line)
 			}

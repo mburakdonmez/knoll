@@ -241,14 +241,18 @@ func denCreateCmd() *cobra.Command {
 		Long: `Create a den and wait until it runs.
 
 A local den is in no team, and team secrets cannot attach to it. When this node is in a team and you
-give no --local, --node, --team or --profile, the command asks where to make the den. It does not ask
-with --json, or when stdin or stderr is not a terminal: it writes a warning to stderr before it makes a
-local den.
+give no --local, --node, --team or --profile, the command asks where to make the den. For this
+question, stdin and stderr must be terminals. Without the question, it writes a warning to stderr
+before it makes a local den.
 
---team selects the team of the den, by the same rules as in knoll den import. When several nodes of the
-team can create, the command asks. When it does not ask, this machine gets the den if it can create in
-the team, else choose with --node. A team needs a signed-in profile: when there is none, the command
-makes no den and shows the commands to run.`,
+--team selects the team of the den, by the same rules as in knoll den import. When several nodes can
+create, with or without --team, the command asks for the node. This question needs only stdin as a
+terminal: when stderr is a file, the question goes to the file, and the command waits for the answer.
+With --json, or when stdin is not a terminal, the command never asks. Then --team gives the den to this
+machine if it can create in the team, else choose with --node.
+
+A team needs a signed-in profile: when there is none, the command makes no den and shows the commands to
+run.`,
 		Example: `  knoll den create --kind shell --name dev --node laptop
   knoll den create --kind shell --name dev --team acme
   knoll den create --kind shell --name dev --local
@@ -336,10 +340,11 @@ makes no den and shows the commands to run.`,
 			if err != nil {
 				return err
 			}
-			if !noWait && b.State == model.StateCreating {
-				if !cli.json {
-					say(cmd.ErrOrStderr(), "Creating den %s (%s) on node %s...\n", b.Name, b.ID, n.Name)
-				}
+			wait := !noWait && b.State == model.StateCreating
+			if !cli.json && (wait || n.TeamID != "") { // a team den always says its team and relay
+				say(cmd.ErrOrStderr(), "Creating den %s (%s) on %s...\n", b.Name, b.ID, pl.place(n))
+			}
+			if wait {
 				wctx, wcancel := context.WithTimeout(ctx, waitTimeout)
 				defer wcancel()
 				if b, err = c.WaitDen(wctx, apiclient.NodeRef(n), b.ID, time.Second); err != nil {

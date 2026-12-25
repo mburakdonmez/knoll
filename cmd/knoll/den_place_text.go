@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -16,8 +15,14 @@ import (
 	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
-// textError is an error of a placer with safe text, also of several lines.
-func textError(text string) error { return ownLines{errors.New(text)} }
+// placeError is an error of a placer with safe text. The code of the API is after the problem: rest can end with a
+// command to copy.
+func placeError(code, problem, rest string) error {
+	return ownLines{fmt.Errorf("%w%s", &apiclient.Error{Code: code, Message: problem}, rest)}
+}
+
+// serveHTTP is the step for a profile that the hub does not use.
+const serveHTTP = "Start `knoll serve` with --insecure-relay or KNOLL_INSECURE_RELAY=1, only on a network that you trust."
 
 // placeWords are the parts of the texts of a placer that depend on its command.
 type placeWords struct {
@@ -43,7 +48,7 @@ func (pl *placer) warnLocal() {
 		"To make a local den without this warning, add --local.\n", is, pl.choices(in))
 }
 
-// choices lists the teams that show accepts, each with its flags.
+// choices lists the teams that show accepts, each with its flags, up to MaxTeams.
 func (pl *placer) choices(show func(*apiclient.LinkedTeam) bool) string {
 	var teams []string
 	for _, t := range pl.Teams {
@@ -51,7 +56,7 @@ func (pl *placer) choices(show func(*apiclient.LinkedTeam) bool) string {
 			teams = append(teams, t.String()+" ("+pl.give(t)+")")
 		}
 	}
-	return strings.Join(teams, ", ")
+	return strings.Join(teams[:min(len(teams), apiclient.MaxTeams)], ", ") + apiclient.MoreTeams(len(teams))
 }
 
 // give is Give for the shell of pl.
@@ -64,7 +69,7 @@ func (pl *placer) give(t *apiclient.LinkedTeam) string {
 	return strings.TrimSuffix(pl.Give(t), " <team id>")
 }
 
-// place is where the den goes, with the relay that gets the archive when it is known.
+// place is where the den goes, with the relay of the team when it is known.
 func (pl *placer) place(n *model.NodeSummary) string {
 	where := "node " + label(n.Name)
 	if n.TeamID == "" {
@@ -82,26 +87,31 @@ func (pl *placer) severalTeams(e *apiclient.TeamError) error {
 	if pl.Profile == "" && !pl.AtURL && !strings.Contains(use, "--profile") && slices.ContainsFunc(teams, func(t *apiclient.LinkedTeam) bool { return len(t.Profiles) > 0 }) {
 		use += ", or add --profile"
 	}
-	msg := fmt.Sprintf("--team %q matches several teams. %s. %s:\n  %s", cli.team, pl.nothing, use, strings.Join(e.Choices(), "\n  "))
+	msg := fmt.Sprintf(". %s. %s:\n  %s", pl.nothing, use, strings.Join(e.Choices(), "\n  "))
 	silent := pl.silentFor(teams...)
 	if len(silent) == 0 && slices.ContainsFunc(teams, func(t *apiclient.LinkedTeam) bool { return len(t.Profiles) == 0 }) {
 		msg += pl.notKnown("one of these teams")
 	}
-	return textError(msg + pl.silentSteps(silent))
+	return placeError(apiclient.ErrorCode(e), fmt.Sprintf("--team %q matches several teams", cli.team), msg+pl.silentSteps(silent))
 }
 
 // unknownTeam names the teams that --team can mean: a link has no slug, and a silent profile gave no teams.
 func (pl *placer) unknownTeam() error {
-	msg := fmt.Sprintf("team %q is not known. %s. See `knoll team ls` and `knoll link ls`.", cli.team, pl.nothing)
-	return textError(msg + pl.linkedOnly() + pl.silentSteps(slices.DeleteFunc(slices.Clone(pl.Silent), func(p apiclient.SilentProfile) bool {
+	silent := slices.DeleteFunc(slices.Clone(pl.Silent), func(p apiclient.SilentProfile) bool {
 		return pl.Profile != "" && p.Name != pl.Profile
-	})))
+	})
+	return placeError(model.ErrNotFound, fmt.Sprintf("team %q is not known", cli.team),
+		". "+pl.nothing+". See `knoll team ls` and `knoll link ls`."+pl.linkedOnly()+pl.silentSteps(silent))
 }
 
-// linkedOnly is a line with the linked teams whose slug is not known, or "".
+// linkedOnly is a line with the teams of this node whose slug is not known, or "".
 func (pl *placer) linkedOnly() string {
+	lead := "\nLinked teams that no working profile is in: "
+	if slices.ContainsFunc(pl.Teams, (*apiclient.LinkedTeam).Host) {
+		lead = "\nTeams of this node that no known profile is in: "
+	}
 	if teams := pl.choices(func(t *apiclient.LinkedTeam) bool { return len(t.Profiles) == 0 }); teams != "" {
-		return "\nLinked teams that no working profile is in: " + teams + "."
+		return lead + teams + "."
 	}
 	return ""
 }
@@ -122,7 +132,10 @@ const maxRelayError = 200
 
 // silentWhy says why p gave no teams.
 func silentWhy(p apiclient.SilentProfile) string {
-	if p.Refused != nil {
+	switch {
+	case p.NotUsed:
+		return fmt.Sprintf("The running `knoll serve` does not use profile %s, because the relay of the profile uses plain HTTP.", label(p.Name))
+	case p.Refused != nil:
 		return fmt.Sprintf("The relay of profile %s refused the team list: %s.", label(p.Name), model.Quoted(p.Refused.Error(), maxRelayError))
 	}
 	return fmt.Sprintf("The relay of profile %s did not answer, or the session of the profile ended.", label(p.Name))
@@ -142,8 +155,8 @@ func (pl *placer) notKnown(team string) string {
 }
 
 // nextSteps is an error about t with what to do: steps, then the same command for t.
-func (pl *placer) nextSteps(t *apiclient.LinkedTeam, problem, steps string) error {
-	return textError(fmt.Sprintf("%s. %s.%s\nTo %s %s:\n%s", problem, pl.nothing, steps, pl.into, t, pl.again(t)))
+func (pl *placer) nextSteps(t *apiclient.LinkedTeam, code, problem, steps string) error {
+	return placeError(code, problem, fmt.Sprintf(". %s.%s\nTo %s %s:\n%s", pl.nothing, steps, pl.into, t, pl.again(t)))
 }
 
 // silentSteps are the steps for each profile that gave no teams.
@@ -151,25 +164,62 @@ func (pl *placer) silentSteps(silent []apiclient.SilentProfile) string {
 	steps := ""
 	for _, p := range silent {
 		steps += "\n" + silentWhy(p)
-		if p.Refused == nil {
+		switch {
+		case p.NotUsed:
+			steps += "\n" + serveHTTP
+		case p.Refused == nil:
 			steps += "\nCheck the relay with `knoll link ls` or `knoll profile ls --check`. Sign in again only if the session ended:\n" + pl.login(p.RelayURL, p.Name)
 		}
 	}
 	return steps
 }
 
+// noProof is the node that a profile shows with the ids of this node and of its team t on this relay host, when the hub
+// has no proof that it is this node. The best one can create. Else it is nil.
+func (pl *placer) noProof(t *apiclient.LinkedTeam) *model.NodeSummary {
+	nodes := append(apiclient.CreateNodes(pl.nodes), pl.nodes...)
+	i := slices.IndexFunc(nodes, func(n model.NodeSummary) bool {
+		return t.Host() && n.Profile != "" && n.Via != "self" && n.ID == t.Link.NodeID && n.TeamID == t.ID && (pl.Profile == "" || n.Profile == pl.Profile)
+	})
+	if i < 0 {
+		return nil
+	}
+	return &nodes[i]
+}
+
+// noProofError says only what is known about n of noProof.
+func (pl *placer) noProofError(t *apiclient.LinkedTeam, n *model.NodeSummary) error {
+	rest := ". " + pl.nothing + ".\n"
+	switch {
+	case len(apiclient.CreateNodes([]model.NodeSummary{*n})) > 0:
+		rest += "To " + pl.into + " the team of that node, use " + pl.flag("--node", model.CommandArg(apiclient.NodeRef(n), "")) + "."
+	case !n.Online:
+		rest += "That node is offline there. Try again."
+	default:
+		rest += "The profile may not create dens on that node. Ask a team manager for the create permission."
+	}
+	return placeError(model.ErrNotFound, fmt.Sprintf("profile %s shows a node with the ids of this node and of %s, but Knoll has no proof that it is this node", label(n.Profile), t), rest)
+}
+
 // problem says why no node of t can create now: in a few words, and as an error with the next step.
 func (pl *placer) problem(t *apiclient.LinkedTeam) (string, error) {
+	notFound := func(problem string) error { return placeError(model.ErrNotFound, problem, "") }
 	if silent := pl.silentFor(t); len(silent) > 0 {
 		who := "a profile"
 		if len(t.Profiles) > 0 {
 			who = "profile " + label(pl.Profile)
 		}
 		why := "the relay did not answer, or the session ended"
-		if silent[0].Refused != nil {
+		switch {
+		case silent[0].NotUsed:
+			why = "`knoll serve` does not use a relay with plain HTTP"
+		case silent[0].Refused != nil:
 			why = "the relay refused the team list"
 		}
-		return why, pl.nextSteps(t, fmt.Sprintf("it is not known if %s is in %s", who, t), pl.silentSteps(silent))
+		return why, pl.nextSteps(t, model.ErrNotFound, fmt.Sprintf("it is not known if %s is in %s", who, t), pl.silentSteps(silent))
+	}
+	if n := pl.noProof(t); n != nil {
+		return "no proof that this is the node of profile " + label(n.Profile), pl.noProofError(t, n)
 	}
 	if len(t.Profiles) == 0 {
 		why, steps := "sign in first", pl.notKnown("the team")
@@ -185,14 +235,14 @@ func (pl *placer) problem(t *apiclient.LinkedTeam) (string, error) {
 			why += ", and this node is offline there"
 			steps += "\nThis node is offline in that team now: see `knoll link ls`."
 		}
-		return why, pl.nextSteps(t, problem, steps+"\nSign in as a member of the team:\n"+pl.login(t.Relay, ""))
+		return why, pl.nextSteps(t, model.ErrNotFound, problem, steps+"\nSign in as a member of the team:\n"+pl.login(t.Relay, ""))
 	}
 	if pl.Profile != "" && !slices.Contains(t.Profiles, pl.Profile) {
 		use := pl.flag("--profile", model.CommandArg(t.Profiles[0], ""))
 		if i := slices.IndexFunc(pl.Silent, func(p apiclient.SilentProfile) bool { return p.Name == pl.Profile }); i >= 0 {
-			return "", errors.New(silentNotKnown(pl.Silent[i], t.String()) + " Use " + use)
+			return "", placeError(model.ErrBadRequest, silentNotKnown(pl.Silent[i], t.String())+" Use "+use, "")
 		}
-		return "", fmt.Errorf("profile %s is not in %s. Use %s", label(pl.Profile), t, use)
+		return "", placeError(model.ErrBadRequest, fmt.Sprintf("profile %s is not in %s. Use %s", label(pl.Profile), t, use), "")
 	}
 	profile := t.Profiles[0]
 	if slices.Contains(t.Profiles, pl.Current) {
@@ -205,9 +255,9 @@ func (pl *placer) problem(t *apiclient.LinkedTeam) (string, error) {
 	case t.Link == nil:
 		msg = fmt.Sprintf("no node of %s can create dens for you: connect a node to the team, or ask a team manager for the create permission", t)
 	case t.Host() && self >= 0 && !pl.nodes[self].Online:
-		return "this node is offline there", fmt.Errorf("this node is in %s, but it is offline there. Try again", t)
+		return "this node is offline there", notFound(fmt.Sprintf("this node is in %s, but it is offline there. Try again", t))
 	case !t.Link.Connected || self >= 0 && !pl.nodes[self].Online:
-		return "this node is offline there", fmt.Errorf("this node is linked to %s, but it is offline there. See `knoll link ls`, then %s again", t, pl.name)
+		return "this node is offline there", notFound(fmt.Sprintf("this node is linked to %s, but it is offline there. See `knoll link ls`, then %s again", t, pl.name))
 	case self < 0:
 		why = "the relay did not list this node"
 		look := "look at `knoll link ls` or "
@@ -220,12 +270,12 @@ func (pl *placer) problem(t *apiclient.LinkedTeam) (string, error) {
 	if i := slices.IndexFunc(can, t.Has); i >= 0 { // of a profile that is not selected
 		msg += fmt.Sprintf(". Profile %s can: use %s", label(can[i].Profile), pl.flag("--profile", model.CommandArg(can[i].Profile, "")))
 	}
-	return why, errors.New(msg)
+	return why, notFound(msg)
 }
 
 // login is the sign-in on a relay as a line to copy, with notes. profile is the saved profile to renew.
 func (pl *placer) login(relay, profile string) string {
-	relay, _ = apiclient.NormalizeRelayURL(relay, true) // this drops a user name and a password
+	relay, plainHTTP := apiclient.SignInURL(relay)
 	arg := model.CommandArg(profile, "PROFILE")
 	if profile == "" {
 		arg = ""
@@ -245,9 +295,10 @@ func (pl *placer) login(relay, profile string) string {
 	if relay == "" { // not a valid URL
 		line, notes = "", ""
 	}
-	if _, err := apiclient.NormalizeRelayURL(relay, false); err != nil && line != "" {
+	if plainHTTP && line != "" {
 		line += " --insecure-relay"
-		notes += "\nThis relay uses plain HTTP. Sign in only on a network that you trust."
+		notes += "\nThis relay uses plain HTTP. Sign in only on a network that you trust." +
+			"\n`knoll serve` uses this sign-in only when it also runs with --insecure-relay or KNOLL_INSECURE_RELAY=1."
 	}
 	if cli.url != "" {
 		notes += "\nThe sign-in must be in the Knoll home of the hub at --url."

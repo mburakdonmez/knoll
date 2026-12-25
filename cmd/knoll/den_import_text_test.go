@@ -115,7 +115,7 @@ func TestNodeQuestionNames(t *testing.T) {
 		return h
 	}
 	defer setTTY(true, true)()
-	want := `2) "gpu\x1b[2K` + strings.Repeat("b", maxLabel-10) + `…"  team Ac\u200bme (p) · `
+	want := `2) "gpu\x1b[2K` + strings.Repeat("b", maxLabel-10) + `…"  team "Ac\u200bme" (p) · `
 	for _, args := range [][]string{{"import", "FILE"}, {"create", "--kind", "shell"}} {
 		h := setup(t)
 		if args[0] == "import" {

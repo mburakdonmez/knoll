@@ -14,6 +14,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `knoll den create` on a node that is in a team asks on a terminal where to make the den, as `knoll den import` does. Without a terminal and with `--json`, it writes a warning to stderr before it makes a local den. The den goes to the same node as before, and stdout and the exit code do not change. A script that a person starts in a terminal has that terminal as its input, so `den create` now asks there: add `--local`, `--team` or `--node` to such a script (#14).
 - `knoll den create --team TEAM` has the rules of `knoll den import --team`. When several nodes of the team can create and the command does not ask, this machine gets the den. Before, the command stopped. When no signed-in profile is in the team, it prints the sign-in and the command to run again (#14).
 - The MCP tools `create_den` and `import_den` say in their result when the den is local on a node that is in a team, and how to choose a team node (#14).
+- `knoll den create` names the team and the relay of a team den on stderr. The question for the node marks this machine (#14).
 
 ### Fixed
 
@@ -24,6 +25,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - A den port that `knoll den forward` or the UI enabled is removed after a restart of the hub too, when its forward does not come back. Before, it stayed enabled. This also applies to a stopped ephemeral forward, and to a command that was killed (#29).
 - The end of a forward on this machine keeps the den port while a den entrance (`--into`), a route, a relay port or a connect entrance uses it. The hub removes the port after the last one ends. A port that you enabled, named or marked HTTP while the forward runs stays (#39).
 - `knoll den create`, `knoll den import` and the MCP tools know that the own node of a relay host is in a team. Before, they made a local den there with no warning (#14).
+- `knoll den import --team` stops when Knoll cannot read the links of this node. Before, it could select a team with the same name on another relay (#14).
+- `knoll den import --team <id>` does not wait for another relay when the current profile shows the team. Its errors have their code, for example `(not_found)` (#14).
+- `knoll den import` says when `knoll serve` does not use a profile because its relay uses plain HTTP. Before, it said that the relay did not answer (#14).
+- `knoll login` and `knoll link` keep the percent codes in the path of a relay URL. Before, they decoded them (#14).
 
 ## [0.3.2] - 2026-12-25
 

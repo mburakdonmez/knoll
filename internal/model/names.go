@@ -30,6 +30,9 @@ func GeneratedNodeID(id string) bool { return nodeIDRE.MatchString(id) }
 // ids, and a user or an agent copies the command: no shell reads a plain value in another way.
 func PlainArg(s string) bool { return plainRE.MatchString(s) }
 
+// PlainChars are the characters that each shell reads as they are, also in a path or a URL.
+const PlainChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:"
+
 // CommandArg is s when it is plain, else instead: another value, or a placeholder such as "<ref>".
 func CommandArg(s, instead string) string {
 	if PlainArg(s) {

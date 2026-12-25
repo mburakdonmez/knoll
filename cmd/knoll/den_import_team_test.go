@@ -37,7 +37,7 @@ func TestImportTeam(t *testing.T) {
 	h = setup(t)
 	r := h.run(t, true, "1\n", h.archive, "--team", "acme")
 	h.wantTeam(t, r, h.acme, "g1")
-	if !strings.Contains(r.stderr, "Create the den on which node?") || strings.Contains(r.stderr, "this machine") {
+	if !strings.Contains(r.stderr, "Create the den on which node?") || !strings.Contains(r.stderr, `2) "laptop"  team "acme" (p) · this machine · `) || strings.Count(r.stderr, "this machine") != 1 {
 		t.Fatalf("node question: %q", r.stderr)
 	}
 }
@@ -208,7 +208,7 @@ func TestImportOneRelayTwoURLs(t *testing.T) {
 		h := setup(t, "view", "create")
 		r := h.run(t, true, "2\n", h.archive)
 		h.wantTeam(t, r, h.acme, "n1")
-		if strings.Count(r.stderr, "team acme (p)") != 1 || strings.Contains(r.stderr, `laptop"  team "acme"`) || strings.Contains(r.stderr, "not usable now") {
+		if strings.Count(r.stderr, `team "acme" (p)`) != 1 || strings.Contains(r.stderr, `laptop"  team "acme" on`) || strings.Contains(r.stderr, "not usable now") {
 			t.Fatalf("old link %q: question: %q", oldLink, r.stderr)
 		}
 		for _, slug := range []bool{true, false} {

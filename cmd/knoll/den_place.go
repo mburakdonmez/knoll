@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,6 +66,34 @@ func (pl *placer) node(ctx context.Context, local bool) (*model.NodeSummary, err
 	case local && !hub:
 		return nil, errNoLocalNode
 	}
+	unclear := false // the user must know where the den goes
+	if hub && !local {
+		if pl.AtURL = pl.t.Kind == apiclient.TargetURL; !pl.AtURL {
+			pl.Profile = profileName()
+		}
+		err := pl.ReadLinks(ctx, pl.t.Client)
+		if cli.team != "" {
+			if err != nil { // the value can mean the team of a link
+				return nil, fmt.Errorf("Knoll cannot read the links of this node: %w", err)
+			}
+			if perr, err := pl.readProfiles(ctx); err != nil || perr != nil {
+				return nil, cmp.Or(err, perr)
+			}
+			return pl.teamNode(ctx)
+		}
+		pl.AddHost()
+		unclear = len(pl.Teams) > 0 && cli.node == "" && pl.Profile == ""
+	}
+	if unclear && pl.ask && questionTTY(pl.cmd) {
+		perr, err := pl.readProfiles(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if perr != nil {
+			pl.addKnown()
+		}
+		return pl.askNode(ctx)
+	}
 	if pl.list, err = pl.t.Client.NodeList(ctx); err != nil {
 		return nil, err
 	}
@@ -74,27 +103,6 @@ func (pl *placer) node(ctx context.Context, local bool) (*model.NodeSummary, err
 			return &pl.nodes[i], nil
 		}
 		return nil, errNoLocalNode
-	}
-	if !hub {
-		return pl.choose(ctx, pl.ask)
-	}
-	if pl.AtURL = pl.t.Kind == apiclient.TargetURL; !pl.AtURL {
-		pl.Profile = profileName()
-	}
-	pl.ReadLinks(ctx, pl.t.Client)
-	if cli.team != "" {
-		if err := pl.addProfiles(ctx); err != nil {
-			return nil, err
-		}
-		return pl.teamNode(ctx)
-	}
-	pl.AddHost()
-	unclear := len(pl.Teams) > 0 && cli.node == "" && pl.Profile == ""
-	if unclear && pl.ask && questionTTY(pl.cmd) {
-		if pl.addProfiles(ctx) != nil {
-			pl.addKnown()
-		}
-		return pl.askNode(ctx)
 	}
 	n, err := pl.choose(ctx, pl.ask)
 	if err == nil && n.Local && unclear {
@@ -109,13 +117,11 @@ func (pl *placer) choose(ctx context.Context, ask bool) (*model.NodeSummary, err
 	return chooseNode(ctx, pl.cmd, pl.t.Client, pl.list, ask)
 }
 
-// addProfiles adds the teams of the profiles and of the nodes.
-func (pl *placer) addProfiles(ctx context.Context) error {
-	if err := pl.AddProfiles(ctx, pl.t.Client); err != nil {
-		return err
-	}
-	pl.AddNodes(pl.list)
-	return nil
+// readProfiles reads the nodes, and the teams that the profiles are in. err is about the nodes.
+func (pl *placer) readProfiles(ctx context.Context) (profilesErr, err error) {
+	pl.list, profilesErr, err = pl.ReadProfiles(ctx, pl.t.Client, cli.team)
+	pl.nodes = pl.list.Nodes
+	return profilesErr, err
 }
 
 // addKnown adds what this command knows without a wait for a relay. The profiles of a hub at --url are in its own home.
@@ -210,8 +216,7 @@ func (pl *placer) findTeam() (*apiclient.LinkedTeam, error) {
 	case e.Problem == apiclient.TeamSeveral:
 		return nil, pl.severalTeams(e)
 	case e.Problem == apiclient.TeamOnRelays:
-		return nil, textError(e.OneID() + ". " + pl.nothing + ". Use " + e.UseID() + ":\n  " +
-			strings.Join(e.Choices(), "\n  "))
+		return nil, placeError(apiclient.ErrorCode(e), e.OneID(), ". "+pl.nothing+". Use "+e.UseID()+":\n  "+strings.Join(e.Choices(), "\n  "))
 	}
-	return nil, pl.nextSteps(e.Teams[0], fmt.Sprintf("it is not clear which team %q is", cli.team), pl.linkedOnly()+pl.silentSteps(pl.Silent))
+	return nil, pl.nextSteps(e.Teams[0], apiclient.ErrorCode(e), fmt.Sprintf("it is not clear which team %q is", cli.team), pl.linkedOnly()+pl.silentSteps(pl.Silent))
 }

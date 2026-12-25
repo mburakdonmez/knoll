@@ -78,7 +78,7 @@ func TestCreateAsksOnTerminal(t *testing.T) {
 	r := h.create(t, true, "1\n")
 	h.wantLocalDen(t, r)
 	for _, w := range []string{
-		"Create the den on which node?", "1) \"laptop\"  this machine", "local den in no team: team secrets cannot attach", "2) \"laptop\"  team acme (p)",
+		"Create the den on which node?", "1) \"laptop\"  this machine", "local den in no team: team secrets cannot attach", `2) "laptop"  team "acme" (p) · this machine`,
 		`3) "laptop"  team "ops" on relay.example.com · not usable now: sign in first`, "Node [1-3]: ",
 	} {
 		if !strings.Contains(r.stderr, w) {
@@ -91,7 +91,7 @@ func TestCreateAsksOnTerminal(t *testing.T) {
 	h = setup(t)
 	h.wantTeamDen(t, h.create(t, true, "2\n"), h.acme, "n1")
 	h = setup(t)
-	h.wantNoDen(t, h.create(t, true, "3\n"), `no signed-in profile is in team "ops" on relay.example.com, but this node is linked to it. Knoll made no den.`,
+	h.wantNoDen(t, h.create(t, true, "3\n"), `no signed-in profile is in team "ops" on relay.example.com, but this node is linked to it (not_found). Knoll made no den.`,
 		"\n  knoll login --relay https://relay.example.com\n", "\nTo create the den in team \"ops\" on relay.example.com:\n  Run the same command again, with "+nodeRefWords)
 	h.wantNoDen(t, h.create(t, true, "4\n"), "not a node number from 1 to 3")
 
@@ -176,12 +176,12 @@ func TestCreateTeam(t *testing.T) {
 	h = setup(t)
 	r := h.create(t, true, "1\n", "--team", "acme")
 	h.wantTeamDen(t, r, h.acme, "g1")
-	if !strings.Contains(r.stderr, "which node") || strings.Contains(r.stderr, "this machine") {
+	if !strings.Contains(r.stderr, "which node") || !strings.Contains(r.stderr, `2) "laptop"  team "acme" (p) · this machine · `) || strings.Count(r.stderr, "this machine") != 1 {
 		t.Errorf("node question: %q", r.stderr)
 	}
 	h = setup(t)
 	h.wantNoDen(t, h.createLocal(t, false, "", "", "--team", "ops"), `no signed-in profile is in team "ops" on relay.example.com`, "knoll login --relay https://relay.example.com")
-	h.wantNoDen(t, h.create(t, false, "", "--team", "nope"), `team "nope" is not known. Knoll made no den. See`)
+	h.wantNoDen(t, h.create(t, false, "", "--team", "nope"), `team "nope" is not known (not_found). Knoll made no den. See`)
 }
 
 // An explicit choice, and a node in no team: no question, no warning, and no request for teams to a relay.
