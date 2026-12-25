@@ -18,8 +18,8 @@ var questionTTY = func(cmd *cobra.Command) bool { return isTerminal(cmd.ErrOrStd
 
 var errNoLocalNode = errors.New("--local needs a node on this machine: start `knoll serve` with the runner on")
 
-// importTarget resolves where `den import` goes. --local makes KNOLL_PROFILE of no effect.
-func importTarget(ctx context.Context, local bool) (*apiclient.Target, error) {
+// placeTarget resolves where `den import` goes. --local makes KNOLL_PROFILE of no effect.
+func placeTarget(ctx context.Context, local bool) (*apiclient.Target, error) {
 	o, err := options()
 	if err != nil {
 		return nil, err
@@ -38,9 +38,9 @@ func importTarget(ctx context.Context, local bool) (*apiclient.Target, error) {
 	return t, err
 }
 
-// importer picks the node of `den import`. A local den has no team, so on a node with team links it
+// placer picks the node of `den import`. A local den has no team, so on a node with team links it
 // asks first, or warns when it cannot ask.
-type importer struct {
+type placer struct {
 	cmd  *cobra.Command
 	t    *apiclient.Target
 	goos string // the printed commands are for its shell
@@ -53,9 +53,9 @@ type importer struct {
 	nodes             []model.NodeSummary // of list
 }
 
-func (im *importer) node(ctx context.Context, local bool) (*model.NodeSummary, error) {
-	im.ask = im.file != "-" && !cli.json && inputTTY(im.cmd) && questionTTY(im.cmd)
-	hub, err := im.t.IsLocalHub(ctx)
+func (pl *placer) node(ctx context.Context, local bool) (*model.NodeSummary, error) {
+	pl.ask = pl.file != "-" && !cli.json && inputTTY(pl.cmd) && questionTTY(pl.cmd)
+	hub, err := pl.t.IsLocalHub(ctx)
 	switch {
 	case cli.team != "" && apiclient.IsNotFound(err): // a relay looks for the team first
 		return nil, fmt.Errorf("team %q is not known at --url: %w. Use the id or the slug of a team that you are in", cli.team, err)
@@ -64,66 +64,66 @@ func (im *importer) node(ctx context.Context, local bool) (*model.NodeSummary, e
 	case local && !hub:
 		return nil, errNoLocalNode
 	}
-	if im.list, err = im.t.Client.NodeList(ctx); err != nil {
+	if pl.list, err = pl.t.Client.NodeList(ctx); err != nil {
 		return nil, err
 	}
-	im.nodes = im.list.Nodes
+	pl.nodes = pl.list.Nodes
 	if local {
-		if i := slices.IndexFunc(im.nodes, func(n model.NodeSummary) bool { return n.Local }); i >= 0 {
-			return &im.nodes[i], nil
+		if i := slices.IndexFunc(pl.nodes, func(n model.NodeSummary) bool { return n.Local }); i >= 0 {
+			return &pl.nodes[i], nil
 		}
 		return nil, errNoLocalNode
 	}
 	if !hub {
-		return im.choose(ctx, im.ask)
+		return pl.choose(ctx, pl.ask)
 	}
-	if im.AtURL = im.t.Kind == apiclient.TargetURL; !im.AtURL {
-		im.Profile = profileName()
+	if pl.AtURL = pl.t.Kind == apiclient.TargetURL; !pl.AtURL {
+		pl.Profile = profileName()
 	}
 	// An import that works without the links must not fail on them.
-	links, _ := im.t.Client.Links(ctx)
-	im.AddLinks(links)
+	links, _ := pl.t.Client.Links(ctx)
+	pl.AddLinks(links)
 	if cli.team != "" {
-		if err := im.addProfiles(ctx); err != nil {
+		if err := pl.addProfiles(ctx); err != nil {
 			return nil, err
 		}
-		return im.teamNode(ctx)
+		return pl.teamNode(ctx)
 	}
-	unclear := len(im.Teams) > 0 && cli.node == "" && im.Profile == ""
-	if unclear && im.ask {
-		if im.addProfiles(ctx) != nil {
-			im.addKnown()
+	unclear := len(pl.Teams) > 0 && cli.node == "" && pl.Profile == ""
+	if unclear && pl.ask {
+		if pl.addProfiles(ctx) != nil {
+			pl.addKnown()
 		}
-		return im.askNode(ctx)
+		return pl.askNode(ctx)
 	}
-	n, err := im.choose(ctx, im.ask)
+	n, err := pl.choose(ctx, pl.ask)
 	if err == nil && n.Local && unclear {
-		im.addKnown()
-		im.warnLocal()
+		pl.addKnown()
+		pl.warnLocal()
 	}
 	return n, err
 }
 
-// choose is chooseNode in the list of im.
-func (im *importer) choose(ctx context.Context, ask bool) (*model.NodeSummary, error) {
-	return chooseNode(ctx, im.cmd, im.t.Client, im.list, ask)
+// choose is chooseNode in the list of pl.
+func (pl *placer) choose(ctx context.Context, ask bool) (*model.NodeSummary, error) {
+	return chooseNode(ctx, pl.cmd, pl.t.Client, pl.list, ask)
 }
 
 // addProfiles adds the teams of the profiles and of the nodes.
-func (im *importer) addProfiles(ctx context.Context) error {
-	if err := im.AddProfiles(ctx, im.t.Client); err != nil {
+func (pl *placer) addProfiles(ctx context.Context) error {
+	if err := pl.AddProfiles(ctx, pl.t.Client); err != nil {
 		return err
 	}
-	im.AddNodes(im.list)
+	pl.AddNodes(pl.list)
 	return nil
 }
 
 // addKnown adds what this command knows without a wait for a relay. The profiles of a hub at --url are in its own home.
-func (im *importer) addKnown() {
+func (pl *placer) addKnown() {
 	var ps []model.Profile
-	all := im.list.Missing != nil // the node list names each profile that did not answer
-	if im.t.Store != nil {
-		list, err := im.t.Store.List()
+	all := pl.list.Missing != nil // the node list names each profile that did not answer
+	if pl.t.Store != nil {
+		list, err := pl.t.Store.List()
 		all = err == nil
 		for _, p := range list {
 			ps = append(ps, p.Profile)
@@ -132,12 +132,12 @@ func (im *importer) addKnown() {
 	if !all {
 		ps = append(ps, model.Profile{Name: model.AllProfiles})
 	}
-	im.AddKnown(ps, im.list)
+	pl.AddKnown(ps, pl.list)
 }
 
 // askNode asks for the node: those that can create now, then each linked team that none of them is in.
-func (im *importer) askNode(ctx context.Context) (*model.NodeSummary, error) {
-	can := apiclient.CreateNodes(im.nodes)
+func (pl *placer) askNode(ctx context.Context) (*model.NodeSummary, error) {
+	can := apiclient.CreateNodes(pl.nodes)
 	machine := "this machine"
 	var lines []string
 	for _, n := range can {
@@ -149,41 +149,41 @@ func (im *importer) askNode(ctx context.Context) (*model.NodeSummary, error) {
 		lines = append(lines, line)
 	}
 	var open []*apiclient.LinkedTeam
-	for _, t := range im.Teams {
+	for _, t := range pl.Teams {
 		if t.Link != nil && !slices.ContainsFunc(can, t.Has) {
-			why, _ := im.problem(t)
+			why, _ := pl.problem(t)
 			open, lines = append(open, t), append(lines, machine+"  "+t.String()+" · not usable now: "+why)
 		}
 	}
 	if len(can) == 0 || len(lines) < 2 {
-		return im.choose(ctx, false)
+		return pl.choose(ctx, false)
 	}
-	i, err := pickLine(ctx, im.cmd, lines)
+	i, err := pickLine(ctx, pl.cmd, lines)
 	if err != nil {
 		return nil, err
 	}
 	if i >= len(can) {
-		_, err = im.problem(open[i-len(can)])
+		_, err = pl.problem(open[i-len(can)])
 		return nil, err
 	}
 	return &can[i], nil
 }
 
 // teamNode is the node of --team: with several and no question, this machine through that team.
-func (im *importer) teamNode(ctx context.Context) (*model.NodeSummary, error) {
-	t, err := im.findTeam()
+func (pl *placer) teamNode(ctx context.Context) (*model.NodeSummary, error) {
+	t, err := pl.findTeam()
 	if err != nil {
 		return nil, err
 	}
-	nodes := slices.DeleteFunc(slices.Clone(im.nodes), func(n model.NodeSummary) bool { return !im.Has(t, n) })
+	nodes := slices.DeleteFunc(slices.Clone(pl.nodes), func(n model.NodeSummary) bool { return !pl.Has(t, n) })
 	can := apiclient.CreateNodes(nodes)
 	if len(nodes) == 0 || cli.node == "" && len(can) == 0 {
-		_, err := im.problem(t)
+		_, err := pl.problem(t)
 		return nil, err
 	}
-	if cli.node == "" && !im.ask && t.Link != nil {
+	if cli.node == "" && !pl.ask && t.Link != nil {
 		self := func(n model.NodeSummary) bool { return n.Via == "self" && n.ID == t.Link.NodeID }
-		i := slices.IndexFunc(can, func(n model.NodeSummary) bool { return self(n) && n.Profile == im.Current })
+		i := slices.IndexFunc(can, func(n model.NodeSummary) bool { return self(n) && n.Profile == pl.Current })
 		if i < 0 { // the current profile is not in the team
 			i = slices.IndexFunc(can, self)
 		}
@@ -191,23 +191,23 @@ func (im *importer) teamNode(ctx context.Context) (*model.NodeSummary, error) {
 			return &can[i], nil
 		}
 	}
-	return chooseNode(ctx, im.cmd, im.t.Client.InTeam(&im.TeamSet, t), im.list, im.ask)
+	return chooseNode(ctx, pl.cmd, pl.t.Client.InTeam(&pl.TeamSet, t), pl.list, pl.ask)
 }
 
 // findTeam is the team of --team, with the texts of `den import` for a value that selects none.
-func (im *importer) findTeam() (*apiclient.LinkedTeam, error) {
-	t, err := im.Find(cli.team)
+func (pl *placer) findTeam() (*apiclient.LinkedTeam, error) {
+	t, err := pl.Find(cli.team)
 	e, ok := errors.AsType[*apiclient.TeamError](err)
 	switch {
 	case !ok:
 		return t, err
 	case e.Problem == apiclient.TeamUnknown:
-		return nil, im.unknownTeam()
+		return nil, pl.unknownTeam()
 	case e.Problem == apiclient.TeamSeveral:
-		return nil, im.severalTeams(e)
+		return nil, pl.severalTeams(e)
 	case e.Problem == apiclient.TeamOnRelays:
-		return nil, importText(e.OneID() + ". Knoll made no den and sent no data. Use " + e.UseID() + ":\n  " +
+		return nil, textError(e.OneID() + ". Knoll made no den and sent no data. Use " + e.UseID() + ":\n  " +
 			strings.Join(e.Choices(), "\n  "))
 	}
-	return nil, im.nextSteps(e.Teams[0], fmt.Sprintf("it is not clear which team %q is", cli.team), im.linkedOnly()+im.silentSteps(im.Silent))
+	return nil, pl.nextSteps(e.Teams[0], fmt.Sprintf("it is not clear which team %q is", cli.team), pl.linkedOnly()+pl.silentSteps(pl.Silent))
 }

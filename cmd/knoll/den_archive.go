@@ -176,12 +176,12 @@ commands to run.`,
 				}
 				in, size = f, st.Size()
 			}
-			t, err := importTarget(ctx, local)
+			t, err := placeTarget(ctx, local)
 			if err != nil {
 				return visibleError{err}
 			}
-			im := &importer{cmd: cmd, t: t, goos: runtime.GOOS, file: args[0], req: req}
-			n, err := im.node(ctx, local)
+			pl := &placer{cmd: cmd, t: t, goos: runtime.GOOS, file: args[0], req: req}
+			n, err := pl.node(ctx, local)
 			if _, own := err.(ownLines); err != nil && !own {
 				err = visibleError{err}
 			}
@@ -190,7 +190,7 @@ commands to run.`,
 			}
 			pr := &progressReader{r: in, total: size}
 			if !cli.json {
-				say(cmd.ErrOrStderr(), "Importing %s into %s...\n", args[0], im.into(n))
+				say(cmd.ErrOrStderr(), "Importing %s into %s...\n", args[0], pl.into(n))
 				pr.report = downloadProgress(cmd.ErrOrStderr())
 			}
 			b, err := t.Client.ImportDen(ctx, apiclient.NodeRef(n), pr, size, req)
