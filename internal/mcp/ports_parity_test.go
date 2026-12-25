@@ -268,8 +268,9 @@ func TestOpenPortURLViaRelayThroughLocalHub(t *testing.T) {
 }
 
 func TestEntranceSettingsTools(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	t.Cleanup(cancel)
+	// The signup of a real relay hashes the password at full cost, which is slow with -race. So only the limit of the
+	// test run applies.
+	ctx := t.Context()
 	rl, err := relayhost.New(relayhost.Config{Home: t.TempDir(), OwnerEmail: "op@example.com", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
