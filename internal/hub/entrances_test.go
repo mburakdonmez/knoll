@@ -91,7 +91,7 @@ func TestEntrancesAPIMachine(t *testing.T) {
 	// The Edit dialog changes the flow idle timeout of a UDP machine entrance, also while it runs.
 	var udp model.Entrance
 	code, body = e.do("POST", "/api/v1/entrances", model.EntranceRequest{Kind: model.EntranceMachine, Node: "n1", Den: "aaaaaaaaaaaa",
-		RemotePort: 53, Port: freeLocalPort(t), Protocol: model.PortProtocolUDP, IdleTimeoutSec: 5, Mode: model.ForwardPersistent}, &udp)
+		RemotePort: 53, Port: freeUDPLocalPort(t), Protocol: model.PortProtocolUDP, IdleTimeoutSec: 5, Mode: model.ForwardPersistent}, &udp)
 	if code != http.StatusCreated || udp.IdleTimeoutSec != 5 {
 		t.Fatalf("create udp: %d %s", code, body)
 	}
