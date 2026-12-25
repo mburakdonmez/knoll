@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,6 +166,7 @@ func (rl *Relay) handleAdminUserDelete(w http.ResponseWriter, r *http.Request, c
 		rl.closeTeamLinks(id)
 		rl.log.Info("team deleted", "team", id, "by", c.user.ID)
 	}
+	rl.dropEntrancesOf(func(e entranceRow) bool { return e.CreatedBy == u.ID || slices.Contains(deleted, e.TeamID) })
 	rl.log.Info("user deleted", "user", u.ID, "by", c.user.ID)
 	w.WriteHeader(http.StatusNoContent)
 }

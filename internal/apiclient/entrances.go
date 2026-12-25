@@ -199,21 +199,16 @@ func (c *Client) RemoveTeamEntrance(ctx context.Context, team, id string) error 
 	return c.del(ctx, teamEntrancesPath(team)+"/"+url.PathEscape(id))
 }
 
-// HoldEntrance keeps the ephemeral relay entrance e until ctx ends or the
-// relay closes the hold. It returns after the hold WebSocket is open; done
-// closes when the hold ends. On a local hub the hold goes through the
-// relay of the profile in the ref (r:<profile>:<team>:<id>).
-func (c *Client) HoldEntrance(ctx context.Context, e *model.Entrance) (done <-chan struct{}, err error) {
+// HoldEntrance keeps the ephemeral relay entrance e until ctx ends or the relay closes the
+// hold (a relay of 0.3.2 or older does so only when it stops). It returns after the hold is
+// open. On a local hub it goes through the profile in the ref (r:<profile>:<team>:<id>).
+func (c *Client) HoldEntrance(ctx context.Context, e *model.Entrance) (*Hold, error) {
 	path := teamEntrancesPath(e.TeamID) + "/" + url.PathEscape(e.ID) + "/hold"
 	if rest, ok := strings.CutPrefix(e.Ref, "r:"); ok && strings.Count(rest, ":") >= 2 {
 		profile := rest[:strings.LastIndexByte(rest[:strings.LastIndexByte(rest, ':')], ':')]
 		path = "/api/v1/profiles/" + url.PathEscape(profile) + "/relay" + path
 	}
-	h, err := c.hold(ctx, path, e.TeamID, e.Name)
-	if err != nil {
-		return nil, err
-	}
-	return h.done, nil
+	return c.hold(ctx, path, e.TeamID, e.Name)
 }
 
 // hold opens the hold WebSocket at path (team: the X-Knoll-Team header, "" keeps the client team).

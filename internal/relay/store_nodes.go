@@ -279,9 +279,9 @@ func forgetDenTx(ctx context.Context, tx *sql.Tx, teamID, nodeID, denID string) 
 // unknown dens are added (creator unknown). Dens that are gone are
 // forgotten as on a delete (forgetDenTx) unless they were recorded after
 // listedAt (a create that the list could not include yet). A node deletes
-// a den with delete_on_stop by itself when it stops.
-func (s *store) syncDens(ctx context.Context, teamID, nodeID string, ids []string, listedAt time.Time) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+// a den with delete_on_stop by itself when it stops. gone is the forgotten dens.
+func (s *store) syncDens(ctx context.Context, teamID, nodeID string, ids []string, listedAt time.Time) (gone []string, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		now := ms(s.now())
 		for _, id := range ids {
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO den_meta(team_id, node_id, den_id, created_at) VALUES(?,?,?,?)`,
@@ -301,7 +301,6 @@ func (s *store) syncDens(ctx context.Context, teamID, nodeID string, ids []strin
 		if err != nil {
 			return err
 		}
-		var gone []string
 		for rows.Next() {
 			var id string
 			if err := rows.Scan(&id); err != nil {
@@ -321,6 +320,10 @@ func (s *store) syncDens(ctx context.Context, teamID, nodeID string, ids []strin
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return gone, nil
 }
 
 // countDensOn counts the known dens of one registration.

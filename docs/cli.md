@@ -565,6 +565,7 @@ knoll den expose dev 3000 --route demo --who public --yes-public dev
 
 - It prints `Route <url> -> <den>:<port>/<protocol> (<who>, <mode>, ref <ref>)`.
 - Without `--persist`, Ctrl-C removes the route. With `--persist`, the relay keeps it: remove it with `knoll den forwards rm <ref>`.
+- Without `--persist`, the command exits with an error when the route is removed elsewhere, or when the connection to the relay ends. See [When a relay entrance ends](ports.md#when-a-relay-entrance-ends).
 - `--who` is `team` (default), `users` (with `--user` and `--group`), `link` or `public`. A public route needs `--yes-public <den name>`.
 - The route options are in [Routes](routes.md#options). `--keep-path` keeps `/f/<team>/<name>` in the path of the app, `--no-path-fallback` turns off **Find absolute paths**, and `--idle-expiry 24h` stops the route after a day without use.
 - The older flag `--strip-prefix` still works, and prints a note on stderr: `--strip-prefix=false` is `--keep-path`. It is not in the help.

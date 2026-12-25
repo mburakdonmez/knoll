@@ -559,8 +559,14 @@ func (rl *Relay) refresh(ctx context.Context, l *link) {
 		}
 		return
 	}
-	if err := rl.store.syncDens(ctx, l.key.team, l.key.node, ids, listedAt); err != nil && ctx.Err() == nil {
+	gone, err := rl.store.syncDens(ctx, l.key.team, l.key.node, ids, listedAt)
+	if err != nil && ctx.Err() == nil {
 		rl.log.Warn("sync dens", "node", l.key.node, "err", err)
+	}
+	if len(gone) > 0 {
+		rl.dropEntrancesOf(func(e entranceRow) bool {
+			return e.TeamID == l.key.team && e.NodeID == l.key.node && slices.Contains(gone, e.DenID)
+		})
 	}
 }
 
