@@ -299,6 +299,53 @@ func TestEntranceTargetDeletedAndStoppedListenDen(t *testing.T) {
 	}
 }
 
+// The target den goes while an entrance pass starts the listener. The pass read the den before: its listener does not
+// stay, and "is gone" stays the state.
+func TestEntranceTargetDeletedDuringPass(t *testing.T) {
+	f := seedImages(newFake())
+	listens, release := make(chan struct{}, 16), make(chan struct{})
+	f.listenHook = func() { listens <- struct{}{}; <-release }
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	ctx := context.Background()
+	db, app := runningShell(t, r), runningShell(t, r)
+	r.SetPort(ctx, db.ID, 5432, "tcp", model.PortRequest{}, "local")
+	if _, err := r.Stop(ctx, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.CreateEntrance(ctx, app.ID, model.EntranceRequest{Den: db.ID, RemotePort: 5432, Mode: model.ForwardPersistent}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Start(ctx, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-listens:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no pass starts the listener")
+	}
+	err = r.Delete(ctx, db.ID)
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _, err := r.findEntrance(ctx, app.ID, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.op.Lock() // the pass ended
+	defer e.op.Unlock()
+	if got := waitEntrance(t, r, app.ID, v.ID, model.ForwardError); !strings.Contains(got.Message, "is gone") {
+		t.Fatalf("message %q", got.Message)
+	}
+	if f.listener(containerOf(t, r, app.ID), "tcp", 5432) != nil {
+		t.Fatal("a listener to a deleted den stays")
+	}
+	if as := actions(t, r, app.ID); hasAction(as, "entrance.start") {
+		t.Fatalf("the entrance started after the delete: %v", as)
+	}
+}
+
 func TestEntranceScope(t *testing.T) {
 	shortEntranceTimes(t)
 	f := seedImages(newFake())

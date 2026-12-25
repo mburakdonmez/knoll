@@ -32,6 +32,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `knoll login` and `knoll link` keep the percent codes in the path of a relay URL. Before, they decoded them. A URL that an older version saved stays decoded, so a link and a profile of one relay can show as two relays. To repair this, sign in again with exactly the URL that `knoll link ls` shows for the link. Quote it for your shell when it has special characters (#14).
 - Ctrl-C and SIGTERM end a command at once when it waits at a question. Before, a command that asked for an email, a password, a passphrase, a secret value or the name of a secret waited until Enter or Ctrl-D. The terminal then shows again what you type, also after a hidden password and after the password question of sudo. Text that you typed without Enter does not go to your shell. A hidden question also hides your input after `fg`, when you pushed Ctrl-Z or started the command with `&` (#15).
 - A change of the node name or of the default runtime starts the node part of Knoll again and cancels its jobs. A job that started at that moment failed with "the node is shutting down". Now it shows as canceled, as the other jobs (#81).
+- A den entrance whose target den is deleted shows "Den X is gone" at once. Before, it could show "Port N is not enabled on den X" or **listening** for about 3 seconds after the delete.
 
 ## [0.3.2] - 2026-12-25
 

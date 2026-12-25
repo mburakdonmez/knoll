@@ -84,6 +84,7 @@ type entrance struct {
 	active                 int       // TCP connections in flight
 	retryAt                time.Time // a dead listener starts again after this
 	kicks                  int       // kickEntrances calls for this entrance
+	targetDeletes          int       // deletes of the target den (entrancesDenDeleted)
 	gone                   bool
 
 	bytesIn, bytesOut atomic.Int64
@@ -1208,6 +1209,7 @@ func (r *Runner) entrancesDenDeleted(id string) {
 		case e.ListenDen == id:
 			in = append(in, e)
 		case e.TargetNode == "" && e.TargetDen == id:
+			e.targetDeletes++
 			closers = append(closers, r.detachEntranceLocked(e)...)
 			r.setStateLocked(activity.NodeCaller(), e, model.ForwardError, fmt.Sprintf("Den %s is gone", e.targetName))
 		}
@@ -1241,7 +1243,8 @@ func (r *Runner) syncEntrances() {
 	wg.Wait()
 }
 
-// syncEntrance moves e to the state of its dens. Call it with e.op held.
+// syncEntrance moves e to the state of its dens. A delete of a den during the pass wins: what the pass read is old, so
+// it sets no state and leaves no listener. Call it with e.op held.
 func (r *Runner) syncEntrance(e *entrance) {
 	if r.ctx.Err() != nil {
 		return
@@ -1250,6 +1253,7 @@ func (r *Runner) syncEntrance(e *entrance) {
 	defer cancel()
 	r.ents.mu.Lock()
 	skip := e.gone || !e.Running
+	deletes := e.targetDeletes
 	r.ents.mu.Unlock()
 	if skip {
 		return
@@ -1262,8 +1266,14 @@ func (r *Runner) syncEntrance(e *entrance) {
 		r.log.Warn("read the den of an entrance", "entrance", e.ID, "err", err)
 		return
 	}
+	old := func() bool { return e.gone || e.targetDeletes != deletes } // with ents.mu held
 	problem, targetDown := "", ""
 	if e.TargetNode == "" {
+		// The port before the den: a delete removes both, and a den that is gone must not look like a port that is off.
+		off, err := r.targetPortOff(ctx, store.Record{Den: model.Den{ID: e.TargetDen}}, e.TargetPort, e.Protocol)
+		if err != nil {
+			return
+		}
 		target, err := r.store.Get(ctx, e.TargetDen)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -1275,10 +1285,6 @@ func (r *Runner) syncEntrance(e *entrance) {
 			r.ents.mu.Lock()
 			e.targetName = target.Name
 			r.ents.mu.Unlock()
-			off, err := r.targetPortOff(ctx, target, e.TargetPort, e.Protocol)
-			if err != nil {
-				return
-			}
 			if off != "" {
 				problem = fmt.Sprintf("%s %d is not enabled on den %s", portWord(e.Protocol), e.TargetPort, target.Name)
 			}
@@ -1290,6 +1296,10 @@ func (r *Runner) syncEntrance(e *entrance) {
 
 	node := activity.NodeCaller()
 	r.ents.mu.Lock()
+	if old() {
+		r.ents.mu.Unlock()
+		return
+	}
 	e.listenName = listen.Name
 	var closers []io.Closer
 	start := false
@@ -1315,6 +1325,12 @@ func (r *Runner) syncEntrance(e *entrance) {
 	}
 	waiting, err := r.listenEntrance(ctx, e)
 	r.ents.mu.Lock()
+	if old() {
+		closers = r.detachEntranceLocked(e)
+		r.ents.mu.Unlock()
+		closeAll(closers)
+		return
+	}
 	switch {
 	case isEngineOther(err):
 		// Only a change of the engine helps, and that calls kickEntrances.
