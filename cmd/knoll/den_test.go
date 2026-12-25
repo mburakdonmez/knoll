@@ -395,7 +395,7 @@ func TestRuntimeCtrlCCancels(t *testing.T) {
 	t.Cleanup(func() { interrupts, askCancel = oldInt, oldAsk })
 	interrupts = func() (<-chan os.Signal, func()) { return sig, func() {} }
 	var asked string
-	askCancel = func(_ *cobra.Command, q string) bool { asked = q; return true }
+	askCancel = func(_ *cobra.Command, q string) (bool, error) { asked = q; return true, nil }
 
 	r := runRuntime(t, hub, "install", "builtin")
 	if r.err != nil || !strings.Contains(asked, "Cancel the install of runtime builtin") || !strings.Contains(r.stderr, "Canceled.") ||
@@ -409,7 +409,7 @@ func TestRuntimeCtrlCCancels(t *testing.T) {
 
 	// Answer no: the install goes on in the background.
 	sig <- os.Interrupt
-	askCancel = func(*cobra.Command, string) bool { return false }
+	askCancel = func(*cobra.Command, string) (bool, error) { return false, nil }
 	r = runRuntime(t, hub, "install", "builtin")
 	if r.err != nil || !strings.Contains(r.stderr, "still installing in the background") {
 		t.Fatalf("Ctrl-C, no cancel: %+v", r)

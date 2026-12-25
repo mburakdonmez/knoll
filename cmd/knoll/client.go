@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
@@ -154,11 +152,7 @@ func teamClient(ctx context.Context) (*apiclient.Client, string, error) {
 
 // commandContext ends on Ctrl-C or SIGTERM. The warnings of den and node lookups go to stderr.
 func commandContext(cmd *cobra.Command) (context.Context, context.CancelFunc) {
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctx = apiclient.WithWarnings(ctx, func(msg string) { say(cmd.ErrOrStderr(), "%s\n", msg) })
+	ctx := apiclient.WithWarnings(contextOf(cmd), func(msg string) { say(cmd.ErrOrStderr(), "%s\n", msg) })
 	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 }
 
@@ -198,12 +192,6 @@ func dash(s string) string {
 	return s
 }
 
-// inputIsTerminal reports whether the command reads from a terminal.
-func inputIsTerminal(cmd *cobra.Command) bool {
-	f, ok := cmd.InOrStdin().(*os.File)
-	return ok && term.IsTerminal(int(f.Fd()))
-}
-
 // readSecret reads env first, else prompts without echo on a terminal, else reads one line of stdin.
 func readSecret(cmd *cobra.Command, env, prompt string) (string, error) {
 	if v := os.Getenv(env); v != "" {
@@ -213,66 +201,11 @@ func readSecret(cmd *cobra.Command, env, prompt string) (string, error) {
 		return readLine(cmd)
 	}
 	fmt.Fprint(cmd.ErrOrStderr(), prompt)
-	b, err := term.ReadPassword(int(cmd.InOrStdin().(*os.File).Fd()))
-	sayln(cmd.ErrOrStderr())
+	b, err := readAnswer(contextOf(cmd), cmd, true)
 	if err != nil {
 		return "", fmt.Errorf("read password: %w", err)
 	}
 	return string(b), nil
-}
-
-// lineReaders keeps one buffered reader per input so several prompts share it.
-var lineReaders = map[io.Reader]*bufio.Reader{}
-
-func lineReader(cmd *cobra.Command) *bufio.Reader {
-	in := cmd.InOrStdin()
-	r, ok := lineReaders[in]
-	if !ok {
-		r = bufio.NewReader(in)
-		lineReaders[in] = r
-	}
-	return r
-}
-
-func readLine(cmd *cobra.Command) (string, error) {
-	return readLineFrom(lineReader(cmd))
-}
-
-type answer struct {
-	line string
-	err  error
-}
-
-// startLine is readLine in the background: Ctrl-C does not stop a read.
-func startLine(cmd *cobra.Command) <-chan answer {
-	r, got := lineReader(cmd), make(chan answer, 1)
-	go func() {
-		line, err := readLineFrom(r)
-		got <- answer{line, err}
-	}()
-	return got
-}
-
-// readLineContext is readLine that ends with ctx.
-func readLineContext(ctx context.Context, cmd *cobra.Command) (string, error) {
-	select {
-	case a := <-startLine(cmd):
-		return a.line, a.err
-	case <-ctx.Done():
-		sayln(cmd.ErrOrStderr())
-		return "", errors.New("canceled")
-	}
-}
-
-func readLineFrom(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	if err != nil && line == "" {
-		return "", errors.New("no input on stdin")
-	}
-	return strings.TrimRight(line, "\r\n"), nil
 }
 
 // prompt asks for a value on a terminal; without one it fails with the flag to use.
@@ -281,29 +214,8 @@ func prompt(cmd *cobra.Command, question, flag string) (string, error) {
 		return "", fmt.Errorf("%s is required", flag)
 	}
 	fmt.Fprint(cmd.ErrOrStderr(), question)
-	return readLine(cmd)
-}
-
-// readAnswer is readLine that also ends on a Ctrl-C or SIGTERM that comes after
-// its start. It does not use the context of the command: an earlier Ctrl-C can
-// be the reason for the question (askCancel), and it ended that context.
-func readAnswer(cmd *cobra.Command) (string, error) {
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sig)
-	got := startLine(cmd)
-	select {
-	case a := <-got:
-		return a.line, a.err
-	case <-sig:
-	}
-	select {
-	case a := <-got: // the answer came first
-		return a.line, a.err
-	default:
-		sayln(cmd.ErrOrStderr())
-		return "", errors.New("canceled")
-	}
+	a, err := readAnswer(contextOf(cmd), cmd, false)
+	return string(a), err
 }
 
 // confirm asks before a destructive action. The question is one line. --yes skips it; without a terminal it is required.
@@ -311,15 +223,20 @@ func confirm(cmd *cobra.Command, yes bool, question string) error {
 	if yes {
 		return nil
 	}
+	return askYes(contextOf(cmd), cmd, question)
+}
+
+// askYes is confirm without --yes. A signal that ended ctx before the question ends it at once.
+func askYes(ctx context.Context, cmd *cobra.Command, question string) error {
 	if !inputTTY(cmd) {
 		return errors.New("add --yes to confirm: " + question)
 	}
 	say(cmd.ErrOrStderr(), "%s [y/N] ", question)
-	a, err := readAnswer(cmd)
+	b, err := readAnswer(ctx, cmd, false)
 	if err != nil {
 		return err
 	}
-	if a = strings.ToLower(strings.TrimSpace(a)); a != "y" && a != "yes" {
+	if a := strings.ToLower(strings.TrimSpace(string(b))); a != "y" && a != "yes" {
 		return errors.New("canceled")
 	}
 	return nil

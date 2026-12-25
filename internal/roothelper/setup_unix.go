@@ -5,6 +5,7 @@ package roothelper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"runtime"
 	"strconv"
 	"time"
+
+	"golang.org/x/term"
 )
 
 // HostSetupSystem finds the ways to root of this machine. It runs `sudo -n true` (no prompt).
@@ -61,18 +64,58 @@ func guiLogin(ctx context.Context, uid int) bool {
 
 // runElevated runs argv; a terminal setup shares this terminal, so that sudo can ask there.
 func runElevated(ctx context.Context, way string, argv []string) error {
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	if way == SetupTerminal {
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
-		return cmd.Run()
+		return runInTerminal(ctx, argv)
 	}
-	out, err := cmd.CombinedOutput()
+	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		ee.Stderr = out
 		return &setupFailure{err: ee, out: string(out)}
 	}
 	return err
+}
+
+const (
+	sudoEnd   = time.Second            // how long sudo can take to end after ctx
+	signalGap = 100 * time.Millisecond // how long after sudo the same Ctrl-C can end ctx
+)
+
+// runInTerminal runs argv with this terminal. When ctx ends first, it puts back the state of the terminal, because a
+// killed sudo leaves it without echo, and returns ErrQuestionEnded. It does not wait for a sudo that this user cannot kill.
+func runInTerminal(ctx context.Context, argv []string) error {
+	fd := int(os.Stdin.Fd())
+	before, stateErr := term.GetState(fd)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	err := ErrQuestionEnded
+	select {
+	case err = <-ended:
+		if err != nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(signalGap):
+			}
+		}
+	case <-ctx.Done():
+		select {
+		case err = <-ended:
+		case <-time.After(sudoEnd):
+		}
+	}
+	if err == nil || ctx.Err() == nil {
+		return err
+	}
+	if stateErr == nil {
+		_ = term.Restore(fd, before)
+	}
+	fmt.Fprintln(os.Stderr)
+	return ErrQuestionEnded
 }
 
 type setupFailure struct {

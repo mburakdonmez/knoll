@@ -15,6 +15,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `knoll den create --team TEAM` has the rules of `knoll den import --team`. When several nodes of the team can create and the command does not ask, this machine gets the den. Before, the command stopped. When no signed-in profile is in the team, it prints the sign-in and the command to run again (#14).
 - The MCP tools `create_den` and `import_den` say in their result when the den is local on a node that is in a team, and how to choose a team node (#14).
 - `knoll den create` names the team and the relay of a team den on stderr. The question for the node marks this machine (#14).
+- Ctrl-C at a question gives the exit code 130, and SIGTERM gives 143. Before, the exit code was 1, or 0 at the question that cancels the install or start of a runtime. The exit codes of the answer no stay the same. See `docs/cli.md`, "Questions".
 
 ### Fixed
 
@@ -29,6 +30,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `knoll den import --team <id>` does not wait for another relay when the current profile shows the team. Its errors have their code, for example `(not_found)` (#14).
 - `knoll den import` says when `knoll serve` does not use a profile because its relay uses plain HTTP. Before, it said that the relay did not answer (#14).
 - `knoll login` and `knoll link` keep the percent codes in the path of a relay URL. Before, they decoded them. A URL that an older version saved stays decoded, so a link and a profile of one relay can show as two relays. To repair this, sign in again with exactly the URL that `knoll link ls` shows for the link. Quote it for your shell when it has special characters (#14).
+- Ctrl-C and SIGTERM end a command at once when it waits at a question. Before, a command that asked for an email, a password, a passphrase, a secret value or the name of a secret waited until Enter or Ctrl-D. The terminal then shows again what you type, also after a hidden password and after the password question of sudo (#15).
 
 ## [0.3.2] - 2026-12-25
 

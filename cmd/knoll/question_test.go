@@ -1,0 +1,86 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/signal"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// askingCommand is a command with the context ctx that reads its answers from in.
+func askingCommand(ctx context.Context, in io.Reader) *cobra.Command {
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	cmd.SetIn(in)
+	cmd.SetErr(io.Discard)
+	return cmd
+}
+
+// wantExitCode calls ask, which must end in time with this exit code.
+func wantExitCode(t *testing.T, code int, ask func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- ask() }()
+	select {
+	case err := <-done:
+		if ee, ok := errors.AsType[*exitError](err); !ok || ee.code != code {
+			t.Fatalf("got %v, want the exit code %d", err, code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the question waits for an answer after the interrupt")
+	}
+}
+
+// A command can miss the Ctrl-C that comes just before its question. The question then ends at once. Only
+// the cancel question waits, because that Ctrl-C is the reason for it.
+func TestCtrlCBeforeTheQuestion(t *testing.T) {
+	onTerminal(t)
+	catchInterrupts(t)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	interruptSelf(t)
+	<-ctx.Done()
+
+	in, _, _ := waitingInput(t)
+	wantExitCode(t, exitInterrupted, func() error { return confirm(askingCommand(ctx, in), false, "Continue?") })
+
+	in, typed, asked := waitingInput(t)
+	go func() {
+		<-asked
+		_, _ = io.WriteString(typed, "y\n")
+	}()
+	if yes, err := askCancel(askingCommand(ctx, in), "Cancel?"); !yes || err != nil {
+		t.Fatalf("the cancel question gave %v, %v", yes, err)
+	}
+}
+
+// endsFirst is a Windows console: Ctrl-C ends the read before the signal arrives.
+type endsFirst struct{ signal func() }
+
+func (in *endsFirst) Read([]byte) (int, error) {
+	time.AfterFunc(50*time.Millisecond, in.signal)
+	return 0, io.EOF
+}
+
+func TestCtrlCThatEndsTheReadFirst(t *testing.T) {
+	onTerminal(t)
+	catchInterrupts(t)
+	old := signalDelay
+	t.Cleanup(func() { signalDelay = old })
+
+	signalDelay = 10 * time.Second
+	in := &endsFirst{func() { interruptSelf(t) }}
+	wantExitCode(t, exitInterrupted, func() error { return confirm(askingCommand(context.Background(), in), false, "Continue?") })
+
+	// The end of the input without a signal is an error as before.
+	signalDelay = time.Millisecond
+	err := confirm(askingCommand(context.Background(), &endsFirst{func() {}}), false, "Continue?")
+	if ee, ok := errors.AsType[*exitError](err); err == nil || ok {
+		t.Fatalf("got %v, exit error %v", err, ee)
+	}
+}

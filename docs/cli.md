@@ -110,6 +110,22 @@ In scripts, do not use a slug or a name. Use the id, with `--profile` when you h
 
 With `--team`, a second account at the relay URL of the team counts as missing when it did not answer. Then the rules for a name in [How Knoll finds a den or a node](#how-knoll-finds-a-den-or-a-node) apply. Use one relay URL in all your profiles of a relay.
 
+### Questions
+
+Some commands ask a question on a terminal, or ask for a password or a secret value.
+
+| What you do at the question | What the command does | Exit code |
+|---|---|---|
+| Ctrl-C | It ends at once. | 130 |
+| SIGTERM from another process | It ends at once. | 143 |
+| An answer that is not `y` or `yes`, or only Enter, at a `[y/N]` question | It ends. | 1. At the question that cancels the install or start of a runtime: 0 |
+
+After Ctrl-C and SIGTERM, the command changes nothing more, and the terminal shows again what you type. Changes from before the question stay. For example, `knoll den clone --prepare` can get an image before it asks if the den can stop.
+
+The same exit codes apply when sudo asks for the password in `knoll root-helper setup` or `knoll update`, and until sudo ends.
+
+Ctrl-C while a runtime installs or starts asks if you want to cancel. At that question, a second Ctrl-C ends the command with exit code 130, and the answer no ends it with exit code 0. In both cases, the install or start goes on in the background. See [Runtimes](runtimes.md).
+
 ## Sign in
 
 Knoll has no built-in relay. Give the relay URL the first time:
