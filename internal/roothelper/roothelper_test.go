@@ -106,6 +106,36 @@ func TestPeerUIDAllowedAndDenied(t *testing.T) {
 	}
 }
 
+// The helper refuses a caller without a read of the request. This request does not fit in the socket, so its write
+// always fails when the helper closes the connection. The client still gives the answer.
+func TestAnswerBeforeRequest(t *testing.T) {
+	denied := serve(t, &Server{Config: testConfig(4243), Peer: func(net.Conn) (Caller, error) { return Caller{UID: 4242}, nil }})
+	big := ServiceArgs{Name: strings.Repeat("a", 8<<20)}
+	if err := denied.Call(context.Background(), OpServiceRestart, big, nil, nil); !IsCode(err, CodeDenied) {
+		t.Fatalf("denied before the request: %v", err)
+	}
+}
+
+// A helper that closes the connection with no answer: the client gives the error of the write.
+func TestWriteErrorWithoutAnswer(t *testing.T) {
+	sock := testSocket(t)
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		if conn, err := l.Accept(); err == nil {
+			conn.Close()
+		}
+	}()
+	c := &Client{Path: sock}
+	err = c.Call(context.Background(), OpServiceRestart, ServiceArgs{Name: strings.Repeat("a", 8<<20)}, nil, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "send to the Knoll root helper: ") {
+		t.Fatalf("no answer: %v", err)
+	}
+}
+
 // Only the operations of the list run: no shell, no unknown op, no unknown argument.
 func TestClosedOperationList(t *testing.T) {
 	c := serve(t, &Server{Config: testConfig(os.Getuid()), Handlers: Handlers{OpServiceRestart: echo}})
