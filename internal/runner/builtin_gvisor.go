@@ -127,14 +127,12 @@ func (r *Runner) builtinIdle(ctx context.Context) (bool, string) {
 	if j, ok := r.runtimeJob(model.EngineBuiltin); ok {
 		return false, j.Title
 	}
-	busy := r.busy()
-	if len(busy) == 0 {
-		return true, ""
-	}
+	creating := r.creatingDens() // before the read, see busyOf
 	recs, err := r.store.List(ctx)
 	if err != nil {
 		return false, err.Error()
 	}
+	busy := r.busyOf(recs, creating)
 	for _, rec := range recs {
 		if busy[rec.ID] && rec.Engine == model.EngineBuiltin {
 			return false, "den " + rec.Name + " starts or changes"

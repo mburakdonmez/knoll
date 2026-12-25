@@ -37,8 +37,8 @@ type Record struct {
 	// the commit image of a clone (knoll-clone/<id>:<tag>). Delete removes it.
 	ContainerImage string
 	// HomeEngine is the identity (backend.EngineInfo.Identity) of the engine that has the
-	// container; "" when it is not known, for example for a den of Knoll 0.3.1. The runner
-	// also saves words for a den without a container (internal/runner/home.go).
+	// container; "" for a den of Knoll 0.3.1. The runner also saves words for a den without
+	// a container and for an engine without an identity (internal/runner/home.go).
 	HomeEngine string
 }
 
@@ -207,6 +207,13 @@ func (s *Store) SetState(ctx context.Context, id string, state model.DenState, m
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	return nil
+}
+
+// SetRunningError changes only the error of a den, and only while its state is running. For work that does not
+// change the state: a newer state stays.
+func (s *Store) SetRunningError(ctx context.Context, id, msg string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE dens SET error=? WHERE id=? AND state=?`, msg, id, string(model.StateRunning))
+	return err
 }
 
 // SetContainer changes only the container, the state and the error of a den. The engine sync uses it: it

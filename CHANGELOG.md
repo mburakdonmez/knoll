@@ -39,6 +39,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Fixed
 
+- After a restart of the engine or of Knoll, a den shows its true state also while Knoll puts its secrets back or deletes its secret files. Before, a den whose container ended or was removed in that time showed **Running** until this work was done: most times for a moment, and up to 30 s or more when the relay or the den answered slowly. No den was lost.
 - With another Docker engine in use, Knoll no longer says that the containers of the dens were removed, and no longer deletes the entries of temporary dens. The dens show **In another engine** with a text that tells what to do, and they have their true state again when their engine is back, without a restart (#65).
 - A delete of a den while another engine is in use fails and deletes nothing. Before, it reported success, and the container and its files stayed in the first engine. The dens of a removed link wait for their engine (#65).
 - A den with the wrong error "the container was removed outside knoll" gets its true state when its container is there. Before, each den needed a `start` or a `stop` (#65).

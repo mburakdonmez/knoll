@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -594,7 +595,14 @@ func TestParseProcessesReal(t *testing.T) {
 // The collector lists the containers every 5 minutes, not every cycle, and still
 // measures a den that started after the last list.
 func TestCollectorListsOncePerMinute(t *testing.T) {
+	for _, noIdentity := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no identity %v", noIdentity), func(t *testing.T) { testCollectorLists(t, noIdentity) })
+	}
+}
+
+func testCollectorLists(t *testing.T, noIdentity bool) {
 	f := seedImages(newFake())
+	f.newIdentity = noIdentity
 	seq := &statsSeq{base: time.Now()}
 	f.statsHook = seq.stats
 	r := newTestRunner(t, tempHome(t), f, Config{})

@@ -440,11 +440,9 @@ func (r *Runner) reinject(be backend.Backend, id string) {
 				return
 			}
 			r.log.Warn("secrets were not injected", "den", id, "err", lastErr)
-			unlock := r.lock(id)
+			unlock := r.lockQuiet(id)
 			defer unlock()
-			if rec, gerr := r.store.Get(r.ctx, id); gerr == nil && rec.State == model.StateRunning {
-				_ = r.store.SetState(r.ctx, id, model.StateRunning, msgNotInjected+lastErr.Error())
-			}
+			_ = r.store.SetRunningError(r.ctx, id, msgNotInjected+lastErr.Error())
 			return
 		case <-time.After(wait):
 		}
@@ -454,7 +452,7 @@ func (r *Runner) reinject(be backend.Backend, id string) {
 
 // reinjectOnce makes one attempt. again is true when a later attempt may help.
 func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string) (again bool, err error) {
-	unlock := r.lock(id)
+	unlock := r.lockQuiet(id)
 	defer unlock()
 	rec, err := r.store.Get(ctx, id)
 	if err != nil || rec.State != model.StateRunning || len(rec.Secrets) == 0 || rec.ContainerID == "" {
@@ -476,7 +474,7 @@ func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string
 		return true, err
 	}
 	if strings.HasPrefix(rec.Error, msgNotInjected) {
-		_ = r.store.SetState(ctx, id, model.StateRunning, "")
+		_ = r.store.SetRunningError(ctx, id, "")
 	}
 	r.log.Info("secrets injected again", "den", id, "secrets", len(vals))
 	return false, nil

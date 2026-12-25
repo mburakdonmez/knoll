@@ -297,7 +297,9 @@ func TestDeleteAfterTheEngineIsBack(t *testing.T) {
 
 // A look whose caller went away is not saved as "no engine answers".
 func TestCanceledLookIsNotSaved(t *testing.T) {
-	r := newEngineTestRunner(t, tempHome(t), twoEngines(nil, ctxBackend{seedImages(newFake())}), Config{})
+	f := seedImages(newFake())
+	r := newEngineTestRunner(t, tempHome(t), twoEngines(nil, ctxBackend{f}), Config{})
+	waitStarted(t, f)
 	r.engineMu.Lock()
 	r.detachLocked(r.conns[model.EngineDocker])
 	r.engineMu.Unlock()

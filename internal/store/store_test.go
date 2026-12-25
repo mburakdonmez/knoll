@@ -168,6 +168,29 @@ func TestStateUpdateListDelete(t *testing.T) {
 	}
 }
 
+func TestSetRunningError(t *testing.T) {
+	s, _ := openTemp(t)
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.Insert(ctx, sample("aaaaaaaaaaaa", "one")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		state model.DenState
+		want  string
+	}{{model.StateRunning, "new"}, {model.StateStopped, "old"}, {model.StateError, "old"}} {
+		if err := s.SetState(ctx, "aaaaaaaaaaaa", c.state, "old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetRunningError(ctx, "aaaaaaaaaaaa", "new"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Get(ctx, "aaaaaaaaaaaa"); err != nil || got.State != c.state || got.Error != c.want {
+			t.Errorf("%s: %s %q %v, want the error %q", c.state, got.State, got.Error, err, c.want)
+		}
+	}
+}
+
 func TestMigratesOldDatabase(t *testing.T) {
 	dir, err := os.MkdirTemp("", "knoll-test-*")
 	if err != nil {

@@ -26,6 +26,15 @@ func createEphemeral(t *testing.T, r *Runner, name string) model.Den {
 	return waitState(t, r, b.ID, model.StateRunning)
 }
 
+// noSweep turns off the background sweep of temporary dens, for a test that reads one or sweeps itself: during the
+// delete by a sweep, a list still has the den. Call it before the runner starts.
+func noSweep(t *testing.T) {
+	t.Helper()
+	old := deleteOnStopPoll
+	deleteOnStopPoll = time.Hour
+	t.Cleanup(func() { deleteOnStopPoll = old })
+}
+
 // denContainer returns the container of den id, or nil.
 func denContainer(f *fakeBackend, id string) *fakeContainer {
 	f.mu.Lock()

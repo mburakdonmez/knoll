@@ -77,6 +77,17 @@ func expireInfo(r *Runner) {
 	}
 }
 
+// waitStarted waits for the end of the engine calls that each start makes in the background (removeEncoders, with f
+// as the engine in use). They refresh the engine info: a test that makes the info old or counts calls must wait.
+func waitStarted(t *testing.T, f *fakeBackend) {
+	t.Helper()
+	waitFor(t, "the engine calls of the start", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.encoderLists > 0
+	})
+}
+
 func shellDen(t *testing.T, r *Runner, name string) model.Den {
 	t.Helper()
 	b, err := r.Create(context.Background(), model.CreateDenRequest{Kind: model.KindShell, Name: name, Env: map[string]string{"KEY": "value"}})
@@ -356,6 +367,7 @@ func TestWrongRemovedStateCorrectsItself(t *testing.T) {
 
 // What happens to one engine in normal use does not make it another engine.
 func TestSameEngineAfterNormalEvents(t *testing.T) {
+	noSweep(t)
 	ctx := context.Background()
 	events := map[string]func(t *testing.T, r *Runner, f *fakeBackend){
 		"restart": func(t *testing.T, r *Runner, f *fakeBackend) {
@@ -578,13 +590,14 @@ func TestEngineChangesDuringRestart(t *testing.T) {
 
 // Podman gives another ID at each call, so Knoll cannot know which engine it is. It never says "removed".
 func TestEngineWithoutIdentity(t *testing.T) {
+	noSweep(t)
 	ctx := context.Background()
 	f := seedImages(newFake())
 	f.newIdentity = true
 	home := tempHome(t)
 	r := newTestRunner(t, home, f, Config{})
 	keep, gone, temp := shellDen(t, r, "keep"), shellDen(t, r, "gone"), createEphemeral(t, r, "temp")
-	if h := stored(t, r, keep.ID).HomeEngine; h != "" {
+	if h := stored(t, r, keep.ID).HomeEngine; h != homeUnknown {
 		t.Fatalf("home engine %q", h)
 	}
 	for _, id := range []string{gone.ID, temp.ID} {
@@ -603,13 +616,15 @@ func TestEngineWithoutIdentity(t *testing.T) {
 	temp = createEphemeral(t, r, "temp")
 	f.exit(temp.ID)
 	wantGone(t, r, f, temp.ID, "its main process ended")
-	// A creation that has no container yet, and one that failed, can be deleted.
+	// A creation whose container does not run yet, and one that failed, can be deleted. TestDeleteBeforeTheCreateCall
+	// has the creation without a container.
 	block := make(chan struct{})
-	f.startBlock = block
+	f.set(func() { f.startBlock = block })
 	b, err := r.Create(ctx, model.CreateDenRequest{Kind: model.KindShell})
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitFor(t, "the container", func() bool { return stored(t, r, b.ID).ContainerID != "" })
 	if got := getDen(t, r, b.ID); got.State != model.StateCreating {
 		t.Fatalf("a new den shows %s %q", got.State, got.Error)
 	}
@@ -617,7 +632,7 @@ func TestEngineWithoutIdentity(t *testing.T) {
 		t.Fatalf("delete of a creation: %v", err)
 	}
 	close(block)
-	f.startBlock = nil
+	f.set(func() { f.startBlock = nil })
 	if b, err = r.Create(ctx, model.CreateDenRequest{Kind: model.KindShell, Image: "example/missing:1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -683,6 +698,7 @@ func TestNoExtraEngineCalls(t *testing.T) {
 	ctx := context.Background()
 	f := seedImages(newFake())
 	r := newTestRunner(t, tempHome(t), f, Config{})
+	waitStarted(t, f)
 	b := shellDen(t, r, "keep")
 	calls := func(what string, infos, lists int, fn func() error) {
 		t.Helper()

@@ -90,8 +90,9 @@ type fakeBackend struct {
 	// engine that reads more names from the archive than the runner checks.
 	loadHook func(f *fakeBackend)
 	// loadGate runs outside mu when a load starts; the func it returns runs when the load ends.
-	loadGate func() func()
-	infos    int // Info calls
+	loadGate     func() func()
+	infos        int // Info calls
+	encoderLists int // lists of the encoder containers, see waitStarted
 	// newIdentity gives another identity at each Info call, as Podman does.
 	newIdentity bool
 	// listed, stopped and removed run outside mu at the end of a List, and of a Stop and a Remove that worked.
@@ -617,6 +618,9 @@ func (f *fakeBackend) List(_ context.Context, labels map[string]string) ([]backe
 	}
 	defer f.mu.Unlock()
 	f.lists++
+	if labels[labelRecorder] != "" {
+		f.encoderLists++
+	}
 	var out []backend.Container
 	for _, c := range f.conts {
 		match := true

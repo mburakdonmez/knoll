@@ -487,6 +487,7 @@ func TestCanceledCallKeepsTheEngine(t *testing.T) {
 		return []docker.Candidate{{Host: fakeDockerHost}, {Host: chosenHost}}
 	}
 	r := newEngineTestRunner(t, tempHome(t), d, Config{})
+	waitStarted(t, second.fakeBackend)
 	setDown(r, first, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
