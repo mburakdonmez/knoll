@@ -376,20 +376,14 @@ func TestDenActionsJSONWithoutAHub(t *testing.T) {
 	}
 }
 
-// Text from a node cannot change how the terminal shows the rest of the text.
+// Text from a node cannot change how the terminal shows the rest of the text. The name of a den in
+// a list is valid (names_test.go), but an error of a node, and an argument, can have any text.
 func TestDenActionsEscapeTheTextOfANode(t *testing.T) {
 	const (
 		raw     = "x\x1b[2K\ry\u202ez\u2028\n"
 		escaped = `x\x1b[2K\ry\u202ez\u2028\n`
 		normal  = `Büro 開発 🙂 a\b "q"`
 	)
-	textHub := func(t *testing.T, rm bool) *apiclienttest.Hub {
-		hub := apiclienttest.New(t, "tok")
-		hub.AddNode(model.NodeSummary{ID: "n1", Name: "studio", Local: true, Online: true})
-		hub.AddDen("n1", model.Den{ID: devID, Name: raw, Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: rm})
-		hub.AddDen("n1", model.Den{ID: deskID, Name: normal, Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: rm})
-		return hub
-	}
 	clean := func(t *testing.T, r result) {
 		t.Helper()
 		text := r.stdout + r.stderr
@@ -402,50 +396,43 @@ func TestDenActionsEscapeTheTextOfANode(t *testing.T) {
 	}
 	for _, a := range denActions {
 		t.Run(a.cmd, func(t *testing.T) {
-			r := run(t, textHub(t, false), "", a.cmd, devID, deskID)
-			if r.err != nil || r.stdout != denLine(a.line, escaped, devID)+denLine(a.line, normal, deskID) {
-				t.Fatalf("output lines: %+v", r)
-			}
-
-			hub := textHub(t, false)
-			hub.FailDen(devID, "den "+raw+" is busy")
-			r = run(t, hub, "", a.cmd, raw, "no"+raw, deskID)
+			hub := newHub(t)
+			hub.FailDen(devID, "den "+raw+normal+" is busy")
+			r := run(t, hub, "", a.cmd, "dev", "no"+raw, deskID)
 			clean(t, r)
-			if r.err == nil || r.err.Error() != "could not "+a.verb+" "+escaped+", no"+escaped ||
-				!strings.Contains(r.stderr, escaped+": den "+escaped+" is busy") || !strings.Contains(r.stderr, "no"+escaped+": ") || strings.Count(r.stderr, "\n") != 2 {
+			if r.err == nil || r.err.Error() != "could not "+a.verb+" dev, no"+escaped ||
+				!strings.Contains(r.stderr, "dev: den "+escaped+normal+" is busy") || !strings.Contains(r.stderr, "no"+escaped+": ") || strings.Count(r.stderr, "\n") != 2 {
 				t.Fatalf("failures: %+v", r)
 			}
 			r = run(t, hub, "", a.cmd, devID)
 			clean(t, r)
-			if r.err == nil || !strings.Contains(r.stderr+r.err.Error(), "den "+escaped+" is busy") {
+			if r.err == nil || !strings.Contains(r.stderr+r.err.Error(), "den "+escaped+normal+" is busy") {
 				t.Fatalf("failure of one name: %+v", r)
 			}
 		})
 	}
-	t.Run("questions", func(t *testing.T) {
-		onTerminal(t)
-		for _, tc := range []struct {
-			args []string
-			want string
-		}{
-			{[]string{"rm", devID, deskID}, escaped + " (" + devID + "), " + normal + " (" + deskID + ")?"},
-			{[]string{"rm", devID}, "Remove den " + escaped + " ("},
-			{[]string{"stop", devID, deskID}, "Dens " + escaped + " (" + devID + "), " + normal + " (" + deskID + ") are"},
-			{[]string{"stop", devID}, "Den " + escaped + " is"},
-			{[]string{"stop", deskID}, "Den " + normal + " is"},
+	t.Run("labels", func(t *testing.T) {
+		dens := []*model.Den{{ID: devID, Name: raw, DeleteOnStop: true}, {ID: deskID, Name: normal, DeleteOnStop: true}}
+		both := escaped + " (" + devID + "), " + normal + " (" + deskID + ")"
+		for got, want := range map[string]string{
+			rmQuestion(dens):       both + "?",
+			rmQuestion(dens[:1]):   "Remove den " + escaped + " (",
+			stopQuestion(dens):     "Dens " + both + " are",
+			stopQuestion(dens[:1]): "Den " + escaped + " is",
+			stopQuestion(dens[1:]): "Den " + normal + " is",
 		} {
-			r := run(t, textHub(t, true), "n\n", tc.args...)
-			clean(t, r)
-			if r.err == nil || !strings.Contains(r.stderr, tc.want) || questions(r) != 1 {
-				t.Fatalf("%v: %+v", tc.args, r)
+			if !strings.Contains(got, want) {
+				t.Errorf("question %q does not have %q", got, want)
 			}
 		}
 	})
 	t.Run("json", func(t *testing.T) {
-		r := run(t, textHub(t, false), "", "stop", devID, "--json")
+		hub := newHub(t)
+		hub.AddDen("n1", model.Den{ID: "cccccccccccc", Name: "broken", Kind: model.KindShell, State: model.StateRunning, Error: raw})
+		r := run(t, hub, "", "stop", "broken", "--json")
 		var b model.Den
-		if err := json.Unmarshal([]byte(r.stdout), &b); r.err != nil || err != nil || b.Name != raw {
-			t.Fatalf("JSON has the name as it is: %v %+v", err, r)
+		if err := json.Unmarshal([]byte(r.stdout), &b); r.err != nil || err != nil || b.Error != raw {
+			t.Fatalf("JSON has the text as it is: %v %+v", err, r)
 		}
 	})
 	t.Run("the runtime hint stays", func(t *testing.T) {
@@ -457,16 +444,9 @@ func TestDenActionsEscapeTheTextOfANode(t *testing.T) {
 	})
 }
 
-// A long name or id from a node leaves room for the other names.
-func TestDenActionsCutLongNames(t *testing.T) {
+// A long name or id leaves room for the other names.
+func TestDenLabelCutsLongNames(t *testing.T) {
 	longID := strings.Repeat("e", 65)
-	nameHub := func(t *testing.T, id, name string, rm bool) *apiclienttest.Hub {
-		hub := apiclienttest.New(t, "tok")
-		hub.AddNode(model.NodeSummary{ID: "n1", Name: "studio", Local: true, Online: true})
-		hub.AddDen("n1", model.Den{ID: id, Name: name, Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: rm})
-		hub.AddDen("n1", model.Den{ID: deskID, Name: "desk", Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: rm})
-		return hub
-	}
 	x := func(n int) string { return strings.Repeat("x", n) }
 	for _, tc := range []struct{ title, name, want string }{
 		{"40 characters", x(40), x(40)},
@@ -480,49 +460,29 @@ func TestDenActionsCutLongNames(t *testing.T) {
 		{"only escapes", strings.Repeat("\u202e", 5000), strings.Repeat(`\u202e`, 10) + "…"},
 	} {
 		t.Run(tc.title, func(t *testing.T) {
-			for _, a := range denActions {
-				r := run(t, nameHub(t, devID, tc.name, false), "", a.cmd, devID, deskID)
-				if r.err != nil || r.stdout != denLine(a.line, tc.want, devID)+denLine(a.line, "desk", deskID) {
-					t.Fatalf("%s: %+v", a.cmd, r)
-				}
-			}
-			if r := run(t, nameHub(t, devID, tc.name, true), "", "stop", devID, "--yes"); r.stdout != "Stopped and deleted "+tc.want+" ("+devID+")\n" {
-				t.Fatalf("stop of a --rm den: %+v", r)
+			if got := denLabel(&model.Den{ID: devID, Name: tc.name}); got != tc.want+" ("+devID+")" {
+				t.Fatalf("label %q, want %q", got, tc.want)
 			}
 		})
 	}
-	t.Run("id", func(t *testing.T) {
-		for _, a := range denActions {
-			r := run(t, nameHub(t, longID, "dev", false), "", a.cmd, "dev")
-			if r.err != nil || r.stdout != denLine(a.line, "dev", longID[:64]+"…") {
-				t.Fatalf("%s: %+v", a.cmd, r)
-			}
+	dens := []*model.Den{{ID: longID, Name: x(5000), DeleteOnStop: true}, {ID: deskID, Name: "desk", DeleteOnStop: true}}
+	both := x(64) + "… (" + longID[:64] + "…), desk (" + deskID + ")"
+	for got, want := range map[string]string{
+		rmQuestion(dens):       "in them: " + both + "?",
+		rmQuestion(dens[:1]):   "Remove den " + x(64) + "… (" + longID[:64] + "…) and",
+		stopQuestion(dens):     "Dens " + both + " are",
+		stopQuestion(dens[:1]): "Den " + x(64) + "… is",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("question %q does not have %q", got, want)
 		}
-	})
-	t.Run("questions", func(t *testing.T) {
-		onTerminal(t)
-		both := x(64) + "… (" + longID[:64] + "…), desk (" + deskID + ")"
-		for _, tc := range []struct {
-			args []string
-			want string
-		}{
-			{[]string{"rm", longID, deskID}, "in them: " + both + "? [y/N] "},
-			{[]string{"rm", longID}, "Remove den " + x(64) + "… (" + longID[:64] + "…) and"},
-			{[]string{"stop", longID, deskID}, "Dens " + both + " are"},
-			{[]string{"stop", longID}, "Den " + x(64) + "… is"},
-		} {
-			r := run(t, nameHub(t, longID, x(5000), true), "n\n", tc.args...)
-			if r.err == nil || !strings.Contains(r.stderr, tc.want) || questions(r) != 1 {
-				t.Fatalf("%v: %+v", tc.args, r)
-			}
-		}
-	})
+	}
 	t.Run("errors and arguments stay whole", func(t *testing.T) {
 		for _, a := range denActions {
-			hub := nameHub(t, devID, x(100), false)
+			hub := newHub(t)
 			hub.FailDen(devID, "den "+x(200)+" is busy")
-			r := run(t, hub, "", a.cmd, x(100), "desk")
-			if r.err == nil || r.err.Error() != "could not "+a.verb+" "+x(100) || !strings.HasPrefix(r.stderr, x(100)+": den "+x(200)+" is busy") {
+			r := run(t, hub, "", a.cmd, x(100), "dev")
+			if r.err == nil || r.err.Error() != "could not "+a.verb+" "+x(100)+", dev" || !strings.HasPrefix(r.stderr, x(100)+": ") || !strings.Contains(r.stderr, "\ndev: den "+x(200)+" is busy") {
 				t.Fatalf("%s: %+v", a.cmd, r)
 			}
 		}

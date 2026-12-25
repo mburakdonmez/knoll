@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -33,7 +32,7 @@ func mcpCommand() *cobra.Command {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
 			if _, err := newTarget(ctx); err != nil {
-				fmt.Fprintf(os.Stderr, "knoll mcp: %v (tools fail until this is fixed)\n", err)
+				say(os.Stderr, "knoll mcp: %v (tools fail until this is fixed)\n", err)
 			}
 			srv := knollmcp.New(newTarget)
 			if httpAddr == "" {
@@ -62,14 +61,14 @@ func serveMCPHTTP(ctx context.Context, srv *sdk.Server, addr, token string) erro
 	}
 	if host, _, err := net.SplitHostPort(ln.Addr().String()); err == nil && token == "" {
 		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-			fmt.Fprintf(os.Stderr, "warning: %s is reachable from other machines and has no --http-token: anyone who reaches it controls your dens\n", ln.Addr())
+			say(os.Stderr, "warning: %s is reachable from other machines and has no --http-token: anyone who reaches it controls your dens\n", ln.Addr())
 		}
 	}
 	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv }, &sdk.StreamableHTTPOptions{SessionTimeout: 30 * time.Minute})
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", http.NewCrossOriginProtection().Handler(requireToken(token, handler)))
 	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	fmt.Fprintf(os.Stderr, "Knoll MCP endpoint: http://%s/mcp\n", ln.Addr())
+	say(os.Stderr, "Knoll MCP endpoint: http://%s/mcp\n", ln.Addr())
 
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()

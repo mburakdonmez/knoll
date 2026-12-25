@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -40,13 +39,13 @@ func settingsCommand() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), s)
 			}
 			if from != "" {
-				fmt.Fprintf(cmd.ErrOrStderr(), "No knoll serve runs: these are the values in %s.\n", from)
+				say(cmd.ErrOrStderr(), "No knoll serve runs: these are the values in %s.\n", from)
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			tw := newTable(cmd.OutOrStdout())
 			for _, k := range settingKeys {
-				fmt.Fprintf(tw, "%s\t%s\n", k, dash(settingValue(s, k)))
+				tw.row("%s\t%s", k, dash(settingValue(s, k)))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	pf := cmd.PersistentFlags()
@@ -95,13 +94,13 @@ func settingsSetCmd() *cobra.Command {
 				if err := api.do(cmd.Context(), http.MethodPut, "/api/v1/settings", in, &got); err != nil {
 					return err
 				}
-				fmt.Fprintf(out, "Set %s to %s.\n", key, dash(settingValue(got, key)))
+				say(out, "Set %s to %s.\n", key, dash(settingValue(got, key)))
 				return nil
 			}
 			if err := saveSetting(home, key, value); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "Set %s to %s in %s. Knoll uses it from the next start.\n", key, value, configfile.Path(home))
+			say(out, "Set %s to %s in %s. Knoll uses it from the next start.\n", key, value, configfile.Path(home))
 			return nil
 		},
 	}

@@ -1,9 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -43,8 +43,8 @@ func nodeLsCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(out, emptyIfNil(nodes))
 			}
-			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "REF\tNAME\tTEAM\tVIA\tSTATUS\tVERSION\tPLATFORM\tRUNTIME\tREADY\tTAGS\tDENS")
+			tw := newTable(out)
+			tw.row("REF\tNAME\tTEAM\tVIA\tSTATUS\tVERSION\tPLATFORM\tRUNTIME\tREADY\tTAGS\tDENS")
 			for _, n := range nodes {
 				status, ready := "offline", "-"
 				if n.Online {
@@ -57,22 +57,33 @@ func nodeLsCmd() *cobra.Command {
 				if n.Profile != "" {
 					team = n.Profile + "/" + dash(team)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s/%s\t%s\t%s\t%s\t%d/%d\n",
+				tw.row("%s\t%s\t%s\t%s\t%s\t%s\t%s/%s\t%s\t%s\t%s\t%d/%d",
 					apiclient.NodeRef(&n), n.Name, dash(team), n.Via, status, versionCell(n.Version, n.Update), n.OS, n.Arch, dash(n.DefaultEngine), ready,
 					dash(strings.Join(n.Tags, ",")), n.Dens.Running, n.Dens.Total)
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 }
 
-// relayNode resolves a node and the relay client of its team.
-func relayNode(cmd *cobra.Command, ref string) (*apiclient.Client, *model.NodeSummary, error) {
+// nodeArg refuses an empty node argument. A lookup takes it as no --node, which can mean the only node.
+func nodeArg(ref string) error {
+	if strings.TrimSpace(ref) == "" {
+		return errors.New("the node argument is empty: give a node ref, id or name (`knoll node ls`)")
+	}
+	return nil
+}
+
+// relayNode resolves a node for a command with effect eff, and the relay client of its team.
+func relayNode(cmd *cobra.Command, ref string, eff apiclient.Effect) (*apiclient.Client, *model.NodeSummary, error) {
+	if err := nodeArg(ref); err != nil {
+		return nil, nil, err
+	}
 	t, err := newTarget(cmd.Context())
 	if err != nil {
 		return nil, nil, err
 	}
-	n, err := t.Client.ResolveNode(cmd.Context(), ref)
+	n, err := t.Client.ResolveNode(cmd.Context(), ref, eff)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,7 +95,7 @@ func printNode(cmd *cobra.Command, n *model.NodeSummary) error {
 	if cli.json {
 		return printJSON(cmd.OutOrStdout(), n)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s (%s): tags %s\n", n.Name, n.ID, dash(strings.Join(n.Tags, ", ")))
+	say(cmd.OutOrStdout(), "%s (%s): tags %s\n", n.Name, n.ID, dash(strings.Join(n.Tags, ", ")))
 	return nil
 }
 
@@ -101,7 +112,11 @@ func nodeTagCmd() *cobra.Command {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
 			cmd.SetContext(ctx)
-			rc, n, err := relayNode(cmd, args[0])
+			eff := apiclient.EffectOther
+			if _, changes := tf.apply(nil, args[1:]); changes {
+				eff = apiclient.EffectSend
+			}
+			rc, n, err := relayNode(cmd, args[0], eff)
 			if err != nil {
 				return err
 			}
@@ -127,7 +142,7 @@ func nodeRenameCmd() *cobra.Command {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
 			cmd.SetContext(ctx)
-			rc, n, err := relayNode(cmd, args[0])
+			rc, n, err := relayNode(cmd, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -138,7 +153,7 @@ func nodeRenameCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), n)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Node %s is now named %s.\n", n.ID, n.Name)
+			say(cmd.OutOrStdout(), "Node %s is now named %s.\n", n.ID, n.Name)
 			return nil
 		},
 	}
@@ -154,7 +169,7 @@ func nodeRmCmd() *cobra.Command {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
 			cmd.SetContext(ctx)
-			rc, n, err := relayNode(cmd, args[0])
+			rc, n, err := relayNode(cmd, args[0], apiclient.EffectDestroy)
 			if err != nil {
 				return err
 			}
@@ -167,7 +182,7 @@ func nodeRmCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"removed": n.ID})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed node %s (%s) from its team.\n", n.Name, n.ID)
+			say(cmd.OutOrStdout(), "Removed node %s (%s) from its team.\n", n.Name, n.ID)
 			return nil
 		},
 	}

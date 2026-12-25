@@ -77,7 +77,7 @@ entrances, routes or secrets, and not Delete when stopped: add --rm for that.`,
 				return err
 			}
 			c := t.Client
-			src, b, dst, err := c.CloneEnds(ctx, cli.node, args[0], to)
+			src, b, dst, err := c.CloneEnds(ctx, cli.node, args[0], to, req.Live, dryRun)
 			if err != nil {
 				return err
 			}
@@ -106,15 +106,15 @@ entrances, routes or secrets, and not Delete when stopped: add --rm for that.`,
 			}
 			if len(pc.Plan.Blockers) > 0 {
 				var sb strings.Builder
-				fmt.Fprintf(&sb, "cannot clone %s:", b.Name)
+				say(&sb, "cannot clone %s:", b.Name)
 				for _, p := range pc.Plan.Blockers {
-					fmt.Fprintf(&sb, "\n  %s", problemLine(p, dst))
+					say(&sb, "\n  %s", ownText(problemLine(p, dst)))
 				}
-				return &apiclient.Error{Status: 409, Code: model.ErrConflict, Detail: pc.Plan.Blockers[0].Code, Message: sb.String()}
+				return ownLines{&apiclient.Error{Status: 409, Code: model.ErrConflict, Detail: pc.Plan.Blockers[0].Code, Message: sb.String()}}
 			}
 			if !cli.json {
 				for _, w := range pc.Plan.Warnings {
-					fmt.Fprintln(cmd.ErrOrStderr(), "Note: "+w.Message)
+					sayln(cmd.ErrOrStderr(), "Note: "+w.Message)
 				}
 			}
 			if pc.Plan.DowntimeSec > 0 {
@@ -130,8 +130,8 @@ entrances, routes or secrets, and not Delete when stopped: add --rm for that.`,
 				if cli.json {
 					return printJSON(cmd.OutOrStdout(), res)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Cloning %s to %s (%s) on node %s: job %s.\nFollow it with: knoll job ls --node %s\n",
-					b.Name, res.Clone.Name, res.Clone.ID, dst.Name, res.Job.ID, apiclient.NodeRef(src))
+				say(cmd.OutOrStdout(), "Cloning %s to %s (%s) on node %s: job %s.\nFollow it with: knoll job ls --node %s\n",
+					b.Name, res.Clone.Name, res.Clone.ID, dst.Name, res.Job.ID, model.CommandArg(apiclient.NodeRef(src), "<ref>"))
 				return nil
 			}
 			jobs, detached, err := followJobs(ctx, cmd, c, src, []model.Job{res.Job}, waitTimeout)
@@ -152,7 +152,7 @@ entrances, routes or secrets, and not Delete when stopped: add --rm for that.`,
 			if clone.DeleteOnStop {
 				note += " It is deleted when it stops (Delete when stopped)."
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Clone %s (%s) %s on node %s, runtime %s, isolation %s. %s\n",
+			say(cmd.OutOrStdout(), "Clone %s (%s) %s on node %s, runtime %s, isolation %s. %s\n",
 				clone.Name, clone.ID, cloneStateVerb(clone.State), dst.Name, clone.Engine, clone.Isolation, note)
 			return nil
 		},
@@ -200,7 +200,7 @@ func problemCodes(ps []model.CloneProblem) []string {
 
 // problemLine is "<code>: <message>", with the next step when Knoll knows one.
 func problemLine(p model.CloneProblem, dst *model.NodeSummary) string {
-	line := p.Code + ": " + p.Message
+	line := visible(p.Code + ": " + p.Message)
 	next := ""
 	switch p.Code {
 	case model.CloneProblemImageMissing:
@@ -208,9 +208,9 @@ func problemLine(p model.CloneProblem, dst *model.NodeSummary) string {
 	case model.CloneProblemEngineNotReady:
 		next = "knoll node prepare"
 		if p.Engine != "" {
-			next += " --runtime " + p.Engine
+			next += " --runtime " + model.CommandArg(p.Engine, "<runtime>")
 		}
-		next += " --node " + apiclient.NodeRef(dst)
+		next += " --node " + model.CommandArg(apiclient.NodeRef(dst), "<ref>")
 	case model.CloneProblemArchMismatch:
 		next = "add --root-fs drop to copy only /home/knoll"
 	case model.CloneProblemNameTaken:
@@ -227,36 +227,36 @@ func problemLine(p model.CloneProblem, dst *model.NodeSummary) string {
 		next = "keep the den when it stops (knoll den set <den> --rm=false), then clone"
 	}
 	if next != "" {
-		line += "\n    Next: " + next
+		line += "\n    Next: " + visible(next)
 	}
 	return line
 }
 
 func printClonePlan(w io.Writer, src *model.NodeSummary, b *model.Den, dst *model.NodeSummary, p model.ClonePlan) {
-	fmt.Fprintf(w, "Clone %s (node %s) to %s on node %s, runtime %s, isolation %s.\n", b.Name, src.Name, p.Name, dst.Name, dash(p.Engine), dash(p.Isolation))
+	say(w, "Clone %s (node %s) to %s on node %s, runtime %s, isolation %s.\n", b.Name, src.Name, p.Name, dst.Name, dash(p.Engine), dash(p.Isolation))
 	if p.TransferBytes > 0 {
-		fmt.Fprintf(w, "  Copies about %s before compression.\n", formatBytes(p.TransferBytes))
+		say(w, "  Copies about %s before compression.\n", formatBytes(p.TransferBytes))
 	}
 	if p.DowntimeSec > 0 {
-		fmt.Fprintf(w, "  %s stops for about %d s.\n", b.Name, p.DowntimeSec)
+		say(w, "  %s stops for about %d s.\n", b.Name, p.DowntimeSec)
 	} else if len(p.Blockers) == 0 {
-		fmt.Fprintf(w, "  %s does not stop.\n", b.Name)
+		say(w, "  %s does not stop.\n", b.Name)
 	}
 	if len(p.Steps) > 0 {
-		fmt.Fprintf(w, "  Steps: %s\n", strings.Join(p.Steps, ", "))
+		say(w, "  Steps: %s\n", strings.Join(p.Steps, ", "))
 	}
 	for _, x := range p.Blockers {
-		fmt.Fprintf(w, "  Blocked: %s\n", problemLine(x, dst))
+		say(w, "  Blocked: %s\n", ownText(problemLine(x, dst)))
 	}
 	for _, x := range p.Warnings {
-		fmt.Fprintf(w, "  Note: %s\n", x.Message)
+		say(w, "  Note: %s\n", x.Message)
 	}
 }
 
 // prepareCloneImage gets the missing den image of a drop clone on node n, with progress.
 func prepareCloneImage(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, p model.CloneProblem, source string) error {
 	if !cli.json {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Preparing the %s image on runtime %s of node %s first...\n", p.Kind, p.Engine, n.Name)
+		say(cmd.ErrOrStderr(), "Preparing the %s image on runtime %s of node %s first...\n", p.Kind, p.Engine, n.Name)
 	}
 	preq := model.PrepareRequest{Images: []model.DenKind{p.Kind}, Source: source}
 	if p.Engine != n.DefaultEngine {

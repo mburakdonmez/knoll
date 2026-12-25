@@ -70,6 +70,9 @@ type DenUsage struct {
 	Notes           []MetricNote `json:"notes,omitempty"`
 }
 
+// Valid is Den.Valid for the den of u.
+func (u *DenUsage) Valid() bool { return ValidDenID(u.DenID) && ValidDenName(u.Name) }
+
 // EngineUsage is the share of one engine in NodeUsage.
 type EngineUsage struct {
 	ID         string  `json:"id"` // docker, builtin

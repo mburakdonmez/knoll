@@ -57,7 +57,7 @@ func (r *Runner) Get(ctx context.Context, id string) (model.Den, error) {
 }
 
 func (r *Runner) get(ctx context.Context, id string) (store.Record, error) {
-	if !ValidID(id) {
+	if !model.ValidDenID(id) {
 		return store.Record{}, notFound("no den %q on this node", id)
 	}
 	if rec, err := r.store.Get(ctx, id); err != nil {
@@ -495,7 +495,7 @@ func DeleteCheck(ctx context.Context) error {
 
 // deletable returns den id for a delete by the caller of ctx.
 func (r *Runner) deletable(ctx context.Context, id string) (store.Record, error) {
-	if !ValidID(id) {
+	if !model.ValidDenID(id) {
 		return store.Record{}, notFound("no den %q on this node", id)
 	}
 	rec, err := r.store.Get(ctx, id)

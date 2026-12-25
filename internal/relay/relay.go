@@ -613,6 +613,21 @@ func (rl *Relay) DetachLocal() {
 	}
 }
 
+// HostTeam is the team of the node of this relay process, or "" when it is in no team or
+// token is not a session or API token of this relay.
+func (rl *Relay) HostTeam(ctx context.Context, token string) string {
+	rl.mu.Lock()
+	key := rl.localKey
+	rl.mu.Unlock()
+	if key == nil || token == "" {
+		return ""
+	}
+	if _, err := rl.callerOf(ctx, token); err != nil {
+		return ""
+	}
+	return key.team
+}
+
 func (rl *Relay) bindLocal(ctx context.Context) error {
 	rl.mu.Lock()
 	n := rl.local

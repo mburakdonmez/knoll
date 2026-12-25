@@ -64,7 +64,7 @@ Ctrl-C stops the targets that did not start yet.`,
 				if cli.json {
 					return printJSON(out, plan)
 				}
-				fmt.Fprintln(out, "Nothing to upgrade.")
+				sayln(out, "Nothing to upgrade.")
 				return nil
 			}
 			if err := confirm(cmd, yes, fmt.Sprintf("Upgrade %s? Each relay restart drops its nodes for a few seconds. This machine restarts last.", plural(n, "target"))); err != nil {
@@ -124,14 +124,14 @@ func printUpgradePlan(w io.Writer, ts []model.UpgradeAllTarget) {
 	last := ""
 	for _, t := range ts {
 		if p := upgradeAllPhase(t); p != last {
-			fmt.Fprintf(w, "%s:\n", p)
+			say(w, "%s:\n", p)
 			last = p
 		}
 		if t.State == model.UpgradeAllSkipped {
-			fmt.Fprintf(w, "  %s: skipped. %s\n", targetName(t), t.Reason)
+			say(w, "  %s: skipped. %s\n", targetName(t), t.Reason)
 			continue
 		}
-		fmt.Fprintf(w, "  %s: %s -> %s\n", targetName(t), vVersion(t.From), vVersion(t.To))
+		say(w, "  %s: %s -> %s\n", targetName(t), vVersion(t.From), vVersion(t.To))
 	}
 }
 
@@ -158,11 +158,11 @@ func targetLine(t model.UpgradeAllTarget) string {
 func followUpgradeAll(ctx context.Context, c *apiclient.Client, run *model.UpgradeAll, log io.Writer) (*model.UpgradeAll, error) {
 	run, err := c.FollowUpgradeAll(ctx, run, upgradeAllPoll, func(t model.UpgradeAllTarget) {
 		if line := targetLine(t); line != "" {
-			fmt.Fprintln(log, line)
+			sayln(log, line)
 		}
 	})
 	if err != nil && ctx.Err() != nil {
-		fmt.Fprintln(log, "Canceling the targets that did not start")
+		sayln(log, "Canceling the targets that did not start")
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if r, cerr := c.CancelUpgradeAll(cctx); cerr == nil {
@@ -175,15 +175,15 @@ func followUpgradeAll(ctx context.Context, c *apiclient.Client, run *model.Upgra
 // upgradeAllSummary prints the end of a run: what upgraded, what was skipped and why, what failed. Failures exit 1.
 func upgradeAllSummary(w io.Writer, run *model.UpgradeAll) error {
 	done, failed := countState(run.Targets, model.UpgradeAllDone), countState(run.Targets, model.UpgradeAllFailed)
-	fmt.Fprintf(w, "Upgraded %d, skipped %d, failed %d, canceled %d.\n", done, countState(run.Targets, model.UpgradeAllSkipped), failed,
+	say(w, "Upgraded %d, skipped %d, failed %d, canceled %d.\n", done, countState(run.Targets, model.UpgradeAllSkipped), failed,
 		countState(run.Targets, model.UpgradeAllCanceled))
 	var names []string
 	for _, t := range run.Targets {
 		switch t.State {
 		case model.UpgradeAllSkipped:
-			fmt.Fprintf(w, "  Skipped %s: %s\n", targetName(t), t.Reason)
+			say(w, "  Skipped %s: %s\n", targetName(t), t.Reason)
 		case model.UpgradeAllFailed:
-			fmt.Fprintf(w, "  Failed %s: %s\n", targetName(t), t.Reason)
+			say(w, "  Failed %s: %s\n", targetName(t), t.Reason)
 			names = append(names, t.Name)
 		}
 	}

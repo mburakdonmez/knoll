@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -89,11 +88,10 @@ func (n *ruleNames) resource(s string) (string, error) {
 		}
 		return s, nil
 	case "node":
-		nodes, err := n.c.Nodes(n.ctx)
-		if err != nil {
+		if err := nodeArg(ref); err != nil {
 			return "", err
 		}
-		node, err := apiclient.SelectNode(nodes, ref)
+		node, err := n.c.ResolveNode(n.ctx, ref, apiclient.EffectSend)
 		if err != nil {
 			return "", err
 		}
@@ -103,15 +101,7 @@ func (n *ruleNames) resource(s string) (string, error) {
 		if !ok || nodeRef == "" || denRef == "" {
 			return "", fmt.Errorf("resource %q: write den:<node>/<den>", s)
 		}
-		nodes, err := n.c.Nodes(n.ctx)
-		if err != nil {
-			return "", err
-		}
-		node, err := apiclient.SelectNode(nodes, nodeRef)
-		if err != nil {
-			return "", err
-		}
-		b, err := n.c.ResolveDen(n.ctx, node.ID, denRef)
+		node, b, err := n.c.FindDen(n.ctx, nodeRef, denRef, apiclient.EffectSend)
 		if err != nil {
 			return "", err
 		}
@@ -193,12 +183,12 @@ Actions:   view, use, create, delete, manage (nodes and dens)
 				return printJSON(cmd.OutOrStdout(), rules)
 			}
 			names := &ruleNames{ctx: ctx, c: c, team: team}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tEFFECT\tACTIONS\tSUBJECT\tRESOURCE\tNOTE")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("ID\tEFFECT\tACTIONS\tSUBJECT\tRESOURCE\tNOTE")
 			for _, r := range rules {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Effect, strings.Join(r.Actions, ","), names.show(r.Subject), names.show(r.Resource), r.Note)
+				tw.row("%s\t%s\t%s\t%s\t%s\t%s", r.ID, r.Effect, strings.Join(r.Actions, ","), names.show(r.Subject), names.show(r.Resource), r.Note)
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	var subject, resource, allow, deny, note string
@@ -248,7 +238,7 @@ Actions:   view, use, create, delete, manage (nodes and dens)
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), r)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Added rule %s: %s %s %s on %s.\n", r.ID, r.Effect, names.show(r.Subject), strings.Join(r.Actions, ","), names.show(r.Resource))
+			say(cmd.OutOrStdout(), "Added rule %s: %s %s %s on %s.\n", r.ID, r.Effect, names.show(r.Subject), strings.Join(r.Actions, ","), names.show(r.Resource))
 			return nil
 		},
 	}
@@ -275,7 +265,7 @@ Actions:   view, use, create, delete, manage (nodes and dens)
 				if err := c.DeleteRule(ctx, team, id); err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", id, err))
 				} else if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Removed rule %s.\n", id)
+					say(cmd.OutOrStdout(), "Removed rule %s.\n", id)
 				}
 			}
 			return errors.Join(errs...)

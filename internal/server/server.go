@@ -5,6 +5,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -102,6 +103,7 @@ type Server struct {
 	closed     bool
 
 	updates  *update.Manager // nil without Config.Updates
+	proofs   relayProofs     // other URLs of the relays of links
 	releases *hubReleases    // nil without Config.Updates
 	inbox    hubInbox        // release files from the hub for an upgrade of this node
 	jobs     *jobs.Queue     // the node's job queue, shared by the runner and the updater
@@ -769,6 +771,66 @@ func (s *Server) Links() []model.NodeLink {
 		out = append(out, nl)
 	}
 	return out
+}
+
+// LinkOn implements hub.Backend: a saved link whose tunnel is connected now, or the node of the relay
+// in this process. A link stays saved after its relay removed the node, and then the node id is free there.
+func (s *Server) LinkOn(ctx context.Context, p profiles.Entry, team string) (string, hub.LinkProof) {
+	if team == "" {
+		return "", hub.NoProof
+	}
+	s.mu.Lock()
+	links, host := append([]StoredLink(nil), s.links...), s.host
+	s.mu.Unlock()
+	atProfile := func(u string) bool { return tunnel.SameRelay(u, p.RelayURL) }
+	links = slices.DeleteFunc(links, func(l StoredLink) bool {
+		st, ok := s.tunnels.Status(l.ID)
+		return l.TeamID != team || l.NodeID != s.nodeID || !ok || !st.Connected
+	})
+	for _, l := range links {
+		if atProfile(l.RelayURL) {
+			return l.ID, hub.ProofLinkURL
+		}
+	}
+	if host != nil && host.isAt(p.RelayURL) && host.relay.HostTeam(ctx, p.Session) == team {
+		return HostLinkID, hub.ProofLinkURL
+	}
+	for _, l := range links {
+		if s.proofs.confirmed(ctx, l, p.RelayURL) {
+			return l.ID, hub.ProofOtherURL
+		}
+	}
+	for _, l := range links {
+		if slices.ContainsFunc(l.PastURLs, atProfile) {
+			return l.ID, hub.ProofPastURL
+		}
+	}
+	return "", hub.NoProof
+}
+
+// isAt reports whether relayURL is the public URL of the relay, or its listener on loopback.
+// A server at another URL can have a token of this relay and is no proof.
+func (h *hostRelay) isAt(relayURL string) bool {
+	if h.cfg.Relay.PublicURL != "" && tunnel.SameRelay(relayURL, h.cfg.Relay.PublicURL) {
+		return true
+	}
+	norm, err := tunnel.NormalizeRelayURL(relayURL, true)
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(norm)
+	host, port, addrErr := net.SplitHostPort(h.addr)
+	if err != nil || addrErr != nil || u.Scheme != "http" || u.Path != "" || cmp.Or(u.Port(), "80") != port {
+		return false
+	}
+	at, listens := net.ParseIP(u.Hostname()), net.ParseIP(host)
+	switch {
+	case u.Hostname() == "localhost":
+		return listens.IsLoopback() || listens.IsUnspecified()
+	case listens.IsUnspecified():
+		return at.IsLoopback() && (at.To4() != nil || listens.To4() == nil)
+	}
+	return listens.IsLoopback() && listens.Equal(at)
 }
 
 // loadFileConfig reads config.json for reloadLinks. Tests replace it.

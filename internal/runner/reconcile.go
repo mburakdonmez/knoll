@@ -200,7 +200,7 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 // comes back as a local den: its container still has the label of its link.
 func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Container, engine, identity string) error {
 	id := c.Labels[backend.LabelDen]
-	if !ValidID(id) {
+	if !model.ValidDenID(id) {
 		return badRequest("invalid %s label %q", backend.LabelDen, id)
 	}
 	kind := model.DenKind(c.Labels[backend.LabelKind])
@@ -212,7 +212,7 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 		return err
 	}
 	name := c.Labels[backend.LabelName]
-	if !ValidName(name) {
+	if !model.ValidDenName(name) {
 		name = ""
 	}
 	if name != "" {

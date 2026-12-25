@@ -51,7 +51,7 @@ func keepPathChanged(cmd *cobra.Command) (bool, error) {
 		return false, errors.New("give --keep-path or --strip-prefix, not both: --strip-prefix=false is --keep-path")
 	}
 	if strip {
-		fmt.Fprintln(cmd.ErrOrStderr(), "Note: --strip-prefix is deprecated, use --keep-path (--strip-prefix=false is --keep-path).")
+		sayln(cmd.ErrOrStderr(), "Note: --strip-prefix is deprecated, use --keep-path (--strip-prefix=false is --keep-path).")
 	}
 	return keep || strip, nil
 }
@@ -131,7 +131,7 @@ func (f *exposeFlags) request(node string, b *model.Den, port int) (model.Entran
 		acc.Who = model.AccessUsers
 	}
 	if acc.Who == model.AccessPublic && f.yesPublic != b.Name {
-		return req, fmt.Errorf("a public route needs --yes-public %s (the den name): anyone on the internet can open it", b.Name)
+		return req, fmt.Errorf("a public route needs --yes-public %s (the den name): anyone on the internet can open it", model.CommandArg(b.Name, "<name>"))
 	}
 	req.Access = acc
 	o := &model.RouteOptions{StripPrefix: new(!f.keepPath), PathFallback: new(!f.noPathFallback), AddPrefix: f.addPrefix, HostHeader: f.hostHeader, OriginScheme: f.origin,
@@ -189,7 +189,7 @@ func (f *exposeFlags) portRequest(req model.EntranceRequest, b *model.Den) (mode
 		}
 		acc.Who = model.AccessPublic
 		if f.yesPublic != b.Name {
-			return req, fmt.Errorf("a relay port needs --yes-public %s (the den name): anyone on the internet can connect to it", b.Name)
+			return req, fmt.Errorf("a relay port needs --yes-public %s (the den name): anyone on the internet can connect to it", model.CommandArg(b.Name, "<name>"))
 		}
 	} else {
 		req.Kind, req.Name = model.EntranceConnect, f.connect
@@ -244,7 +244,7 @@ func denExposeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.EffectSend)
 			if err != nil {
 				return err
 			}
@@ -264,15 +264,15 @@ func denExposeCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			what := map[string]string{model.EntranceRoute: "Route", model.EntranceRelayPort: "Relay port", model.EntranceConnect: "Connect"}[e.Kind]
-			fmt.Fprintf(out, "%s %s -> %s:%d/%s (%s, %s, ref %s)\n", what, e.URL, b.Name, e.RemotePort, e.Protocol, e.Access.Who, e.Mode, e.Ref)
+			say(out, "%s %s -> %s:%d/%s (%s, %s, ref %s)\n", what, e.URL, b.Name, e.RemotePort, e.Protocol, e.Access.Who, e.Mode, e.Ref)
 			if e.Access != nil && e.Access.Link != "" {
-				fmt.Fprintf(out, "Secret link (shown one time): %s\n", e.Access.Link)
+				say(out, "Secret link (shown one time): %s\n", e.Access.Link)
 			}
 			if e.State != model.ForwardListening && e.Message != "" {
-				fmt.Fprintf(out, "  %s: %s\n", e.State, e.Message)
+				say(out, "  %s: %s\n", e.State, e.Message)
 			}
 			if f.persist {
-				fmt.Fprintln(out, "The relay keeps it. Remove it with `knoll den forwards rm "+e.Ref+"`.")
+				say(out, "The relay keeps it. Remove it with `knoll den forwards rm %s`.\n", model.CommandArg(e.Ref, "<ref>"))
 				return nil
 			}
 			done, err := c.HoldEntrance(ctx, e)
@@ -280,7 +280,7 @@ func denExposeCmd() *cobra.Command {
 				_ = c.RemoveEntrance(ctx, e.Ref)
 				return err
 			}
-			fmt.Fprintln(out, "Ctrl-C stops it.")
+			sayln(out, "Ctrl-C stops it.")
 			select {
 			case <-ctx.Done():
 				<-done

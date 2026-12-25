@@ -17,7 +17,7 @@ import (
 
 type createEntranceInput struct {
 	Kind           string              `json:"kind" jsonschema:"Entrance kind. route: an HTTP route of the relay at https://<route address>/f/<team>/<name>/. relay_port: a public TCP or UDP port of the relay. connect: team members open it with knoll connect <team>/<name>. den: the port opens inside another den (listen_den)."`
-	Node           string              `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node           string              `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den            string              `json:"den" jsonschema:"Den id or name."`
 	Port           int                 `json:"port" jsonschema:"Port of the app in the den, 1-65535 (TCP for a route). It is enabled when needed."`
 	Name           string              `json:"name,omitempty" jsonschema:"Name of the entrance (in the route URL, or in knoll connect <team>/<name>): 1 to 40 characters of a-z, 0-9 and -. Unique in the team. Required for route and connect; relay_port default port-<relay port>; not for den."`
@@ -116,7 +116,7 @@ func registerEntrances(s *sdk.Server, src ClientSource) {
 
 func createEntrance(ctx context.Context, t *apiclient.Target, in createEntranceInput) (*sdk.CallToolResult, any, error) {
 	c := t.Client
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -170,7 +170,7 @@ func createDenEntrance(ctx context.Context, t *apiclient.Target, n *model.NodeSu
 	if in.ListenDen == "" {
 		return nil, nil, errors.New("listen_den is required for kind den: the den in which the port opens")
 	}
-	ln, lb, err := c.FindDen(ctx, in.ListenNode, in.ListenDen)
+	ln, lb, err := c.FindDen(ctx, in.ListenNode, in.ListenDen, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}

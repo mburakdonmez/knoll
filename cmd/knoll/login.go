@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -172,14 +171,14 @@ func runLogin(ctx context.Context, cmd *cobra.Command, o loginOptions) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(errOut, "To sign in, open this link in a browser where you are signed in to %s:\n\n  %s\n\n", relay, d.VerificationURIComplete)
-		fmt.Fprintf(errOut, "Make sure that the page shows the code %s. The link expires in %d minutes.\n", d.UserCode, max(d.ExpiresIn/60, 1))
+		say(errOut, "To sign in, open this link in a browser where you are signed in to %s:\n\n  %s\n\n", relay, d.VerificationURIComplete)
+		say(errOut, "Make sure that the page shows the code %s. The link expires in %d minutes.\n", d.UserCode, max(d.ExpiresIn/60, 1))
 		if o.open {
 			if err := openBrowser(d.VerificationURIComplete); err != nil {
-				fmt.Fprintln(errOut, "warning:", err)
+				sayln(errOut, "warning:", err)
 			}
 		}
-		fmt.Fprintln(errOut, "Waiting for the confirmation...")
+		sayln(errOut, "Waiting for the confirmation...")
 		if sess, err = c.DeviceWait(ctx, d); err != nil {
 			return err
 		}
@@ -235,7 +234,7 @@ func runLogin(ctx context.Context, cmd *cobra.Command, o loginOptions) error {
 	if me.Team != nil {
 		team = me.Team.Name
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Signed in to %s as %s.\nProfile: %s (current)\nTeam:    %s\n", relay, me.User.Email, name, team)
+	say(cmd.OutOrStdout(), "Signed in to %s as %s.\nProfile: %s (current)\nTeam:    %s\n", relay, me.User.Email, name, team)
 	return nil
 }
 
@@ -425,17 +424,17 @@ func printKeptLinks(cmd *cobra.Command, names []string) error {
 	w := cmd.ErrOrStderr()
 	links, err := server.ReadLinks(home)
 	if err != nil {
-		fmt.Fprintf(w, "No running `knoll serve` answered, so all node links and their dens stay. Knoll cannot read the node links of this machine: %v\n", err)
+		say(w, "No running `knoll serve` answered, so all node links and their dens stay. Knoll cannot read the node links of this machine: %v\n", err)
 		return nil
 	}
 	if links = linksOf(links, names); len(links) == 0 {
 		return nil
 	}
-	fmt.Fprintln(w, "No running `knoll serve` answered, so these node links and their dens stay:")
+	sayln(w, "No running `knoll serve` answered, so these node links and their dens stay:")
 	for _, l := range links {
-		fmt.Fprintln(w, "  "+profileLinkName(l))
+		sayln(w, "  "+profileLinkName(l))
 	}
-	fmt.Fprintln(w, "To remove a link and DELETE its dens, run `knoll link rm <link id>`.")
+	sayln(w, "To remove a link and DELETE its dens, run `knoll link rm <link id>`.")
 	return nil
 }
 
@@ -545,10 +544,10 @@ An API token profile is only removed: revoke the token with "knoll token rm".`,
 				}
 			} else {
 				for _, n := range done {
-					fmt.Fprintf(cmd.OutOrStdout(), "Signed out of %s.\n", visible(n))
+					say(cmd.OutOrStdout(), "Signed out of %s.\n", n)
 				}
 				if len(targets) == 0 {
-					fmt.Fprintln(cmd.OutOrStdout(), "No profiles.")
+					sayln(cmd.OutOrStdout(), "No profiles.")
 				}
 			}
 			return errors.Join(errs...)
@@ -612,15 +611,15 @@ func profileCommand() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), list)
 			}
 			if len(list) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No profiles. Sign in with `knoll login --relay <url>`.")
+				sayln(cmd.OutOrStdout(), "No profiles. Sign in with `knoll login --relay <url>`.")
 				return nil
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			head := "CURRENT\tNAME\tRELAY\tUSER\tTEAM\tEXPIRES"
+			tw := newTable(cmd.OutOrStdout())
+			head := []string{"CURRENT", "NAME", "RELAY", "USER", "TEAM", "EXPIRES"}
 			if check {
-				head += "\tVALID"
+				head = append(head, "VALID")
 			}
-			fmt.Fprintln(tw, head)
+			tw.cells(head...)
 			for _, p := range list {
 				cur := ""
 				if p.Current {
@@ -630,13 +629,13 @@ func profileCommand() *cobra.Command {
 				if !p.ExpiresAt.IsZero() {
 					exp = p.ExpiresAt.Local().Format("2006-01-02")
 				}
-				line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", cur, p.Name, p.RelayURL, p.User.Email, dash(p.Team), exp)
+				cells := []string{cur, p.Name, p.RelayURL, p.User.Email, dash(p.Team), exp}
 				if check {
-					line += fmt.Sprintf("\t%v", p.Valid)
+					cells = append(cells, strconv.FormatBool(p.Valid))
 				}
-				fmt.Fprintln(tw, line)
+				tw.cells(cells...)
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	ls.Flags().BoolVar(&check, "check", false, "ask each relay whether the session still works")
@@ -660,7 +659,7 @@ func profileCommand() *cobra.Command {
 				}
 				return printJSON(cmd.OutOrStdout(), p.Profile)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Current profile: %s\n", args[0])
+			say(cmd.OutOrStdout(), "Current profile: %s\n", args[0])
 			return nil
 		},
 	}
@@ -698,27 +697,27 @@ func profileCommand() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), out)
 			}
 			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "Profile: %s", prof.Name)
+			say(w, "Profile: %s", prof.Name)
 			if prof.Current {
-				fmt.Fprint(w, " (current)")
+				say(w, " (current)")
 			}
-			fmt.Fprintf(w, "\nRelay:   %s\nUser:    %s\n", prof.RelayURL, prof.User.Email)
+			say(w, "\nRelay:   %s\nUser:    %s\n", prof.RelayURL, prof.User.Email)
 			if strings.HasPrefix(p.Session, "wt_") {
-				fmt.Fprintln(w, "Auth:    API token")
+				sayln(w, "Auth:    API token")
 			} else if !prof.ExpiresAt.IsZero() {
-				fmt.Fprintf(w, "Expires: %s\n", prof.ExpiresAt.Local().Format(time.RFC1123))
+				say(w, "Expires: %s\n", prof.ExpiresAt.Local().Format(time.RFC1123))
 			}
 			if meErr != nil {
-				fmt.Fprintf(w, "Session: not valid (%v). Sign in again with `knoll login --profile %s`.\n", meErr, prof.Name)
+				say(w, "Session: not valid (%v). Sign in again with `knoll login --profile %s`.\n", meErr, model.CommandArg(prof.Name, "<profile>"))
 				return nil
 			}
-			fmt.Fprintln(w, "Teams:")
+			sayln(w, "Teams:")
 			for _, tm := range me.Teams {
 				mark := " "
 				if tm.ID == prof.Team || (prof.Team == "" && me.Team != nil && me.Team.ID == tm.ID) {
 					mark = "*"
 				}
-				fmt.Fprintf(w, "  %s %s (%s), role %s\n", mark, tm.Name, tm.Slug, tm.Role)
+				say(w, "  %s %s (%s), role %s\n", mark, tm.Name, tm.Slug, tm.Role)
 			}
 			return nil
 		},
@@ -746,7 +745,7 @@ func profileCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"from": args[0], "to": args[1]})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Renamed profile %s to %s.\n", args[0], args[1])
+			say(cmd.OutOrStdout(), "Renamed profile %s to %s.\n", args[0], args[1])
 			return nil
 		},
 	}
@@ -788,7 +787,7 @@ func profileCommand() *cobra.Command {
 					continue
 				}
 				if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Removed profile %s.\n", visible(p.Name))
+					say(cmd.OutOrStdout(), "Removed profile %s.\n", p.Name)
 				}
 			}
 			return errors.Join(errs...)
@@ -820,11 +819,11 @@ func loginTokenCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			command := fmt.Sprintf("knoll login --relay %s --token %s", c.BaseURL(), lt.Token)
+			command := fmt.Sprintf("knoll login --relay %s --token %s", c.BaseURL(), model.CommandArg(lt.Token, "<token>"))
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]any{"token": lt.Token, "expires_at": lt.ExpiresAt, "command": command})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s\n\nOn the other machine, run this before %s:\n  %s\n",
+			say(cmd.OutOrStdout(), "%s\n\nOn the other machine, run this before %s:\n  %s\n",
 				lt.Token, lt.ExpiresAt.Local().Format(time.Kitchen), command)
 			return nil
 		},

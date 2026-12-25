@@ -117,6 +117,23 @@ describe('Dens page', () => {
     expect(err.textContent).toContain('node is offline')
   })
 
+  it('links the error of a profile to Profiles, and tells a den that is not valid from a node that is down', async () => {
+    const list: DenList = {
+      dens: LIST.dens,
+      errors: [
+        { node_ref: 'home', node_name: 'profile home', error: 'session expired', profile: 'home' },
+        { node_ref: GPU.ref, node_name: 'gpu', error: 'the node sent a den that is not valid', listed: true },
+      ],
+    }
+    app('/dens', { 'GET /api/v1/dens': () => json(200, list) })
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    const [home, gpu] = screen.getAllByTestId('node-error')
+    expect(within(home).getByRole('link', { name: 'profile home' }).getAttribute('href')).toBe('/profiles')
+    expect(home.textContent).toContain('Unreachable')
+    expect(within(gpu).getByRole('link', { name: 'gpu' }).getAttribute('href')).toBe('/nodes/w%3At1%3Ag1')
+    expect(gpu.textContent).not.toContain('Unreachable')
+  })
+
   it('filters by search, node, team, state, kind and tag, and keeps the filters in the address', async () => {
     app('/dens')
     await waitFor(() => expect(rows()).toHaveLength(3))

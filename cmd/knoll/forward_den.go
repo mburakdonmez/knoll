@@ -22,7 +22,7 @@ func forwardInto(ctx context.Context, cmd *cobra.Command, t *apiclient.Target, n
 	if !t.LocalForwards(ctx) || !c.HasEntrances(ctx) {
 		return errIntoNeedsHub
 	}
-	ln, lb, err := c.FindDen(ctx, intoNode, into)
+	ln, lb, err := c.FindDen(ctx, intoNode, into, apiclient.EffectSend)
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,8 @@ func (h *denEntrancer) run(ctx context.Context, specs []forwardSpec, bind string
 		if err != nil {
 			h.stop()
 			if free, ok := apiclient.IsPortInUse(err); ok && free != 0 {
-				return fmt.Errorf("%w. Try `knoll den forward %s %d:%d%s --into %s`", err, h.den.Name, s.remote, free, protoSuffix(s.proto), h.into.Name)
+				return fmt.Errorf("%w. Try `knoll den forward %s %d:%d%s --into %s`", err, model.CommandArg(h.den.Name, h.den.ID), s.remote, free, protoSuffix(s.proto),
+					model.CommandArg(h.into.Name, h.into.ID))
 			}
 			return err
 		}
@@ -107,16 +108,16 @@ func (h *denEntrancer) run(ctx context.Context, specs []forwardSpec, bind string
 				return err
 			}
 		}
-		fmt.Fprintf(h.out, "Forwarding %s\n", h.line(*e))
+		say(h.out, "Forwarding %s\n", h.line(*e))
 		if e.State != model.ForwardListening && e.Message != "" {
-			fmt.Fprintf(h.out, "  %s: %s\n", e.State, e.Message)
+			say(h.out, "  %s: %s\n", e.State, e.Message)
 		}
 	}
 	if persist {
-		fmt.Fprintln(h.out, "The node keeps it, also after a restart. Stop it with `knoll den forwards stop <ref>`.")
+		sayln(h.out, "The node keeps it, also after a restart. Stop it with `knoll den forwards stop <ref>`.")
 		return nil
 	}
-	fmt.Fprintln(h.out, "The Knoll UI shows it. Ctrl-C stops it.")
+	sayln(h.out, "The Knoll UI shows it. Ctrl-C stops it.")
 	err := h.watch(ctx, func(ctx context.Context) (int, error) {
 		return eachForward(&h.items, func(i *heldEntrance) (bool, error) { return h.check(ctx, i) })
 	})
@@ -160,7 +161,7 @@ func (h *denEntrancer) check(ctx context.Context, i *heldEntrance) (keep bool, e
 		if h.cut(ctx, i) {
 			return true, h.renew(ctx, i)
 		}
-		fmt.Fprintf(h.out, "%s: the entrance is gone (somebody stopped or removed it, or a den is gone)\n", h.label(i.Entrance))
+		say(h.out, "%s: the entrance is gone (somebody stopped or removed it, or a den is gone)\n", h.label(i.Entrance))
 		return false, nil
 	}
 	return true, err
@@ -172,20 +173,20 @@ func (h *denEntrancer) show(ctx context.Context, i *heldEntrance, prev model.Ent
 	e, label := i.Entrance, h.label(i.Entrance)
 	switch {
 	case e.Mode == model.ForwardPersistent:
-		fmt.Fprintf(h.out, "%s: now persistent, the node keeps it\n", label)
+		say(h.out, "%s: now persistent, the node keeps it\n", label)
 		return false
 	case e.State == model.ForwardDisabled || e.State == model.ForwardError || e.State == model.ForwardStopped:
-		fmt.Fprintf(h.out, "%s: %s: stopped\n", label, dash(e.Message))
+		say(h.out, "%s: %s: stopped\n", label, dash(e.Message))
 		_, _ = limited(ctx, &h.hubSession, theNode, forwardReadLimit, func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, h.client().RemoveEntrance(ctx, i.Ref)
 		})
 		return false
 	case e.State != prev.State:
-		fmt.Fprintf(h.out, "%s: %s%s\n", label, e.State, suffix(e.Message))
+		say(h.out, "%s: %s%s\n", label, e.State, suffix(e.Message))
 	case e.Protocol == model.PortProtocolUDP && (e.Flows != prev.Flows || e.BytesIn+e.BytesOut != prev.BytesIn+prev.BytesOut && e.Flows > 0):
-		fmt.Fprintf(h.out, "%s: %s, %s in, %s out\n", label, plural(e.Flows, "flow"), bytesLabel(e.BytesIn), bytesLabel(e.BytesOut))
+		say(h.out, "%s: %s, %s in, %s out\n", label, plural(e.Flows, "flow"), bytesLabel(e.BytesIn), bytesLabel(e.BytesOut))
 	case e.Connections != prev.Connections || (e.BytesIn+e.BytesOut != prev.BytesIn+prev.BytesOut && e.Connections > 0):
-		fmt.Fprintf(h.out, "%s: %s, %s in, %s out\n", label, plural(e.Connections, "connection"), bytesLabel(e.BytesIn), bytesLabel(e.BytesOut))
+		say(h.out, "%s: %s, %s in, %s out\n", label, plural(e.Connections, "connection"), bytesLabel(e.BytesIn), bytesLabel(e.BytesOut))
 	}
 	return true
 }
@@ -229,7 +230,7 @@ func (h *denEntrancer) renew(ctx context.Context, i *heldEntrance) error {
 	}
 	i.set(*e)
 	i.lost, i.unsure, h.renewed = false, false, true
-	fmt.Fprintf(h.out, "Forwarding again %s\n", h.line(*e))
+	say(h.out, "Forwarding again %s\n", h.line(*e))
 	return nil
 }
 
@@ -315,6 +316,6 @@ func (h *denEntrancer) stop() {
 				continue
 			}
 		}
-		fmt.Fprintf(h.out, "Stopped %s\n", h.label(i.Entrance))
+		say(h.out, "Stopped %s\n", h.label(i.Entrance))
 	}
 }

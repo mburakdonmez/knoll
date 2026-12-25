@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -42,12 +41,12 @@ func printSecretsStatus(w io.Writer, s *model.SecretsStoreStatus) {
 	if s.SettingStored {
 		from = "stored on the relay; the flag is " + dash(s.SettingFlag)
 	}
-	fmt.Fprintf(w, "Enabled:  %v\nStore:    %s (setting %s, %s)\nHealth:   %s\n", s.Enabled, dash(s.Store), dash(s.Setting), from, dash(s.Health))
+	say(w, "Enabled:  %v\nStore:    %s (setting %s, %s)\nHealth:   %s\n", s.Enabled, dash(s.Store), dash(s.Setting), from, dash(s.Health))
 	if s.Location != "" {
-		fmt.Fprintf(w, "Where:    %s\n", s.Location)
+		say(w, "Where:    %s\n", s.Location)
 	}
 	if s.Detail != "" && s.Detail != "The master key is in "+s.Location+"." {
-		fmt.Fprintf(w, "Detail:   %s\n", s.Detail)
+		say(w, "Detail:   %s\n", s.Detail)
 	}
 	day := func(t *time.Time, none string) string {
 		if t == nil {
@@ -59,10 +58,10 @@ func printSecretsStatus(w io.Writer, s *model.SecretsStoreStatus) {
 	if made == nil {
 		made = s.Created
 	}
-	fmt.Fprintf(w, "Key:      %s (%d in the ring, made %s, last rotation %s)\nSecrets:  %d (%d versions)\n",
+	say(w, "Key:      %s (%d in the ring, made %s, last rotation %s)\nSecrets:  %d (%d versions)\n",
 		dash(s.KeyID), s.Keys, day(made, "-"), day(s.Rotated, "never"), s.Secrets, s.Versions)
 	if s.Warning != "" {
-		fmt.Fprintf(w, "\nWARNING: %s\n", s.Warning)
+		say(w, "\nWARNING: %s\n", s.Warning)
 	}
 }
 
@@ -89,17 +88,17 @@ func readPassphrase(cmd *cobra.Command, file, label string, confirm bool) ([]byt
 		}
 	} else {
 		fd := int(cmd.InOrStdin().(*os.File).Fd())
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s (hidden): ", label)
+		say(cmd.ErrOrStderr(), "%s (hidden): ", label)
 		var err error
 		p, err = term.ReadPassword(fd)
-		fmt.Fprintln(cmd.ErrOrStderr())
+		sayln(cmd.ErrOrStderr())
 		if err != nil {
 			return nil, fmt.Errorf("read the passphrase: %w", err)
 		}
 		if confirm {
 			fmt.Fprint(cmd.ErrOrStderr(), "Type the passphrase again: ")
 			again, err := term.ReadPassword(fd)
-			fmt.Fprintln(cmd.ErrOrStderr())
+			sayln(cmd.ErrOrStderr())
 			if err != nil {
 				clear(p)
 				return nil, fmt.Errorf("read the passphrase: %w", err)
@@ -163,7 +162,7 @@ Old backups do not open the secrets after this. Make a new backup with export-ba
 				if cli.json {
 					return printJSON(cmd.OutOrStdout(), s)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "The master key is now %s. Make a new backup: knoll admin secrets export-backup --out <file>\n", s.KeyID)
+				say(cmd.OutOrStdout(), "The master key is now %s. Make a new backup: knoll admin secrets export-backup --out <file>\n", s.KeyID)
 				return nil
 			})(cmd, args)
 		},
@@ -246,7 +245,7 @@ The prompt asks for the passphrase twice. --passphrase-file reads it from the fi
 				if err := f.Close(); err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Wrote the backup of %d master key(s) to %s.\n%s\n", len(b.KeyIDs), out, backupWarning)
+				say(cmd.OutOrStdout(), "Wrote the backup of %d master key(s) to %s.\n%s\n", len(b.KeyIDs), out, backupWarning)
 				return nil
 			})(cmd, args)
 		},
@@ -285,7 +284,7 @@ for example on a new host with a copy of relay.db. The relay checks that the bac
 				if cli.json {
 					return printJSON(cmd.OutOrStdout(), s)
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), "Imported the backup.")
+				sayln(cmd.OutOrStdout(), "Imported the backup.")
 				printSecretsStatus(cmd.OutOrStdout(), s)
 				return nil
 			})(cmd, args)
@@ -337,8 +336,8 @@ func adminSecretsStoresCmd() *cobra.Command {
 				return err
 			}
 			w := cmd.OutOrStdout()
-			tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "STORE\tIN USE\tAVAILABLE\tNOTE")
+			tw := newTable(w)
+			tw.row("STORE\tIN USE\tAVAILABLE\tNOTE")
 			for _, o := range list.Stores {
 				use, avail, note := "", "yes", o.Note
 				if st.Setting == o.Kind || st.Setting != "auto" && o.Kind == st.Store {
@@ -347,14 +346,14 @@ func adminSecretsStoresCmd() *cobra.Command {
 				if !o.Available {
 					avail, note = "no", o.Reason
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", o.Kind, dash(use), avail, note)
+				tw.row("%s\t%s\t%s\t%s", o.Kind, dash(use), avail, note)
 			}
-			if err := tw.Flush(); err != nil {
+			if err := tw.flush(); err != nil {
 				return err
 			}
 			for _, o := range list.Stores {
 				if o.HostSteps != nil {
-					fmt.Fprintf(w, "\n%s: %s\n%s\n", o.Kind, o.HostSteps.Text, o.HostSteps.Commands)
+					say(w, "\n%s: %s\n%s\n", o.Kind, ownText(o.HostSteps.Text), ownText(o.HostSteps.Commands))
 				}
 			}
 			return nil
@@ -412,7 +411,7 @@ until an operator unlocks them (knoll admin secrets unlock).`,
 			}
 			if !opt.Available {
 				if opt.HostSteps != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "%s\n%s\n\n", opt.HostSteps.Text, opt.HostSteps.Commands)
+					say(cmd.ErrOrStderr(), "%s\n%s\n\n", ownText(opt.HostSteps.Text), ownText(opt.HostSteps.Commands))
 				}
 				return fmt.Errorf("the %s store does not work on the relay host: %s", kind, opt.Reason)
 			}
@@ -481,7 +480,7 @@ The passphrase comes from the terminal (hidden), the first line of --passphrase-
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), s)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Unlocked.")
+			sayln(cmd.OutOrStdout(), "Unlocked.")
 			printSecretsStatus(cmd.OutOrStdout(), s)
 			return nil
 		}),
@@ -508,7 +507,7 @@ func adminSecretsLockCmd() *cobra.Command {
 				if cli.json {
 					return printJSON(cmd.OutOrStdout(), s)
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), "Locked. Unlock with: knoll admin secrets unlock")
+				sayln(cmd.OutOrStdout(), "Locked. Unlock with: knoll admin secrets unlock")
 				return nil
 			})(cmd, args)
 		},

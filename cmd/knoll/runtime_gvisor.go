@@ -44,7 +44,7 @@ func runtimeGVisorCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, err := c.ResolveNode(ctx, cli.node)
+			n, err := c.ResolveNode(ctx, cli.node, apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -100,7 +100,7 @@ func runtimeGVisorCmd() *cobra.Command {
 			if jobs[0].State != model.JobDone {
 				return fmt.Errorf("%s %s: %s", jobs[0].Title, jobs[0].State, jobs[0].Error)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s on node %s: done.\n", jobs[0].Title, n.Name)
+			say(cmd.OutOrStdout(), "%s on node %s: done.\n", jobs[0].Title, n.Name)
 			return nil
 		},
 	}
@@ -155,7 +155,7 @@ func runtimeIsolationCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, err := c.ResolveNode(ctx, cli.node)
+			n, err := c.ResolveNode(ctx, cli.node, apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -166,7 +166,7 @@ func runtimeIsolationCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), e)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Runtime %s on node %s: new dens use %s.\n", e.ID, n.Name, dash(e.DefaultIsolation))
+			say(cmd.OutOrStdout(), "Runtime %s on node %s: new dens use %s.\n", e.ID, n.Name, dash(e.DefaultIsolation))
 			return nil
 		},
 	}
@@ -175,9 +175,9 @@ func runtimeIsolationCmd() *cobra.Command {
 // printEngineExtras prints the default isolation and the gVisor state of an engine.
 func printEngineExtras(out io.Writer, e model.Engine) {
 	if e.DefaultIsolation != "" {
-		fmt.Fprintf(out, "  default isolation: %s\n", e.DefaultIsolation)
+		say(out, "  default isolation: %s\n", e.DefaultIsolation)
 	}
 	if e.GVisor != nil {
-		fmt.Fprintf(out, "  gvisor: %s\n", gvisorText(e.GVisor))
+		say(out, "  gvisor: %s\n", gvisorText(e.GVisor))
 	}
 }

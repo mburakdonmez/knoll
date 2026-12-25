@@ -69,7 +69,7 @@ func (r *Runner) setLogLink(id, link string) {
 // ActivityScope checks that the caller of ctx may see the log of den id,
 // also after the den is deleted. It returns the den name.
 func (r *Runner) ActivityScope(ctx context.Context, id string) (string, error) {
-	if !ValidID(id) {
+	if !model.ValidDenID(id) {
 		return "", notFound("no den %q on this node", id)
 	}
 	if !r.act.Known(id) {

@@ -79,6 +79,30 @@ Today, the relay ends the HTTPS connection and sends the call through the tunnel
 
 So use a relay that you run yourself, or a relay whose operator you trust. On one machine without a relay, no traffic leaves the machine.
 
+### Which node a command uses
+
+A node of a team tells the relay which dens it has, with their ids, names and errors. Knoll checks the format of the den ids and den names before a command uses a den. These rules select the den, the node and the team, and show the text:
+
+- Knoll uses only dens whose id and name have the format that Knoll makes. The relay, the hub, the CLI and the MCP tools check this.
+- If Knoll finds a den id or name on two nodes, the command stops and lists the nodes.
+- If Knoll finds more than one team id for a slug or a name in `--team`, the command stops and lists the teams. `--profile` limits the search to one profile.
+- In the commands for nodes and dens, with `knoll serve`, a `--team` value in the form of a team id is only an id.
+- When a node or a relay did not answer, a command that deletes, sends data or opens the network does not go on with a den name alone. For data and the network, a den on this computer gives a warning instead. See [How Knoll finds a den or a node](cli.md#how-knoll-finds-a-den-or-a-node).
+- The local hub shows a node of a relay as this computer only while a link of this computer with the same team id is connected, or when the relay runs in the same process.
+- When a den, node or team is not clear, the message shows the names of others in quotes and cuts long names.
+- The CLI prints control characters in text of others as escapes. See [Text from other machines](cli.md#text-from-other-machines).
+- In a command that Knoll proposes, the names, ids and refs of others have only plain characters.
+
+If a den of this computer shows without its team, make sure that the link is connected (`knoll link ls`), and use the same relay URL in the profile and in the link. If the two URLs must be different, use the `--public-url` of the relay in the profile. On the computer that runs the relay, use the `--public-url`, or a loopback address (`localhost`, `127.0.0.1`) with the port of the relay.
+
+#### Use Knoll safely
+
+- In scripts, use `--node <ref>` with the full ref from `knoll node ls`, together with the den id.
+- Use `--profile` with `--team` when you have profiles on several relays.
+- Add only nodes whose owners you trust to a team, and sign in only to relays that you trust. The owner of a node sees and controls the dens on it: the files, the input, the secrets and the results of your commands.
+- Read a command from a message before you run it.
+- Update the CLI, `knoll serve` and the relay together, and restart `knoll serve`.
+
 ## Activity log
 
 - The node logs the actions in each den ([activity](activity.md)). The relay sets the user, the email, the API token name, the source IP and a request id of each call. The client and agent names come from the client, and nobody checks them.

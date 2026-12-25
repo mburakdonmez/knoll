@@ -166,7 +166,7 @@ func (c *Client) PutDenSecrets(ctx context.Context, node, id string, refs []mode
 	if refs == nil {
 		refs = []model.SecretRef{}
 	}
-	return one[model.Den](ctx, c, http.MethodPut, denPath(node, id)+"/secrets", model.DenSecretsRequest{Secrets: refs})
+	return c.oneDen(ctx, http.MethodPut, denPath(node, id)+"/secrets", model.DenSecretsRequest{Secrets: refs})
 }
 
 // UseSecretInDen puts one team secret into a running den: the den

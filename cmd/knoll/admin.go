@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -59,8 +61,8 @@ func adminUsersCmd() *cobra.Command {
 		if cli.json {
 			return printJSON(cmd.OutOrStdout(), users)
 		}
-		tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tEMAIL\tNAME\tSTATE\tOPERATOR\tTEAMS\tLAST SEEN\tCREATED")
+		tw := newTable(cmd.OutOrStdout())
+		tw.row("ID\tEMAIL\tNAME\tSTATE\tOPERATOR\tTEAMS\tLAST SEEN\tCREATED")
 		for _, u := range users {
 			state, op, seen := "active", "", "-"
 			if u.Disabled {
@@ -72,9 +74,9 @@ func adminUsersCmd() *cobra.Command {
 			if u.LastSeenAt != nil {
 				seen = age(*u.LastSeenAt)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", u.User.ID, u.User.Email, dash(u.User.Name), state, dash(op), u.Teams, seen, age(u.User.CreatedAt))
+			tw.row("%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s", u.User.ID, u.User.Email, dash(u.User.Name), state, dash(op), u.Teams, seen, age(u.User.CreatedAt))
 		}
-		return tw.Flush()
+		return tw.flush()
 	})
 	list.Aliases = []string{"list"}
 	return adminParent("users", "List every user, or add, delete or reset one", list, adminUserCreateCmd(), adminUserDeleteCmd(), adminUserResetCmd())
@@ -114,10 +116,10 @@ func printLoginLink(cmd *cobra.Command, l *model.AdminLoginLink, verb string) er
 	}
 	w := cmd.OutOrStdout()
 	if l.User != nil {
-		fmt.Fprintf(w, "%s %s (id %s).\n", verb, l.User.User.Email, l.User.User.ID)
+		say(w, "%s %s (id %s).\n", verb, l.User.User.Email, l.User.User.ID)
 	}
-	fmt.Fprintf(w, "Login link (one use, valid until %s):\n%s\n", l.ExpiresAt.Local().Format("2006-01-02 15:04"), l.LoginLink)
-	fmt.Fprintln(w, "Send the link to the user. The user sets a password after the sign-in.")
+	say(w, "Login link (one use, valid until %s):\n%s\n", l.ExpiresAt.Local().Format("2006-01-02 15:04"), l.LoginLink)
+	sayln(w, "Send the link to the user. The user sets a password after the sign-in.")
 	return nil
 }
 
@@ -156,7 +158,7 @@ func adminUserDeleteCmd() *cobra.Command {
 			if err := c.AdminDeleteUser(ctx, d.User.ID); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted %s.\n", d.User.Email)
+			say(cmd.OutOrStdout(), "Deleted %s.\n", d.User.Email)
 			return nil
 		})
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
@@ -197,7 +199,7 @@ func adminSetDisabled(verb string, disabled bool) *cobra.Command {
 		if cli.json {
 			return printJSON(cmd.OutOrStdout(), u)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s: disabled=%v\n", u.User.Email, u.Disabled)
+		say(cmd.OutOrStdout(), "%s: disabled=%v\n", u.User.Email, u.Disabled)
 		return nil
 	})
 }
@@ -229,28 +231,28 @@ func adminTeamsCmd() *cobra.Command {
 			return printJSON(cmd.OutOrStdout(), teams)
 		}
 		plans := len(teams) > 0 && teams[0].Plan.On()
-		tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+		tw := newTable(cmd.OutOrStdout())
 		if plans {
-			fmt.Fprintln(tw, "ID\tSLUG\tNAME\tOWNERS\tPLAN\tSEATS\tMEMBERS\tNODES\tDENS\tLIMITS")
+			tw.row("ID\tSLUG\tNAME\tOWNERS\tPLAN\tSEATS\tMEMBERS\tNODES\tDENS\tLIMITS")
 		} else {
-			fmt.Fprintln(tw, "ID\tSLUG\tNAME\tOWNERS\tMEMBERS\tNODES\tDENS\tLIMITS")
+			tw.row("ID\tSLUG\tNAME\tOWNERS\tMEMBERS\tNODES\tDENS\tLIMITS")
 		}
 		for _, t := range teams {
 			owners := make([]string, 0, len(t.Owners))
 			for _, o := range t.Owners {
 				owners = append(owners, o.Email)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t", t.ID, t.Slug, t.Name, dash(strings.Join(owners, ",")))
-			if plans {
-				fmt.Fprintf(tw, "%s\t%d\t", t.Plan.Name, t.Plan.PaidSeats)
-			}
 			limits := "default"
 			if t.EntranceLimits != nil {
 				limits = describeLimits(*t.EntranceLimits)
 			}
-			fmt.Fprintf(tw, "%d\t%d\t%d\t%s\n", t.Usage.Members, t.Usage.Nodes, t.Usage.Dens, limits)
+			cells := []string{t.ID, t.Slug, t.Name, dash(strings.Join(owners, ","))}
+			if plans {
+				cells = append(cells, t.Plan.Name, strconv.Itoa(t.Plan.PaidSeats))
+			}
+			tw.cells(append(cells, strconv.Itoa(t.Usage.Members), strconv.Itoa(t.Usage.Nodes), strconv.Itoa(t.Usage.Dens), limits)...)
 		}
-		return tw.Flush()
+		return tw.flush()
 	})
 	rename := adminRun("rename <team> <name>", "Rename a team (id or slug)", cobra.ExactArgs(2), func(cmd *cobra.Command, c *apiclient.Client, args []string) error {
 		t, err := c.AdminRenameTeam(cmd.Context(), args[0], args[1])
@@ -260,7 +262,7 @@ func adminTeamsCmd() *cobra.Command {
 		if cli.json {
 			return printJSON(cmd.OutOrStdout(), t)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Renamed team %s to %s.\n", t.Slug, t.Name)
+		say(cmd.OutOrStdout(), "Renamed team %s to %s.\n", t.Slug, t.Name)
 		return nil
 	})
 	var yesTransfer bool
@@ -280,7 +282,7 @@ func adminTeamsCmd() *cobra.Command {
 			if len(t.Owners) > 0 {
 				owner = t.Owners[0].Email
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s is now the owner of team %s.\n", owner, t.Name)
+			say(cmd.OutOrStdout(), "%s is now the owner of team %s.\n", owner, t.Name)
 			return nil
 		})
 	transfer.Flags().BoolVarP(&yesTransfer, "yes", "y", false, "do not ask for confirmation")
@@ -293,7 +295,7 @@ func adminTeamsCmd() *cobra.Command {
 			if err := c.AdminDeleteTeam(cmd.Context(), args[0]); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted team %s.\n", args[0])
+			say(cmd.OutOrStdout(), "Deleted team %s.\n", args[0])
 			return nil
 		})
 	del.Flags().BoolVarP(&yesDelete, "yes", "y", false, "do not ask for confirmation")
@@ -317,7 +319,7 @@ func adminTeamCreateCmd() *cobra.Command {
 			for _, o := range t.Owners {
 				owners = append(owners, o.Email)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Created team %s (slug %s, id %s), owner %s.\n", t.Name, t.Slug, t.ID, dash(strings.Join(owners, ",")))
+			say(cmd.OutOrStdout(), "Created team %s (slug %s, id %s), owner %s.\n", t.Name, t.Slug, t.ID, dash(strings.Join(owners, ",")))
 			return nil
 		})
 	f := cmd.Flags()
@@ -335,28 +337,38 @@ func adminNodesCmd() *cobra.Command {
 		if cli.json {
 			return printJSON(cmd.OutOrStdout(), nodes)
 		}
-		tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tNAME\tTEAM\tONLINE\tPLATFORM\tVERSION\tLAST SEEN\tDENS")
+		tw := newTable(cmd.OutOrStdout())
+		tw.row("ID\tNAME\tTEAM\tONLINE\tPLATFORM\tVERSION\tLAST SEEN\tDENS")
 		for _, n := range nodes {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%s/%s\t%s\t%s\t%d\n", n.ID, n.Name, dash(n.TeamName), n.Online, n.OS, n.Arch, dash(n.Version), age(n.LastSeen), n.Dens.Total)
+			tw.row("%s\t%s\t%s\t%v\t%s/%s\t%s\t%s\t%d", n.ID, n.Name, dash(n.TeamName), n.Online, n.OS, n.Arch, dash(n.Version), age(n.LastSeen), n.Dens.Total)
 		}
-		return tw.Flush()
+		return tw.flush()
 	})
 	var yes bool
 	unlink := adminRun("unlink <team> <node>", "Remove a node from a team: the tunnel closes and the node token stops working", cobra.ExactArgs(2),
 		func(cmd *cobra.Command, c *apiclient.Client, args []string) error {
 			ctx := cmd.Context()
 			team, node := args[0], args[1]
-			name := node
-			nodes, err := c.AdminNodes(ctx)
-			if err != nil {
+			if team == "" {
+				return errors.New("the team argument is empty: give a team id, slug or name (`knoll admin teams ls`)")
+			}
+			if err := nodeArg(node); err != nil {
 				return err
 			}
-			for _, n := range nodes {
-				if (n.TeamID == team || n.TeamName == team) && (n.ID == node || n.Name == node) {
-					team, node, name = n.TeamID, n.ID, n.Name
-					break
+			name := node
+			teams, teamsErr := c.AdminTeams(ctx)
+			nodes, nodesErr := c.AdminNodes(ctx)
+			if teamsErr == nil && nodesErr == nil { // else the relay reads the arguments as ids
+				id, err := teamID(teams, team)
+				if err != nil {
+					return err
 				}
+				inTeam := slices.DeleteFunc(nodes, func(n model.NodeSummary) bool { return n.TeamID != id })
+				n, err := apiclient.SelectNode(inTeam, node)
+				if err != nil {
+					return err
+				}
+				team, node, name = id, n.ID, n.Name
 			}
 			if err := confirm(cmd, yes, fmt.Sprintf("Unlink node %s from team %s?", name, args[0])); err != nil {
 				return err
@@ -364,12 +376,35 @@ func adminNodesCmd() *cobra.Command {
 			if err := c.AdminUnlinkNode(ctx, team, node); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Unlinked node %s from team %s.\n", name, args[0])
+			say(cmd.OutOrStdout(), "Unlinked node %s from team %s.\n", name, args[0])
 			return nil
 		})
 	unlink.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
 	list.Aliases = []string{"list"}
 	return adminParent("nodes", "List every node registration, or unlink one", list, unlink)
+}
+
+// teamID is the id of the team with id ref, else of the only team with the slug or the name ref.
+func teamID(teams []model.AdminTeam, ref string) (string, error) {
+	var ids []string
+	for _, t := range teams {
+		if t.ID == ref {
+			return ref, nil
+		}
+		if t.Slug == ref || t.Name == ref {
+			ids = append(ids, t.ID)
+		}
+	}
+	switch len(ids) {
+	case 0:
+		return "", fmt.Errorf("no team has the id, slug or name %q (`knoll admin teams ls`)", ref)
+	case 1:
+		return ids[0], nil
+	}
+	for i, id := range ids {
+		ids[i] = model.CommandArg(id, "<team id>")
+	}
+	return "", fmt.Errorf("several teams have the slug or the name %q, use the team id: %s", ref, strings.Join(ids, ", "))
 }
 
 func adminSignupCmd() *cobra.Command {
@@ -407,7 +442,7 @@ func printSignup(cmd *cobra.Command, s *model.AdminSettings) error {
 	if s.SignupStored {
 		from = "set by the operator; the --signup flag is " + s.SignupFlag
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Signup: %s (%s)\n", s.Signup, from)
+	say(cmd.OutOrStdout(), "Signup: %s (%s)\n", s.Signup, from)
 	return nil
 }
 
@@ -429,7 +464,7 @@ func adminUsageCmd() *cobra.Command {
 		if info.Plans.Enabled {
 			teams = fmt.Sprintf("%d (%d paid, %d seats)", u.Teams, u.PaidTeams, u.PaidSeats)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Users:   %d\nTeams:   %s\nNodes:   %d (%d online)\nDens: %d\n",
+		say(cmd.OutOrStdout(), "Users:   %d\nTeams:   %s\nNodes:   %d (%d online)\nDens: %d\n",
 			u.Users, teams, u.Nodes, u.OnlineNodes, u.Dens)
 		return nil
 	})

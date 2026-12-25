@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -219,23 +220,29 @@ func (rl *Relay) auth(flags authFlags, h callerHandler) http.HandlerFunc {
 	}
 }
 
+// callerOf is the user of a session or API token of this relay, else errNotFound.
+func (rl *Relay) callerOf(ctx context.Context, tok string) (*caller, error) {
+	c := &caller{}
+	var err error
+	if strings.HasPrefix(tok, prefixAPI) {
+		var t apiToken
+		c.user, t, err = rl.store.apiTokenUser(ctx, tok)
+		c.tokenID, c.tokenName, c.tokenTeam = t.id, t.name, t.team
+	} else {
+		var sr sessionRow
+		c.user, sr, err = rl.store.sessionUser(ctx, tok)
+		c.sessionID = sr.ID
+	}
+	return c, err
+}
+
 func (rl *Relay) authenticate(w http.ResponseWriter, r *http.Request) (*caller, bool) {
 	tok := requestToken(r)
 	if tok == "" {
 		writeError(w, http.StatusUnauthorized, model.ErrUnauthorized, "sign in first")
 		return nil, false
 	}
-	c := &caller{}
-	var err error
-	if strings.HasPrefix(tok, prefixAPI) {
-		var t apiToken
-		c.user, t, err = rl.store.apiTokenUser(r.Context(), tok)
-		c.tokenID, c.tokenName, c.tokenTeam = t.id, t.name, t.team
-	} else {
-		var sr sessionRow
-		c.user, sr, err = rl.store.sessionUser(r.Context(), tok)
-		c.sessionID = sr.ID
-	}
+	c, err := rl.callerOf(r.Context(), tok)
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusUnauthorized, model.ErrUnauthorized, "session or token is invalid or expired")
 		return nil, false

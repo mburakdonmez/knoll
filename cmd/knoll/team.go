@@ -8,7 +8,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -96,25 +95,25 @@ func teamLsCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), emptyIfNil(me.Teams))
 			}
 			plans := len(me.Teams) > 0 && me.Teams[0].Plan.On()
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			tw := newTable(cmd.OutOrStdout())
 			if plans {
-				fmt.Fprintln(tw, "\tID\tSLUG\tNAME\tROLE\tPLAN\tMEMBERS\tNODES\tDENS")
+				tw.row("\tID\tSLUG\tNAME\tROLE\tPLAN\tMEMBERS\tNODES\tDENS")
 			} else {
-				fmt.Fprintln(tw, "\tID\tSLUG\tNAME\tROLE\tMEMBERS\tNODES\tDENS")
+				tw.row("\tID\tSLUG\tNAME\tROLE\tMEMBERS\tNODES\tDENS")
 			}
 			for _, t := range me.Teams {
 				cur := ""
 				if me.Team != nil && me.Team.ID == t.ID {
 					cur = "*"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t", cur, t.ID, t.Slug, t.Name, t.Role)
+				cells := []string{cur, t.ID, t.Slug, t.Name, string(t.Role)}
 				if plans {
-					fmt.Fprintf(tw, "%s\t", t.Plan.Name)
+					cells = append(cells, t.Plan.Name)
 				}
 				p := t.Plan
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", used(t.Usage.Members, p.MaxMembers, p), used(t.Usage.Nodes, p.MaxNodes, p), used(t.Usage.Dens, p.MaxDens, p))
+				tw.cells(append(cells, used(t.Usage.Members, p.MaxMembers, p), used(t.Usage.Nodes, p.MaxNodes, p), used(t.Usage.Dens, p.MaxDens, p))...)
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 }
@@ -145,9 +144,9 @@ func teamCreateCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), team)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Created team %s (%s, id %s).\n", team.Name, team.Slug, team.ID)
+			say(cmd.OutOrStdout(), "Created team %s (%s, id %s).\n", team.Name, team.Slug, team.ID)
 			if use {
-				fmt.Fprintln(cmd.OutOrStdout(), "It is now the team of this profile.")
+				sayln(cmd.OutOrStdout(), "It is now the team of this profile.")
 			}
 			return nil
 		},
@@ -192,7 +191,7 @@ func teamUseCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), team)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Profile %s now uses team %s (%s).\n", t.Profile.Name, team.Name, team.Slug)
+			say(cmd.OutOrStdout(), "Profile %s now uses team %s (%s).\n", t.Profile.Name, team.Name, team.Slug)
 			return nil
 		},
 	}
@@ -221,18 +220,18 @@ func teamShowCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), t)
 			}
 			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "Team:     %s (%s, id %s)\nRole:     %s\n", t.Name, t.Slug, t.ID, t.Role)
+			say(w, "Team:     %s (%s, id %s)\nRole:     %s\n", t.Name, t.Slug, t.ID, t.Role)
 			p := t.Plan
 			if p.On() {
-				fmt.Fprintf(w, "Plan:     %s", p.Name)
+				say(w, "Plan:     %s", p.Name)
 				if p.PaidSeats > 0 {
-					fmt.Fprintf(w, ", %d paid seats (%d effective), billing %s", p.PaidSeats, p.EffectiveSeats, p.BillingStatus)
+					say(w, ", %d paid seats (%d effective), billing %s", p.PaidSeats, p.EffectiveSeats, p.BillingStatus)
 				}
-				fmt.Fprintln(w)
+				sayln(w)
 			}
-			fmt.Fprintf(w, "Members:  %s\nNodes:    %s\nDens:  %s\n",
+			say(w, "Members:  %s\nNodes:    %s\nDens:  %s\n",
 				used(t.Usage.Members, p.MaxMembers, p), used(t.Usage.Nodes, p.MaxNodes, p), used(t.Usage.Dens, p.MaxDens, p))
-			fmt.Fprintf(w, "Defaults: members may %s on nodes, %s on the dens of others and %s on secrets\n",
+			say(w, "Defaults: members may %s on nodes, %s on the dens of others and %s on secrets\n",
 				dash(strings.Join(t.Settings.MemberNodeActions, ", ")), dash(strings.Join(t.Settings.MemberDenActions, ", ")),
 				dash(strings.Join(t.Settings.MemberSecretActions, ", ")))
 			return nil
@@ -260,7 +259,7 @@ func teamRenameCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), t)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Team %s is now named %s.\n", t.Slug, t.Name)
+			say(cmd.OutOrStdout(), "Team %s is now named %s.\n", t.Slug, t.Name)
 			return nil
 		},
 	}
@@ -289,7 +288,7 @@ func teamRmCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"deleted": args[0]})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted team %s.\n", args[0])
+			say(cmd.OutOrStdout(), "Deleted team %s.\n", args[0])
 			return nil
 		},
 	}
@@ -363,7 +362,7 @@ func teamDefaultsCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), t.Settings)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Members may %s on nodes, %s on the dens of others and %s on secrets.\n",
+			say(cmd.OutOrStdout(), "Members may %s on nodes, %s on the dens of others and %s on secrets.\n",
 				dash(strings.Join(t.Settings.MemberNodeActions, ", ")), dash(strings.Join(t.Settings.MemberDenActions, ", ")),
 				dash(strings.Join(t.Settings.MemberSecretActions, ", ")))
 			return nil
@@ -402,8 +401,8 @@ func memberCommand() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), members)
 			}
 			groups, _ := c.Groups(ctx, team) // viewers may not see groups
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tEMAIL\tNAME\tROLE\tGROUPS\tJOINED")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("ID\tEMAIL\tNAME\tROLE\tGROUPS\tJOINED")
 			for _, m := range members {
 				var gn []string
 				for _, id := range m.Groups {
@@ -413,9 +412,9 @@ func memberCommand() *cobra.Command {
 						gn = append(gn, id)
 					}
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", m.User.ID, dash(m.User.Email), dash(m.User.Name), m.Role, dash(strings.Join(gn, ",")), age(m.JoinedAt))
+				tw.row("%s\t%s\t%s\t%s\t%s\t%s", m.User.ID, dash(m.User.Email), dash(m.User.Name), m.Role, dash(strings.Join(gn, ",")), age(m.JoinedAt))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	role := &cobra.Command{
@@ -447,7 +446,7 @@ func memberCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), m)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s is now %s.\n", dash(m.User.Email), m.Role)
+			say(cmd.OutOrStdout(), "%s is now %s.\n", dash(m.User.Email), m.Role)
 			return nil
 		},
 	}
@@ -481,7 +480,7 @@ func memberCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"removed": m.User.ID})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed %s.\n", dash(m.User.Email))
+			say(cmd.OutOrStdout(), "Removed %s.\n", dash(m.User.Email))
 			return nil
 		},
 	}
@@ -516,12 +515,12 @@ func inviteCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), invites)
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tEMAIL\tROLE\tEXPIRES\tLINK")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("ID\tEMAIL\tROLE\tEXPIRES\tLINK")
 			for _, i := range invites {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", i.ID, i.Email, i.Role, age(i.ExpiresAt), dash(i.Link))
+				tw.row("%s\t%s\t%s\t%s\t%s", i.ID, i.Email, i.Role, age(i.ExpiresAt), dash(i.Link))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	var email, role string
@@ -551,12 +550,12 @@ func inviteCommand() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), inv)
 			}
 			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "Invited %s as %s (valid until %s).\n", inv.Email, inv.Role, inv.ExpiresAt.Local().Format(time.DateOnly))
+			say(w, "Invited %s as %s (valid until %s).\n", inv.Email, inv.Role, inv.ExpiresAt.Local().Format(time.DateOnly))
 			if inv.Emailed {
-				fmt.Fprintln(w, "The relay sent the invite by email.")
+				sayln(w, "The relay sent the invite by email.")
 			}
 			if inv.Link != "" {
-				fmt.Fprintf(w, "Invite link: %s\n", inv.Link)
+				say(w, "Invite link: %s\n", inv.Link)
 			}
 			return nil
 		},
@@ -581,7 +580,7 @@ func inviteCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"revoked": args[0]})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Revoked invite %s.\n", args[0])
+			say(cmd.OutOrStdout(), "Revoked invite %s.\n", args[0])
 			return nil
 		},
 	}
@@ -608,7 +607,7 @@ func inviteCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), t)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "You joined team %s as %s. Select it with `knoll team use %s`.\n", info.TeamName, info.Role, t.Slug)
+			say(cmd.OutOrStdout(), "You joined team %s as %s. Select it with `knoll team use %s`.\n", info.TeamName, info.Role, model.CommandArg(t.Slug, "<team>"))
 			return nil
 		},
 	}
@@ -654,12 +653,12 @@ func groupCommand() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), groups)
 			}
 			members, _ := c.Members(ctx, team)
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tNAME\tMEMBERS")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("ID\tNAME\tMEMBERS")
 			for _, g := range groups {
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", g.ID, g.Name, dash(strings.Join(memberNames(members, g.Members), ", ")))
+				tw.row("%s\t%s\t%s", g.ID, g.Name, dash(strings.Join(memberNames(members, g.Members), ", ")))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 	var initial []string
@@ -689,7 +688,7 @@ func groupCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), g)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Created group %s (%s) with %d members.\n", g.Name, g.ID, len(g.Members))
+			say(cmd.OutOrStdout(), "Created group %s (%s) with %d members.\n", g.Name, g.ID, len(g.Members))
 			return nil
 		},
 	}
@@ -720,7 +719,7 @@ func groupCommand() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]string{"deleted": g.ID})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted group %s.\n", g.Name)
+			say(cmd.OutOrStdout(), "Deleted group %s.\n", g.Name)
 			return nil
 		},
 	}
@@ -796,7 +795,7 @@ func groupEditCmd(verb, short string) *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), g)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Group %s has %d members.\n", g.Name, len(g.Members))
+			say(cmd.OutOrStdout(), "Group %s has %d members.\n", g.Name, len(g.Members))
 			return nil
 		},
 	}

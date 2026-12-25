@@ -389,6 +389,9 @@ func (f *fakeNode) handler() http.Handler {
 		f.next++
 		b := model.Den{ID: fmt.Sprintf("%012x", f.next), NodeID: f.id, Name: in.Name, Kind: in.Kind, State: model.StateRunning,
 			Tags: []string{"forged"}, Allowed: []string{"everything"}, DeleteOnStop: in.DeleteOnStop}
+		if b.Name == "" { // as the runner
+			b.Name = "den-" + b.ID
+		}
 		f.dens[b.ID] = b
 		f.mu.Unlock()
 		j(w, http.StatusCreated, b)

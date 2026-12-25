@@ -66,6 +66,15 @@ func TestCloneOfTemporarySourceIsLive(t *testing.T) {
 	}
 }
 
+// The message proposes a command, and "-rf" is a valid den name.
+func TestTemporarySourceWithSecretFilesProposesAPlainValue(t *testing.T) {
+	src := model.CloneSource{Den: model.Den{ID: "aaaaaaaaaaaa", Name: "-rf", Kind: model.KindShell, State: model.StateRunning, DeleteOnStop: true}, SecretFiles: 1}
+	p, err := sourcePlan(src, model.CloneRequest{})
+	if err != nil || len(p.plan.Blockers) != 1 || !strings.Contains(p.plan.Blockers[0].Message, "knoll den set aaaaaaaaaaaa --rm=false") {
+		t.Fatalf("plan %+v, %v", p.plan, err)
+	}
+}
+
 func TestCloneDeleteOnStopRequest(t *testing.T) {
 	f := cloneFake()
 	r := newTestRunner(t, tempHome(t), f, Config{})

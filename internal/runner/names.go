@@ -8,17 +8,7 @@ import (
 	"strings"
 )
 
-var (
-	nameRE   = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
-	denIDRE  = regexp.MustCompile(`^[0-9a-f]{12}$`)
-	envKeyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-)
-
-// ValidName reports whether name is a valid den name.
-func ValidName(name string) bool { return nameRE.MatchString(name) }
-
-// ValidID reports whether id looks like a den id.
-func ValidID(id string) bool { return denIDRE.MatchString(id) }
+var envKeyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func newID() string { return randomHex(6) }
 

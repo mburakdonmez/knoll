@@ -61,13 +61,14 @@ Make a den from the file with: knoll den import FILE`,
 			if err != nil {
 				return err
 			}
-			n, b, err := c.FindDen(ctx, cli.node, args[0])
+			n, b, err := target(ctx, c, args[0], apiclient.CopyEffect(live))
 			if err != nil {
 				return err
 			}
-			path := out
+			path, arg := out, out
 			if path == "" {
 				path = b.Name + model.DenArchiveExt
+				arg = model.CommandArg(path, "./"+path)
 			}
 			if path != "-" {
 				if _, err := os.Stat(path); err == nil {
@@ -82,7 +83,7 @@ Make a den from the file with: knoll den import FILE`,
 			}
 			errOut := cmd.ErrOrStderr()
 			if !cli.json {
-				fmt.Fprintf(errOut, "Copying den %s on node %s...\n", b.Name, n.Name)
+				say(errOut, "Copying den %s on node %s...\n", b.Name, n.Name)
 			}
 			rc, _, err := c.ExportDen(ctx, apiclient.NodeRef(n), b.ID, live)
 			if err != nil {
@@ -107,8 +108,8 @@ Make a den from the file with: knoll den import FILE`,
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]any{"den": b.ID, "name": b.Name, "file": abs, "bytes": pr.n})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Wrote den %s to %s (%.1f MB). Make a den from it: knoll den import %s\n",
-				b.Name, abs, float64(pr.n)/1e6, path)
+			say(cmd.OutOrStdout(), "Wrote den %s to %s (%.1f MB). Make a den from it: knoll den import %s\n",
+				b.Name, abs, float64(pr.n)/1e6, arg)
 			return nil
 		},
 	}
@@ -141,8 +142,9 @@ terminal: it writes a warning to stderr before it makes a local den.
 --team selects the team of the den. When knoll serve runs, it takes the id, the slug or the name of
 a team, and there is no default team. It finds a team that this node only has a link to by its id or
 name, not by its slug. If several teams have that value, or it is not clear which team has it, the
-command stops and lists the teams: use the id, or add --profile to look only at the teams of one
-profile. Directly on a relay, it takes the id or the slug, and the default is the team of the
+command stops and lists the teams: use the id, with --profile when you have profiles on several
+relays. With --url to a running knoll serve, a profile has no effect: use a node ref in --node, and
+no --team. Directly on a relay, --team takes the id or the slug, and the default is the team of the
 profile.
 
 When several nodes of the team can create, the command asks. When it does not ask, this machine gets
@@ -180,7 +182,7 @@ commands to run.`,
 			}
 			im := &importer{cmd: cmd, t: t, goos: runtime.GOOS, file: args[0], req: req}
 			n, err := im.node(ctx, local)
-			if _, safe := err.(importText); err != nil && !safe {
+			if _, own := err.(ownLines); err != nil && !own {
 				err = visibleError{err}
 			}
 			if err != nil {
@@ -188,7 +190,7 @@ commands to run.`,
 			}
 			pr := &progressReader{r: in, total: size}
 			if !cli.json {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Importing %s into %s...\n", visible(args[0]), im.into(n))
+				say(cmd.ErrOrStderr(), "Importing %s into %s...\n", args[0], im.into(n))
 				pr.report = downloadProgress(cmd.ErrOrStderr())
 			}
 			b, err := t.Client.ImportDen(ctx, apiclient.NodeRef(n), pr, size, req)
@@ -198,7 +200,7 @@ commands to run.`,
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), b)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Den %s on node %s is %s: runtime %s, isolation %s. It has no forwards, entrances, routes or secrets.\n",
+			say(cmd.OutOrStdout(), "Den %s on node %s is %s: runtime %s, isolation %s. It has no forwards, entrances, routes or secrets.\n",
 				denLabel(b), label(n.Name), label(string(b.State)), label(b.Engine), label(b.Isolation))
 			return nil
 		},

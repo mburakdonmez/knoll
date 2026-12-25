@@ -28,7 +28,7 @@ func TestPlanCloneClientBlockers(t *testing.T) {
 		hub.AddNode(n)
 	}
 	hub.AddDen("na", model.Den{ID: "aaaaaaaaaaaa", Name: "dev", Kind: model.KindShell, State: model.StateRunning, Engine: "docker", Isolation: "runc"})
-	src, _ := apiclient.New(hub.URL(), "tok").ResolveNode(t.Context(), "na")
+	src, _ := apiclient.New(hub.URL(), "tok").ResolveNode(t.Context(), "na", apiclient.EffectOther)
 	bur := &model.Den{ID: "aaaaaaaaaaaa", Name: "dev"}
 	tg := apiclient.NewTarget(apiclient.New(hub.URL(), "tok"))
 	plan := func(dst model.NodeSummary) *apiclient.PlannedClone {

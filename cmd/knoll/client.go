@@ -57,7 +57,7 @@ func clientCommands() []*cobra.Command {
 func addGlobalFlags(root *cobra.Command) {
 	pf := root.PersistentFlags()
 	pf.StringVar(&cli.profile, "profile", "", "profile to use (env KNOLL_PROFILE, default: the current profile)")
-	pf.StringVar(&cli.team, "team", "", "team id or slug (default: the team of the profile)")
+	pf.StringVar(&cli.team, "team", "", "team id or slug; for nodes, dens and links also its name (default: the team of the profile)")
 }
 
 func addClientFlags(cmd *cobra.Command, withJSON bool) {
@@ -152,12 +152,13 @@ func teamClient(ctx context.Context) (*apiclient.Client, string, error) {
 	return c, team, err
 }
 
-// commandContext ends on Ctrl-C or SIGTERM.
+// commandContext ends on Ctrl-C or SIGTERM. The warnings of den and node lookups go to stderr.
 func commandContext(cmd *cobra.Command) (context.Context, context.CancelFunc) {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx = apiclient.WithWarnings(ctx, func(msg string) { say(cmd.ErrOrStderr(), "%s\n", msg) })
 	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 }
 
@@ -213,7 +214,7 @@ func readSecret(cmd *cobra.Command, env, prompt string) (string, error) {
 	}
 	fmt.Fprint(cmd.ErrOrStderr(), prompt)
 	b, err := term.ReadPassword(int(cmd.InOrStdin().(*os.File).Fd()))
-	fmt.Fprintln(cmd.ErrOrStderr())
+	sayln(cmd.ErrOrStderr())
 	if err != nil {
 		return "", fmt.Errorf("read password: %w", err)
 	}
@@ -258,7 +259,7 @@ func readLineContext(ctx context.Context, cmd *cobra.Command) (string, error) {
 	case a := <-startLine(cmd):
 		return a.line, a.err
 	case <-ctx.Done():
-		fmt.Fprintln(cmd.ErrOrStderr())
+		sayln(cmd.ErrOrStderr())
 		return "", errors.New("canceled")
 	}
 }
@@ -300,12 +301,12 @@ func readAnswer(cmd *cobra.Command) (string, error) {
 	case a := <-got: // the answer came first
 		return a.line, a.err
 	default:
-		fmt.Fprintln(cmd.ErrOrStderr())
+		sayln(cmd.ErrOrStderr())
 		return "", errors.New("canceled")
 	}
 }
 
-// confirm asks before a destructive action. --yes skips it; without a terminal it is required.
+// confirm asks before a destructive action. The question is one line. --yes skips it; without a terminal it is required.
 func confirm(cmd *cobra.Command, yes bool, question string) error {
 	if yes {
 		return nil
@@ -313,7 +314,7 @@ func confirm(cmd *cobra.Command, yes bool, question string) error {
 	if !inputTTY(cmd) {
 		return errors.New("add --yes to confirm: " + question)
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "%s [y/N] ", question)
+	say(cmd.ErrOrStderr(), "%s [y/N] ", question)
 	a, err := readAnswer(cmd)
 	if err != nil {
 		return err

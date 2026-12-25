@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,7 +26,19 @@ type linkedBackend struct {
 	h *importHub
 }
 
-func (b linkedBackend) Links() []model.NodeLink { return b.h.links }
+func (b linkedBackend) Links() []model.NodeLink {
+	return slices.DeleteFunc(slices.Clone(b.h.links), func(l model.NodeLink) bool { return l.ID == b.h.goneLink })
+}
+
+// LinkOn has a proof for the URL of a link, and for localhost and 127.0.0.1 as two URLs of one relay.
+func (b linkedBackend) LinkOn(_ context.Context, p profiles.Entry, team string) (string, hub.LinkProof) {
+	for _, l := range b.h.links {
+		if l.TeamID == team && l.NodeID == "n1" && l.Connected && strings.Replace(l.RelayURL, "localhost", "127.0.0.1", 1) == p.RelayURL {
+			return l.ID, hub.ProofLinkURL
+		}
+	}
+	return "", hub.NoProof
+}
 
 // importHub is a real local hub: node n1 (laptop) of this machine, its links, and the profiles of a fake relay.
 type importHub struct {
@@ -33,11 +47,14 @@ type importHub struct {
 	node, relay *apiclienttest.Hub
 	others      []*apiclienttest.Hub // more relays (addRelay)
 	links       []model.NodeLink
+	goneLink    string // its relay removed this link after the hub made the node list
 	acme, beta  string // team ids on the relay
 	session     string
 	archive     string
 	linksDown   bool
 	meDown      bool
+	noProfiles  bool // the request for the profiles fails
+	oldNodes    bool // the node list of a hub 0.3.1: it does not say what is missing
 }
 
 const archiveBody = "the archive"
@@ -77,6 +94,11 @@ func newImportHub(t *testing.T, signedIn bool, links ...string) *importHub {
 		case r.URL.Path == "/healthz":
 		case r.URL.Path == "/api/v1/links" && h.linksDown:
 			http.Error(w, "no", http.StatusInternalServerError)
+		case r.URL.Path == "/api/v1/profiles" && h.noProfiles:
+			http.Error(w, "no", http.StatusInternalServerError)
+		case r.URL.Path == "/api/v1/nodes" && h.oldNodes:
+			r.URL.RawQuery = ""
+			lh.ServeHTTP(w, r)
 		case r.URL.Path == "/api/v1/me" && h.meDown:
 			http.Error(w, "no", http.StatusServiceUnavailable)
 		default:
@@ -227,7 +249,7 @@ func TestImportNoLinks(t *testing.T) {
 	// Several nodes and no link: the node question of a terminal, the error without one.
 	h := newImportHub(t, true)
 	h.share(h.acme, "view", "create")
-	h.wantNothing(t, h.run(t, false, "", h.archive), "several nodes can create dens, choose one with --node: n1 (laptop), p:"+h.acme+":n1 (laptop)")
+	h.wantNothing(t, h.run(t, false, "", h.archive), "several nodes can create dens, choose one with --node: n1 (\"laptop\"), p:"+h.acme+":n1 (\"laptop\")")
 	h.wantTeam(t, h.run(t, true, "2\n", h.archive), h.acme, "n1")
 }
 
@@ -286,10 +308,10 @@ func TestImportAsksOnTerminal(t *testing.T) {
 	r := h.run(t, true, "1\n", h.archive)
 	h.wantLocal(t, r)
 	for _, w := range []string{
-		"1) laptop  this machine", "team secrets cannot attach",
-		"2) laptop  team acme (p)",
-		"3) laptop  " + titled("Beta Labs", h.relay) + " · not usable now: you may not create dens there",
-		`4) laptop  team "ops" on relay.example.com · not usable now: sign in first`,
+		"1) \"laptop\"  this machine", "team secrets cannot attach",
+		"2) \"laptop\"  team acme (p)",
+		"3) \"laptop\"  " + titled("Beta Labs", h.relay) + " · not usable now: you may not create dens there",
+		`4) "laptop"  team "ops" on relay.example.com · not usable now: sign in first`,
 		"Node [1-4]: ",
 	} {
 		if !strings.Contains(r.stderr, w) {
@@ -320,7 +342,7 @@ func TestImportTerminalAnswers(t *testing.T) {
 
 	h = setup(t)
 	h.wantNothing(t, h.run(t, true, "4\n", h.archive), `no signed-in profile is in team "ops" on relay.example.com`,
-		"\n  knoll login --relay https://relay.example.com\n", "\n  knoll den import "+h.archive+" --url "+h.url+" --team t-ops")
+		"\n  knoll login --relay https://relay.example.com\n", "\n  Run the same import again, with "+nodeRefWords+": sign in")
 	h.wantNothing(t, h.run(t, true, "5\n", h.archive), "not a node number from 1 to 4")
 	h.wantNothing(t, h.run(t, true, "", h.archive), "no input on stdin")
 }
@@ -356,5 +378,5 @@ func TestImportThroughLocalHub(t *testing.T) {
 	h.share(h.acme, "view", "create")
 	h.wantTeam(t, h.runLocal(t, false, "", "", "--team", "acme"), h.acme, "n1")
 	h = newImportHub(t, true, "acme", "ops")
-	h.wantNothing(t, h.runLocal(t, false, "", "p", "--team", "ops"), "\n  KNOLL_PROFILE= knoll login --relay", "\n  KNOLL_PROFILE= knoll den import")
+	h.wantNothing(t, h.runLocal(t, false, "", "p", "--team", "ops"), "\n  KNOLL_PROFILE= knoll login --relay", "\n  Run the same import again, with a --profile that is in the team, and --team t-ops.")
 }

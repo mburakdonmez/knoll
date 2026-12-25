@@ -198,7 +198,7 @@ func TestResolveProfilesAndSwitching(t *testing.T) {
 		if tg.Kind != apiclient.TargetProfile {
 			t.Fatalf("kind = %s", tg.Kind)
 		}
-		n, err := tg.Client.ResolveNode(ctx(t), "")
+		n, err := tg.Client.ResolveNode(ctx(t), "", apiclient.EffectOther)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,13 +242,13 @@ func TestResolvePrefersRunningLocalHubAndFilters(t *testing.T) {
 	if err != nil || tg.Kind != apiclient.TargetLocal {
 		t.Fatalf("Resolve = %+v %v", tg, err)
 	}
-	if n, err := tg.Client.ResolveNode(ctx(t), ""); err != nil || n.Name != "laptop" {
+	if n, err := tg.Client.ResolveNode(ctx(t), "", apiclient.EffectOther); err != nil || n.Name != "laptop" {
 		t.Fatalf("default node = %+v %v", n, err)
 	}
-	if _, err := tg.Client.ResolveNode(ctx(t), "n1"); !apiclient.IsBadRequest(err) {
+	if _, err := tg.Client.ResolveNode(ctx(t), "n1", apiclient.EffectOther); !apiclient.IsBadRequest(err) {
 		t.Fatalf("node id in two teams = %v, want a request for the ref", err)
 	}
-	n, err := tg.Client.ResolveNode(ctx(t), "b:t9:n1")
+	n, err := tg.Client.ResolveNode(ctx(t), "b:t9:n1", apiclient.EffectOther)
 	if err != nil || n.Profile != "b" {
 		t.Fatalf("by ref = %+v %v", n, err)
 	}
@@ -261,7 +261,7 @@ func TestResolvePrefersRunningLocalHubAndFilters(t *testing.T) {
 	if len(nodes) != 1 || nodes[0].Ref != "b:t9:n1" {
 		t.Fatalf("--profile b on a local hub: %+v", nodes)
 	}
-	_, b, err := tg.Client.FindDen(ctx(t), "", "dev")
+	_, b, err := tg.Client.FindDen(ctx(t), "", "dev", apiclient.EffectOther)
 	if err != nil || b.ID != "aaaaaaaaaaaa" {
 		t.Fatalf("FindDen through ref = %+v %v", b, err)
 	}

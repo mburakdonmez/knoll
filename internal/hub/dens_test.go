@@ -1,6 +1,8 @@
 package hub
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,18 +25,18 @@ func nodeDens(id string, w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, model.ErrForbidden, "you may not view this node")
 		return
 	}
-	linked := model.Den{ID: "linked1", Name: "team-work", NodeID: id, Labels: map[string]string{"knoll.link": "l1"}}
+	linked := model.Den{ID: "111111111111", Name: "team-work", NodeID: id, Labels: map[string]string{"knoll.link": "l1"}}
 	if team != "" {
 		linked.Tags = []string{"ci"}
 		linked.Allowed = []string{model.ActionView}
 		linked.CreatedBy = &model.User{ID: "u2", Email: "ann@example.com"}
 		if id != "local1" {
-			linked.ID, linked.Name = id+"b", "on-"+id
+			linked.ID, linked.Name = fmt.Sprintf("%x", sha256.Sum256([]byte(id)))[:12], "on-"+id
 		}
 		writeJSON(w, http.StatusOK, []model.Den{linked})
 		return
 	}
-	writeJSON(w, http.StatusOK, []model.Den{{ID: "own1", Name: "mine", NodeID: id}, linked})
+	writeJSON(w, http.StatusOK, []model.Den{{ID: "222222222222", Name: "mine", NodeID: id}, linked})
 }
 
 // Local node plus every profile and team; failing nodes add errors. A linked den of this node shows once, with its team.
@@ -45,6 +47,7 @@ func TestDensAggregate(t *testing.T) {
 	r2 := newFakeRelay(t, "s2", map[string][]string{"t2": {"n2", "down2", "deny2"}})
 	e.addProfile("p1", r1, "s1")
 	e.addProfile("p2@relay:7780", r2, "s2")
+	e.b.links = []model.NodeLink{{ID: "l1", RelayURL: r1.srv.URL, TeamID: "t1", NodeID: "local1"}}
 
 	start := time.Now()
 	var list model.DenList
@@ -141,6 +144,7 @@ func TestDensAggregateKeepsLinkedWhenRelayFails(t *testing.T) {
 	e := newEnv(t)
 	r1 := newFakeRelay(t, "s1", map[string][]string{"t1": {"local1"}})
 	e.addProfile("p1", r1, "s1")
+	e.b.links = []model.NodeLink{{ID: "l1", RelayURL: r1.srv.URL, TeamID: "t1", NodeID: "local1"}}
 	r1.failDens.Store(true)
 	var list model.DenList
 	e.do("GET", "/api/v1/dens", nil, &list)

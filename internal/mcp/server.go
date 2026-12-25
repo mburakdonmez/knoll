@@ -79,8 +79,30 @@ func bindTarget[In any](src ClientSource, h func(context.Context, *apiclient.Tar
 		if err != nil {
 			return nil, nil, err
 		}
+		ctx, warned := withWarnings(ctx)
 		res, out, err := h(ctx, t, in)
-		return res, out, explain(err)
+		res, err = warned(res, explain(err))
+		return res, out, err
+	}
+}
+
+// withWarnings collects the warnings of the den and node lookups of a tool call. An agent
+// does not see stderr, so warned adds them to the result or to the error.
+func withWarnings(ctx context.Context) (_ context.Context, warned func(*sdk.CallToolResult, error) (*sdk.CallToolResult, error)) {
+	var msgs []string
+	ctx = apiclient.WithWarnings(ctx, func(msg string) { msgs = append(msgs, msg) })
+	return ctx, func(res *sdk.CallToolResult, err error) (*sdk.CallToolResult, error) {
+		if len(msgs) == 0 {
+			return res, err
+		}
+		text := strings.Join(msgs, "\n")
+		if err != nil {
+			return res, fmt.Errorf("%w. %s", err, text)
+		}
+		if res != nil {
+			res.Content = append(res.Content, &sdk.TextContent{Text: text})
+		}
+		return res, nil
 	}
 }
 
@@ -211,7 +233,7 @@ func register(s *sdk.Server, src ClientSource) {
 		Name: "create_den",
 		Description: "Create a new den and, by default, wait until it is running. " +
 			"kind \"desktop\" gives a graphical XFCE desktop for screenshot and input tools; kind \"shell\" gives a command line only. Returns the den, including its id and name. " +
-			"Give `node` (a ref from list_nodes) when more than one node may create dens. " +
+			"Give `node` (a ref from list_nodes) when more than one node may create dens. Also give it when the den would not be on this machine and a relay did not answer, or another node on which you may create dens is offline. " +
 			"With delete_on_stop the den exists only while it runs: any stop deletes it with its files. " +
 			"When the image of the kind is not ready on the runtime, it fails without creating anything and names both options: download (source release) or build on the node (source build) with prepare_node.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)},
@@ -440,7 +462,7 @@ type screenshotInput struct {
 }
 
 type createInput struct {
-	Node          string  `json:"node,omitempty" jsonschema:"Node ref, id or name to create the den on (list_nodes). Needed when more than one node may create dens; else the only one."`
+	Node          string  `json:"node,omitempty" jsonschema:"Node ref, id or name to create the den on (list_nodes). Needed when more than one node may create dens. Also needed when the only one is not this machine and a relay did not answer, or another node on which you may create dens is offline. Default: the only node that may create dens."`
 	Kind          string  `json:"kind" jsonschema:"desktop (graphical XFCE desktop) or shell (command line only)."`
 	Name          string  `json:"name,omitempty" jsonschema:"Optional name, lowercase letters, digits and dashes, at most 40 characters, unique on the node. Generated when empty."`
 	Runtime       string  `json:"runtime,omitempty" jsonschema:"Optional runtime to run on: docker or builtin. Default: the default runtime of the node."`
@@ -585,7 +607,7 @@ type denView struct {
 
 func viewOf(b *model.Den, n *model.NodeSummary) denView {
 	v := denView{
-		ID: b.ID, Name: b.Name, NodeID: b.NodeID, NodeRef: apiclient.NodeRef(n), NodeName: n.Name, Team: n.TeamName, Tags: b.Tags, Allowed: b.Allowed,
+		ID: b.ID, Name: b.Name, NodeID: n.ID, NodeRef: apiclient.NodeRef(n), NodeName: n.Name, Team: n.TeamName, Tags: b.Tags, Allowed: b.Allowed,
 		Kind: b.Kind, State: b.State, Error: b.Error, Runtime: b.Engine, Isolation: b.Isolation, Image: b.Image, Display: b.Display, Resources: b.Resources, CreatedAt: b.CreatedAt,
 		DeleteOnStop: b.DeleteOnStop, Deleted: b.Deleted,
 	}
@@ -686,7 +708,7 @@ func listNodes(ctx context.Context, c *apiclient.Client, _ emptyInput) (*sdk.Cal
 // targetNodes is the node named by ref, or every online node when ref is empty.
 func targetNodes(ctx context.Context, c *apiclient.Client, ref string) ([]model.NodeSummary, error) {
 	if ref != "" {
-		n, err := c.ResolveNode(ctx, ref)
+		n, err := c.ResolveNode(ctx, ref, apiclient.EffectOther)
 		if err != nil {
 			return nil, err
 		}
@@ -744,7 +766,7 @@ type densResult struct {
 func listDens(ctx context.Context, c *apiclient.Client, in nodeInput) (*sdk.CallToolResult, any, error) {
 	ref := ""
 	if in.Node != "" {
-		n, err := c.ResolveNode(ctx, in.Node)
+		n, err := c.ResolveNode(ctx, in.Node, apiclient.EffectOther)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -790,11 +812,7 @@ func listRuntimes(ctx context.Context, c *apiclient.Client, in nodeInput) (*sdk.
 }
 
 func createDen(ctx context.Context, c *apiclient.Client, in createInput) (*sdk.CallToolResult, any, error) {
-	nodes, err := c.Nodes(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	n, err := apiclient.SelectCreateNode(nodes, in.Node)
+	n, _, err := c.CreateNode(ctx, in.Node)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w. Give `node` (a ref from list_nodes)", err)
 	}
@@ -835,20 +853,20 @@ func createDen(ctx context.Context, c *apiclient.Client, in createInput) (*sdk.C
 
 // imageMissingError names both ways to prepare a missing image: download (release) or build on the node.
 func imageMissingError(err error, n *model.NodeSummary, kind model.DenKind, engine string) error {
-	ref := apiclient.NodeRef(n)
-	cmd := "knoll image prepare " + string(kind)
+	ref, engineArg, kindArg := model.CommandArg(apiclient.NodeRef(n), "<ref>"), model.CommandArg(engine, "<runtime>"), model.CommandArg(string(kind), "<kind>")
+	cmd := "knoll image prepare " + kindArg
 	if engine != n.DefaultEngine {
-		cmd += " --runtime " + engine
+		cmd += " --runtime " + engineArg
 	}
 	cmd += " --node " + ref
 	return fmt.Errorf("%w. Nothing was created. Prepare the image first, then create again. Two options: "+
 		"download it (call prepare_node with node %q, runtime %q, images [%q], source \"release\"; or `%s --source release`), "+
 		"or build it on the node, slower (the same with source \"build\"; or `%s --source build`). "+
-		"Preparing needs the manage permission on the node: without it, ask a team manager", err, ref, engine, kind, cmd, cmd)
+		"Preparing needs the manage permission on the node: without it, ask a team manager", err, ref, engineArg, kindArg, cmd, cmd)
 }
 
 func prepareNode(ctx context.Context, c *apiclient.Client, in prepareInput) (*sdk.CallToolResult, any, error) {
-	n, err := c.ResolveNode(ctx, in.Node)
+	n, err := c.ResolveNode(ctx, in.Node, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -929,7 +947,7 @@ func listJobs(ctx context.Context, c *apiclient.Client, in nodeInput) (*sdk.Call
 }
 
 func cancelJob(ctx context.Context, c *apiclient.Client, in jobInput) (*sdk.CallToolResult, any, error) {
-	n, err := c.ResolveNode(ctx, in.Node)
+	n, err := c.ResolveNode(ctx, in.Node, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -942,7 +960,7 @@ func cancelJob(ctx context.Context, c *apiclient.Client, in jobInput) (*sdk.Call
 }
 
 func deleteDen(ctx context.Context, c *apiclient.Client, in deleteInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectDestroy)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -959,7 +977,7 @@ func deleteDen(ctx context.Context, c *apiclient.Client, in deleteInput) (*sdk.C
 }
 
 func startDen(ctx context.Context, c *apiclient.Client, in denInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -972,7 +990,7 @@ func startDen(ctx context.Context, c *apiclient.Client, in denInput) (*sdk.CallT
 }
 
 func stopDen(ctx context.Context, c *apiclient.Client, in denInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectStop)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -985,7 +1003,7 @@ func stopDen(ctx context.Context, c *apiclient.Client, in denInput) (*sdk.CallTo
 }
 
 func restartDen(ctx context.Context, c *apiclient.Client, in denInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectStop)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -998,7 +1016,11 @@ func restartDen(ctx context.Context, c *apiclient.Client, in denInput) (*sdk.Cal
 }
 
 func setDeleteOnStop(ctx context.Context, c *apiclient.Client, in deleteOnStopInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	eff := apiclient.EffectOther
+	if in.DeleteOnStop {
+		eff = apiclient.EffectDestroy
+	}
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, eff)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1018,7 +1040,7 @@ func exec(ctx context.Context, c *apiclient.Client, in execInput) (*sdk.CallTool
 	if timeout <= 0 {
 		timeout = defaultExecTimeout
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1065,7 +1087,7 @@ func readFile(ctx context.Context, c *apiclient.Client, in readFileInput) (*sdk.
 	if limit <= 0 {
 		limit = defaultReadMax
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1106,7 +1128,7 @@ func writeFile(ctx context.Context, c *apiclient.Client, in writeFileInput) (*sd
 		}
 		data = dec
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1117,7 +1139,7 @@ func writeFile(ctx context.Context, c *apiclient.Client, in writeFileInput) (*sd
 }
 
 func screenshot(ctx context.Context, c *apiclient.Client, in screenshotInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1144,7 +1166,7 @@ func screenshot(ctx context.Context, c *apiclient.Client, in screenshotInput) (*
 }
 
 func input(ctx context.Context, c *apiclient.Client, node, den string, req model.InputRequest, done string) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, node, den)
+	n, b, err := c.FindDen(ctx, node, den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1204,7 +1226,7 @@ func pressKeys(ctx context.Context, c *apiclient.Client, in keysInput) (*sdk.Cal
 
 // typed sends a type or key action and says how long it took.
 func typed(ctx context.Context, c *apiclient.Client, node, den string, req model.InputRequest, done string) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, node, den)
+	n, b, err := c.FindDen(ctx, node, den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}

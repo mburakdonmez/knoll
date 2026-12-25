@@ -95,6 +95,18 @@ func (t *tailLines) String() string {
 // errTailLines is how many output lines an error of a command keeps.
 const errTailLines = 40
 
+// OutputError is a failed command with the last lines of its output.
+type OutputError struct {
+	Err    error
+	Output string
+}
+
+func (e *OutputError) Error() string { return e.Err.Error() + "\n" + e.Output }
+func (e *OutputError) Unwrap() error { return e.Err }
+
+// OwnLines marks the line breaks of the text as real ones for the CLI.
+func (e *OutputError) OwnLines() {}
+
 // runTail runs c and, when it fails, returns an error with the last lines of its output.
 func runTail(ctx context.Context, run Runner, c Command, line func(string)) error {
 	tail := &tailLines{max: errTailLines}
@@ -107,10 +119,11 @@ func runTail(ctx context.Context, run Runner, c Command, line func(string)) erro
 	if err == nil {
 		return nil
 	}
+	err = fmt.Errorf("%s: %w", c, err)
 	if out := tail.String(); out != "" {
-		return fmt.Errorf("%s: %w\n%s", c, err, out)
+		return &OutputError{Err: err, Output: out}
 	}
-	return fmt.Errorf("%s: %w", c, err)
+	return err
 }
 
 // output runs c and returns its output lines joined by "\n".

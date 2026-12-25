@@ -42,7 +42,7 @@ func newUpdateRunCmd() *cobra.Command {
 
 func runUpdateRun(cmd *cobra.Command, _ []string) error {
 	if p, _ := cmd.Flags().GetBool("protocol"); p {
-		fmt.Fprintln(cmd.OutOrStdout(), update.RunProtocol)
+		sayln(cmd.OutOrStdout(), update.RunProtocol)
 		return nil
 	}
 	if update.BrokenUpdaterForTest(buildinfo.Version) {
@@ -79,7 +79,7 @@ func runUpdateRun(cmd *cobra.Command, _ []string) error {
 		Exe: executable(), Version: buildinfo.Version}
 	if foreground {
 		errOut := cmd.ErrOrStderr()
-		u.Print = func(s string) { fmt.Fprintln(errOut, s) }
+		u.Print = func(s string) { sayln(errOut, ownText(s)) }
 	}
 	if runtime.GOOS == "darwin" && ((f.Request.Window && !f.Request.Hidden) || os.Getenv(update.SnapshotsEnv) != "") {
 		u.Window = update.ProgressWindow

@@ -62,6 +62,17 @@ func NormalizeRelayURL(raw string, insecure bool) (string, error) {
 	return u.String(), nil
 }
 
+// RelayKey is a relay URL in its one spelling, to compare it. A URL that is not valid stays as it is.
+func RelayKey(relayURL string) string {
+	if u, err := NormalizeRelayURL(relayURL, true); err == nil {
+		return u
+	}
+	return relayURL
+}
+
+// SameRelay reports whether two relay URLs are equal, in any spelling. One relay can have several URLs.
+func SameRelay(a, b string) bool { return RelayKey(a) == RelayKey(b) }
+
 // lowerHost changes only A to Z: strings.ToLower gives some other letters an
 // ASCII form, and that is another host. It stops at "%", because the name of an
 // IPv6 zone is case-sensitive.

@@ -320,7 +320,7 @@ func (r *Runner) viewLocked(e *entrance, names map[string]string) model.Entrance
 // visibleRec returns a den of this node that the caller of ctx sees. It
 // reads only the store.
 func (r *Runner) visibleRec(ctx context.Context, id string) (store.Record, error) {
-	if !ValidID(id) {
+	if !model.ValidDenID(id) {
 		return store.Record{}, notFound("no den %q on this node", id)
 	}
 	rec, err := r.store.Get(ctx, id)
@@ -841,7 +841,7 @@ func (r *Runner) CreateEntrance(ctx context.Context, listenID string, req model.
 		if !linked {
 			return model.Entrance{}, badRequest(msgEntranceNoRelay)
 		}
-		if !ValidID(req.Den) {
+		if !model.ValidDenID(req.Den) {
 			return model.Entrance{}, badRequest("invalid den id %q", req.Den)
 		}
 		if r.cfg.Entrances == nil {

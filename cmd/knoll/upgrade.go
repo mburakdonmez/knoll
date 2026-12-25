@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -70,6 +69,9 @@ node first. It cannot see a clone of a den that your team may not see: the resta
 cancels that clone.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := nodeArg(args[0]); err != nil {
+				return err
+			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
 			t, err := newTarget(ctx)
@@ -77,7 +79,7 @@ cancels that clone.`,
 				return err
 			}
 			c := t.Client
-			n, err := c.ResolveNode(ctx, args[0])
+			n, err := c.ResolveNode(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -123,10 +125,10 @@ cancels that clone.`,
 				return printJSON(out, res)
 			}
 			if res.Job != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Job %s: %s\n", res.Job.ID, res.Job.Title)
+				say(cmd.ErrOrStderr(), "Job %s: %s\n", res.Job.ID, res.Job.Title)
 			}
 			if noWait {
-				fmt.Fprintf(out, "Upgrade of %s to v%s started. Follow it with `knoll job ls --node %s`.\n", n.Name, target, ref)
+				say(out, "Upgrade of %s to v%s started. Follow it with `knoll job ls --node %s`.\n", n.Name, target, model.CommandArg(ref, "<ref>"))
 				return nil
 			}
 			info, err := waitUpgrade(ctx, c, ref, res.Job, target, cmd.ErrOrStderr())
@@ -136,7 +138,7 @@ cancels that clone.`,
 			if cli.json {
 				return printJSON(out, info)
 			}
-			fmt.Fprintf(out, "Node %s runs Knoll v%s.\n", info.Name, strings.TrimPrefix(info.Version, "v"))
+			say(out, "Node %s runs Knoll v%s.\n", info.Name, strings.TrimPrefix(info.Version, "v"))
 			return nil
 		},
 	}
@@ -153,7 +155,7 @@ func waitUpgrade(ctx context.Context, c *apiclient.Client, ref string, job *mode
 	last := ""
 	say := func(s string) {
 		if s != last {
-			fmt.Fprintln(log, s)
+			sayln(log, s)
 			last = s
 		}
 	}
@@ -268,20 +270,20 @@ func relayLsCmd() *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), emptyIfNil(rows))
 			}
 			if len(rows) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No relays. Sign in with `knoll login --relay <url>`.")
+				sayln(cmd.OutOrStdout(), "No relays. Sign in with `knoll login --relay <url>`.")
 				return nil
 			}
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "RELAY\tVERSION\tSTATUS\tSIGNUP\tOPERATOR\tPROFILES")
+			tw := newTable(cmd.OutOrStdout())
+			tw.row("RELAY\tVERSION\tSTATUS\tSIGNUP\tOPERATOR\tPROFILES")
 			for _, r := range rows {
 				version, status, signup := "-", "unreachable", "-"
 				if r.Info != nil {
 					status, signup = "online", r.Info.Signup
 					version = versionCell(r.Info.Version, &model.UpdateStatus{Latest: r.Info.Latest})
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%v\t%s\n", r.URL, version, status, signup, r.Operator, strings.Join(r.Profiles, ", "))
+				tw.row("%s\t%s\t%s\t%s\t%v\t%s", r.URL, version, status, signup, r.Operator, strings.Join(r.Profiles, ", "))
 			}
-			return tw.Flush()
+			return tw.flush()
 		},
 	}
 }
@@ -335,8 +337,11 @@ func runRelayUpgrade(cmd *cobra.Command, yes bool, node string) error {
 	}
 	// The local hub offers its release files, as for a node.
 	var hub *apiclient.Client
-	if t, err := newTarget(ctx); err == nil && t.LocalHub(ctx) && rt.Profile != nil {
-		hub = t.Client
+	if o, err := options(); err == nil && rt.Profile != nil {
+		o.Team = "" // a relay is in no team
+		if t, err := apiclient.Resolve(ctx, o); err == nil && t.LocalHub(ctx) {
+			hub = t.Client
+		}
 	}
 	to := "the newest version"
 	if info.Latest != "" && strings.TrimPrefix(info.Latest, "v") != strings.TrimPrefix(info.Version, "v") {
@@ -369,12 +374,12 @@ func runRelayUpgrade(cmd *cobra.Command, yes bool, node string) error {
 		return err
 	}
 	target := strings.TrimPrefix(res.Status.Latest, "v")
-	fmt.Fprintf(cmd.ErrOrStderr(), "Upgrade to v%s started\n", target)
+	say(cmd.ErrOrStderr(), "Upgrade to v%s started\n", target)
 	got, err := waitRelay(ctx, c, target, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Relay %s runs Knoll %s.\n", c.BaseURL(), vVersion(got))
+	say(cmd.OutOrStdout(), "Relay %s runs Knoll %s.\n", c.BaseURL(), vVersion(got))
 	return nil
 }
 
@@ -391,7 +396,7 @@ func nodeUpdate(ctx context.Context, c *apiclient.Client, n *model.NodeSummary) 
 // noteWaitOver tells the user before the question that the upgrade does not wait for jobs any more.
 func noteWaitOver(w io.Writer, st *model.UpdateStatus) {
 	if restartsKnoll(st) && waitIsOver(st) {
-		fmt.Fprintln(w, jobs.WaitOver+".")
+		sayln(w, jobs.WaitOver+".")
 	}
 }
 
@@ -420,9 +425,9 @@ func noteLostJobs(w io.Writer, js []model.Job, over bool) {
 		list = strings.Join(names[:len(names)-1], ", ") + " and " + list
 	}
 	if !over {
-		fmt.Fprintln(w, "Knoll does not wait for a job that runs, or waits in the queue, for more than 6 hours.")
+		sayln(w, "Knoll does not wait for a job that runs, or waits in the queue, for more than 6 hours.")
 	}
-	fmt.Fprintf(w, "The restart cancels %s.\n", list)
+	say(w, "The restart cancels %s.\n", list)
 }
 
 // printRefusal prints a 409 manual_update of an upgrade of name (a node or the relay host): the reason,
@@ -435,12 +440,12 @@ func printRefusal(out io.Writer, err error, name string) bool {
 	}
 	var e *apiclient.Error
 	errors.As(err, &e)
-	fmt.Fprintf(out, "%s.\n", e.Message)
+	say(out, "%s.\n", e.Message)
 	if e.NeedsToken {
-		fmt.Fprintf(out, "Set a GitHub token on %s (Settings, Updates, or KNOLL_RELEASE_TOKEN), then try again.\n", name)
+		say(out, "Set a GitHub token on %s (Settings, Updates, or KNOLL_RELEASE_TOKEN), then try again.\n", name)
 	}
 	if command != "" {
-		fmt.Fprintf(out, "Run on %s: %s\n", name, command)
+		say(out, "Run on %s: %s\n", name, command)
 	}
 	return true
 }
@@ -466,7 +471,7 @@ func waitRelay(ctx context.Context, c *apiclient.Client, target string, log io.W
 			}
 		}
 		if line != last {
-			fmt.Fprintln(log, line)
+			sayln(log, line)
 			last = line
 		}
 		select {

@@ -92,7 +92,7 @@ func runConnect(ctx context.Context, out io.Writer, c *apiclient.Client, team, n
 	} else {
 		addr = pc.LocalAddr()
 	}
-	fmt.Fprintf(out, "Listening on %s → %s/%s (%s)\nCtrl-C ends it.\n", addr, team, name, target)
+	say(out, "Listening on %s → %s/%s (%s)\nCtrl-C ends it.\n", addr, team, name, target)
 	if pc != nil {
 		r := &forward.UDPRelay{PC: pc, Dial: func(ctx context.Context) (forward.DatagramConn, error) {
 			return c.DialConnectUDP(ctx, team, name)
@@ -113,7 +113,7 @@ func runConnect(ctx context.Context, out io.Writer, c *apiclient.Client, team, n
 		go func() {
 			remote, err := c.DialConnect(ctx, team, name)
 			if err != nil {
-				fmt.Fprintf(out, "connection from %s: %v\n", local.RemoteAddr(), err)
+				say(out, "connection from %s: %v\n", local.RemoteAddr(), err)
 				local.Close()
 				return
 			}

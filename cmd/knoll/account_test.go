@@ -55,6 +55,7 @@ func runCLIInput(t *testing.T, home, listen, profile string, stdin io.Reader, ar
 	root := &cobra.Command{Use: "knoll", SilenceUsage: true, SilenceErrors: true}
 	addGlobalFlags(root)
 	root.AddCommand(clientCommands()...)
+	root.AddCommand(fsCommand())
 	var out, errOut bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&errOut)

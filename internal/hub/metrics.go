@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -20,7 +19,7 @@ var errNeedsMetrics = errors.New("the node is older than the metrics feature")
 // A node without the metrics feature gets no call and adds an error with needs_version.
 func (h *Hub) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	nodes := h.filteredNodes(ctx, r.URL.Query().Get("node"))
+	nodes, _ := h.filteredNodes(ctx, r.URL.Query().Get("node"))
 	entries, err := h.profiles.List()
 	if err != nil {
 		h.writeErr(w, err)
@@ -32,11 +31,12 @@ func (h *Hub) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type result struct {
-		cur model.MetricsCurrent
-		err error
+		cur     model.MetricsCurrent
+		problem string // as in handleDens
+		err     error
 	}
 	results := make([]result, len(nodes))
-	localID, local := h.b.LocalNode()
+	_, local := h.b.LocalNode()
 	var wg sync.WaitGroup
 	for i, n := range nodes {
 		switch {
@@ -57,25 +57,23 @@ func (h *Hub) handleMetrics(w http.ResponseWriter, r *http.Request) {
 				results[i].err = errors.New("no profile " + n.Profile)
 				continue
 			}
-			wg.Go(func() { results[i].cur, results[i].err = h.relayMetrics(ctx, e, n) })
+			wg.Go(func() { results[i].cur, results[i].problem, results[i].err = h.relayMetrics(ctx, e, n) })
 		}
 	}
 	wg.Wait()
 
 	// A den of this node seen through a relay shows once, with its team.
-	viaSelf := map[string]bool{}
-	for i, n := range nodes {
-		if n.Via == "self" && n.ID == localID && results[i].err == nil {
-			for _, b := range results[i].cur.Dens {
-				viaSelf[b.DenID] = true
-			}
+	shown := h.listCopies(ctx, nodes, h.ownDens(ctx, nodes), func(i int, yield func(id, den string)) {
+		for _, b := range results[i].cur.Dens {
+			yield(b.DenID, b.DenID)
 		}
-	}
+	})
 	needs := model.NodeFeatureSince[model.FeatureMetrics]
 	out := model.MetricsList{Nodes: []model.NodeUsageEntry{}, Dens: []model.DenUsageEntry{}, Errors: []model.MetricsListError{}}
 	seenNode := map[string]bool{}
 	seen := map[string]bool{}
-	for i, n := range nodes {
+	for _, i := range shown.order {
+		n := nodes[i]
 		if err := results[i].err; err != nil {
 			e := model.MetricsListError{NodeRef: n.Ref, NodeName: n.Name, Error: listError(err, h.denTimeout)}
 			if errors.Is(err, errNeedsMetrics) {
@@ -84,52 +82,50 @@ func (h *Hub) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			out.Errors = append(out.Errors, e)
 			continue
 		}
-		relayURL := ""
-		if n.Profile != "" {
-			relayURL = strings.TrimRight(relayOf[n.Profile].RelayURL, "/")
-		}
-		nodeKey := relayURL + "\x00" + n.TeamID + "\x00" + n.ID
-		// Profiles on one relay in one team see the same node: keep the first.
-		if n.Profile == "" || !seenNode[nodeKey] {
-			seenNode[nodeKey] = true
+		// Two profiles can see the same node: keep the first.
+		if place := shown.place[i]; !seenNode[place] {
+			seenNode[place] = true
 			out.Nodes = append(out.Nodes, model.NodeUsageEntry{
 				Node: results[i].cur.Node, NodeRef: n.Ref, NodeName: n.Name,
 				Profile: n.Profile, TeamID: n.TeamID, TeamName: n.TeamName, Via: n.Via,
 			})
 		}
+		problem := results[i].problem
 		for _, b := range results[i].cur.Dens {
-			if n.Via == "local" && viaSelf[b.DenID] {
+			if !b.Valid() {
+				problem = model.InvalidDen
 				continue
 			}
-			if n.Profile != "" {
-				key := nodeKey + "\x00" + b.DenID
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
+			key, ok := shown.key(i, b.DenID)
+			if !ok || seen[key] {
+				continue
 			}
+			seen[key] = true
 			out.Dens = append(out.Dens, model.DenUsageEntry{
 				Usage: b, NodeRef: n.Ref, NodeID: n.ID, NodeName: n.Name,
 				Profile: n.Profile, TeamID: n.TeamID, TeamName: n.TeamName, Via: n.Via,
 			})
+		}
+		if problem != "" {
+			out.Errors = append(out.Errors, model.MetricsListError{NodeRef: n.Ref, NodeName: n.Name, Error: problem})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 // relayMetrics reads GET /api/v1/metrics/current of one relay node through
-// its profile. A 404 means a node without the feature.
-func (h *Hub) relayMetrics(ctx context.Context, e profiles.Entry, n model.NodeSummary) (model.MetricsCurrent, error) {
+// its profile. A 404 means a node without the feature. problem: see relayDens.
+func (h *Hub) relayMetrics(ctx context.Context, e profiles.Entry, n model.NodeSummary) (cur model.MetricsCurrent, problem string, err error) {
 	api, err := h.api(e.RelayURL, e.Session)
 	if err != nil {
-		return model.MetricsCurrent{}, err
+		return cur, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.denTimeout)
 	defer cancel()
-	cur, err := api.WithTeam(n.TeamID).NodeMetricsCurrent(ctx, n.ID)
+	cur, problem, err = api.WithTeam(n.TeamID).NodeMetricsCurrent(ctx, n.ID)
 	var ae *tunnel.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
-		return cur, errNeedsMetrics
+		err = errNeedsMetrics
 	}
-	return cur, err
+	return cur, problem, err
 }

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,7 +132,7 @@ func newFakeRelay(t *testing.T, session string, teams map[string][]string) *fake
 	mux.HandleFunc("GET /api/v1/nodes", authed(func(w http.ResponseWriter, r *http.Request) {
 		out := []model.NodeSummary{}
 		for _, id := range fr.nodes[r.Header.Get("X-Knoll-Team")] {
-			s := model.NodeSummary{ID: id, Ref: id, Name: id, Online: !strings.HasPrefix(id, "down"), Via: "relay", Version: "0.2.14"}
+			s := model.NodeSummary{ID: id, Ref: id, Name: id, Online: !strings.HasPrefix(id, "down"), Via: "relay", Link: "of-the-relay", Version: "0.2.14"}
 			if !strings.HasPrefix(id, "old") {
 				s.Version, s.APIFeatures = "0.2.15", model.NodeFeatures()
 			}
@@ -254,6 +255,7 @@ type fakeBackend struct {
 	links       []model.NodeLink
 	lost        []model.LostLink
 	moved       []model.MoveDensRequest
+	proofs      map[string]LinkProof // by relay URL of a link; default ProofLinkURL
 	deletedFrom []string
 	counted     [][]string // of each removal
 	updater     Updater
@@ -272,6 +274,14 @@ func (f *fakeBackend) UpdateSettings(_ context.Context, s model.Settings) (model
 }
 func (f *fakeBackend) LocalNode() (string, http.Handler) { return f.localID, f.local }
 func (f *fakeBackend) Links() []model.NodeLink           { f.mu.Lock(); defer f.mu.Unlock(); return f.links }
+func (f *fakeBackend) LinkOn(_ context.Context, p profiles.Entry, team string) (string, LinkProof) {
+	for _, l := range f.Links() {
+		if l.RelayURL == p.RelayURL && l.TeamID == team {
+			return l.ID, cmp.Or(f.proofs[p.RelayURL], ProofLinkURL)
+		}
+	}
+	return "", NoProof
+}
 func (f *fakeBackend) CreateLink(_ context.Context, req model.LinkRequest) (model.NodeLink, error) {
 	if req.Code == "" && req.Profile == "" {
 		return model.NodeLink{}, BadRequest("profile or code")
@@ -409,6 +419,7 @@ func TestNodesAggregatesProfilesAndSkipsInvalid(t *testing.T) {
 	e.addProfile("p1", r1, "s1")
 	e.addProfile("p2@relay:7780", r2, "s2")
 	e.addProfile("old", expired, "stale-session")
+	e.b.links = []model.NodeLink{{ID: "l1", RelayURL: r1.srv.URL, TeamID: "t1", NodeID: "local1"}}
 
 	var nodes []model.NodeSummary
 	if code, body := e.do("GET", "/api/v1/nodes", nil, &nodes); code != 200 {
@@ -422,10 +433,10 @@ func TestNodesAggregatesProfilesAndSkipsInvalid(t *testing.T) {
 		t.Fatalf("nodes %+v", nodes)
 	}
 	n1 := got[NodeRef("p1", "t1", "n1")]
-	if n1.ID != "n1" || n1.Profile != "p1" || n1.TeamID != "t1" || n1.TeamName != "Team t1" || n1.Via != "relay" || n1.Local {
+	if n1.ID != "n1" || n1.Profile != "p1" || n1.TeamID != "t1" || n1.TeamName != "Team t1" || n1.Via != "relay" || n1.Link != "" || n1.Local {
 		t.Fatalf("n1 %+v", n1)
 	}
-	if self := got[NodeRef("p1", "t1", "local1")]; self.Via != "self" {
+	if self := got[NodeRef("p1", "t1", "local1")]; self.Via != "self" || self.Link != "l1" {
 		t.Fatalf("this node through a relay: %+v", self)
 	}
 	if got[NodeRef("p2@relay:7780", "t2", "n2")].ID != "n2" || got[NodeRef("p2@relay:7780", "t3", "n3")].ID != "n3" {

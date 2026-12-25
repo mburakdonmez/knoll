@@ -192,7 +192,7 @@ func TestSetLinkURLRunning(t *testing.T) {
 		t.Fatalf("tunnels at the new URL = %d", tunnels.Load())
 	}
 	want := before
-	want.RelayURL = moved.URL
+	want.RelayURL, want.PastURLs = moved.URL, []string{before.RelayURL}
 	if after := storedLinks(t, cfg.Home); len(after) != 1 || !reflect.DeepEqual(after[0], want) {
 		t.Fatalf("stored link = %+v\nwant %+v", after, want)
 	}

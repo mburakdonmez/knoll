@@ -40,7 +40,7 @@ func TestImportSignInOfflineLink(t *testing.T) {
 	h.links[0].Connected = false
 	r := h.run(t, true, "2\n", h.archive)
 	h.wantNothing(t, r, `no signed-in profile is in team "ops" on relay.example.com`, "knoll login --relay", "This node is offline in that team now", "knoll link ls")
-	if !strings.Contains(r.stderr, `2) laptop  team "ops" on relay.example.com · not usable now: sign in first, and this node is offline there`) {
+	if !strings.Contains(r.stderr, `2) "laptop"  team "ops" on relay.example.com · not usable now: sign in first, and this node is offline there`) {
 		t.Fatalf("question: %q", r.stderr)
 	}
 }
@@ -78,7 +78,8 @@ func TestImportTeamWithSilentProfile(t *testing.T) {
 	h.wantNothing(t, h.run(t, false, "", h.archive, "--team", "gamma"), "several teams", idA, idB)
 	h.links = nil
 	a.Server.Close()
-	h.wantNothing(t, h.run(t, false, "", h.archive, "--team", "gamma"), "not clear", "profile a", "did not answer", "\n  knoll den import "+h.archive+" --url "+h.url+" --team "+idB)
+	h.wantNothing(t, h.run(t, false, "", h.archive, "--team", "gamma"), "not clear", "profile a", "did not answer", "\n  Run the same import again, with "+nodeRefWords+".")
+	h.wantNothing(t, h.runLocal(t, false, "", "", "--team", "gamma"), "\n  knoll den import "+h.archive+" --team "+idB+" --profile b")
 	if r := h.run(t, false, "", h.archive, "--team", idB); r.err != nil || len(b.Imports()) != 1 {
 		t.Fatalf("the id is clear: %+v", r)
 	}
@@ -91,7 +92,7 @@ func TestImportTeamWithSilentProfile(t *testing.T) {
 	h.relay.Server.Close()
 	h.links = nil
 	h.others[0].Server.Close()
-	h.wantNothing(t, h.run(t, false, "", h.archive, "--team", "gamma"), "not clear", "profile p", "--team "+idB)
+	h.wantNothing(t, h.run(t, false, "", h.archive, "--team", "gamma"), "not clear", "profile p", nodeRefWords)
 }
 
 // A saved profile whose relay does not answer is not a missing profile.
@@ -106,7 +107,7 @@ func TestImportRelayDown(t *testing.T) {
 	h := setup(t)
 	r := h.run(t, true, "2\n", h.archive)
 	h.wantNothing(t, r, append(steps, "it is not known if a profile is in "+titled("Beta Labs", h.relay), "\n  knoll login --relay "+h.relay.URL()+" --profile p\n", " --team "+h.beta)...)
-	if !strings.Contains(r.stderr, "2) laptop  "+titled("Beta Labs", h.relay)+" · not usable now: the relay did not answer, or the session ended") {
+	if !strings.Contains(r.stderr, "2) \"laptop\"  "+titled("Beta Labs", h.relay)+" · not usable now: the relay did not answer, or the session ended") {
 		t.Fatalf("question: %q", r.stderr)
 	}
 	for _, team := range []string{h.beta, "beta labs", "beta"} { // beta is the slug: a link does not have it
@@ -160,7 +161,7 @@ func TestImportNodeNotListed(t *testing.T) {
 					t.Fatalf("a false reason: %v", r.err)
 				}
 			}
-			if !strings.Contains(tty.stderr, "2) laptop  "+titled("acme", h.relay)+" · not usable now: the relay did not list this node") {
+			if !strings.Contains(tty.stderr, "2) \"laptop\"  "+titled("acme", h.relay)+" · not usable now: the relay did not list this node") {
 				t.Fatalf("question: %q", tty.stderr)
 			}
 		})
@@ -205,12 +206,14 @@ func TestImportSilentProfileSteps(t *testing.T) {
 			far.Server.Close()
 			silence(t, h)
 			opts := []string{"--name", "dev-2", "--runtime", "builtin"}
+			h.wantNothing(t, h.runLocal(t, false, "", "", append([]string{"--team", h.beta}, opts...)...),
+				"\n  knoll den import "+h.archive+" --team "+h.beta+" --profile p --name dev-2 --runtime builtin")
 			for _, r := range []result{
 				h.run(t, true, "2\n", append([]string{h.archive}, opts...)...),
 				h.run(t, false, "", append([]string{h.archive, "--team", h.beta}, opts...)...),
 			} {
 				h.wantNothing(t, r, "it is not known if a profile is in "+titled("Beta Labs", h.relay), "\n  knoll login --relay "+h.relay.URL()+" --profile p\n",
-					"\n  knoll den import "+h.archive+" --url "+h.url+" --team "+h.beta+" --name dev-2 --runtime builtin")
+					"\n  Run the same import again, with "+nodeRefWords+": sign in")
 				if strings.Contains(r.err.Error(), "profile q") || strings.Contains(r.err.Error(), "no signed-in profile") {
 					t.Fatalf("a false text: %v", r.err)
 				}
@@ -304,7 +307,7 @@ func TestImportSignInWithSilentProfileElsewhere(t *testing.T) {
 			tty := h.run(t, true, "2\n", h.archive)
 			for _, r := range []result{tty, h.run(t, false, "", h.archive, "--team", "t-ops"), h.run(t, false, "", h.archive, "--team", "ops")} {
 				h.wantNothing(t, r, "sign in first", `team "ops" on relay.example.com`, "The relay of profile p did not answer", "not known if profile p is in the team",
-					"\n  knoll login --relay https://relay.example.com\n", "\n  knoll den import "+h.archive+" --url "+h.url+" --team t-ops")
+					"\n  knoll login --relay https://relay.example.com\n", "\n  Run the same import again, with "+nodeRefWords+": sign in")
 				for _, no := range []string{h.relay.URL(), "--profile p", "no signed-in profile"} {
 					if strings.Contains(r.err.Error(), no) {
 						t.Fatalf("a false %q: %v", no, r.err)

@@ -88,7 +88,11 @@ Ctrl-C stops the typing or the move at once.`,
 			if err != nil {
 				return err
 			}
-			n, b, err := target(ctx, c, args[0])
+			eff := apiclient.EffectOther
+			if req.Action == model.InputType || req.Action == model.InputKey {
+				eff = apiclient.EffectSend
+			}
+			n, b, err := target(ctx, c, args[0], eff)
 			if err != nil {
 				return err
 			}
@@ -102,7 +106,7 @@ Ctrl-C stops the typing or the move at once.`,
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), res)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), inputDone(req, res))
+			sayln(cmd.OutOrStdout(), inputDone(req, res))
 			return nil
 		},
 	}

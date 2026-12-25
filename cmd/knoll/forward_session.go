@@ -172,7 +172,7 @@ func (s *hubSession) watch(ctx context.Context, pass func(context.Context) (int,
 			return nil
 		case err == nil:
 			if !s.down.IsZero() && !s.renewed {
-				fmt.Fprintln(s.out, s.back)
+				sayln(s.out, s.back)
 			}
 			s.down, s.grace, s.renewed = time.Time{}, time.Time{}, false
 			wait = forwardWatch
@@ -197,7 +197,7 @@ func (s *hubSession) watch(ctx context.Context, pass func(context.Context) (int,
 			if ctx.Err() != nil {
 				return nil
 			}
-			fmt.Fprintln(s.out, line)
+			sayln(s.out, line)
 			continue
 		}
 		rest := forwardRetryLimit - time.Since(s.down)
@@ -324,7 +324,7 @@ func checkEnabled(b *model.Den, port int, proto string) error {
 		return nil
 	}
 	return fmt.Errorf("port %d%s of den %s is not enabled: somebody disabled or removed it. Enable it with `knoll den ports enable %s %d%s%s`",
-		port, protoSuffix(proto), b.Name, b.Name, port, protoSuffix(proto), nodeFlag())
+		port, protoSuffix(proto), b.Name, model.CommandArg(b.Name, b.ID), port, protoSuffix(proto), nodeFlag())
 }
 
 // refused marks the create error err as notReady when it can change while the

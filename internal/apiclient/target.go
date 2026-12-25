@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -26,7 +25,7 @@ type Options struct {
 	Token   string
 	Home    string // "" = DefaultHome
 	Profile string // "" = the current profile
-	Team    string // team id or slug
+	Team    string // team id or slug; on a local hub also its name (TeamSet.Find)
 	NoLocal bool   // never use the local hub
 	// AllNodes lists every node of a local hub, also outside Profile and Team: the caller selects.
 	AllNodes bool
@@ -106,7 +105,19 @@ const healthTimeout = 2 * time.Second
 // the relay of the selected profile.
 func Resolve(ctx context.Context, o Options) (*Target, error) {
 	if o.URL != "" {
-		return &Target{Kind: TargetURL, Client: New(o.URL, o.Token).WithTeam(o.Team), opts: o}, nil
+		t := &Target{Kind: TargetURL, Client: New(o.URL, o.Token).WithTeam(o.Team), opts: o}
+		if o.Team == "" || o.AllNodes || o.NoLocal {
+			return t, nil
+		}
+		// A relay selects the team itself, and answers 404 when it does not know it. A hub ignores the team.
+		if hub, err := t.IsLocalHub(ctx); err != nil && !IsNotFound(err) {
+			return nil, fmt.Errorf("check the hub at --url: %w", err)
+		} else if !hub {
+			return t, nil
+		}
+		var err error
+		t.Client, err = t.Client.selectTeam(ctx, &TeamSet{AtURL: true}, o.Team) // the hub uses the profiles of its own home
+		return t, err
 	}
 	if o.Home == "" {
 		h, err := DefaultHome()
@@ -135,8 +146,14 @@ func Resolve(ctx context.Context, o Options) (*Target, error) {
 				if o.Token != "" {
 					c = New(c.BaseURL(), o.Token)
 				}
-				if !o.AllNodes {
-					c.filter = t.localFilter(ctx)
+				switch {
+				case o.AllNodes:
+				case o.Team != "":
+					if c, err = c.selectTeam(ctx, &TeamSet{Profile: o.Profile}, o.Team); err != nil {
+						return nil, err
+					}
+				case o.Profile != "":
+					c.filter = func(n model.NodeSummary) bool { return n.Profile == o.Profile }
 				}
 				t.Kind, t.Client = TargetLocal, c
 				return t, nil
@@ -167,37 +184,6 @@ func (t *Target) profileClient(p profiles.Entry, team string) *Client {
 		c.program, c.agent = t.program, t.agent
 	}
 	return c
-}
-
-// localFilter keeps the nodes of an explicit --profile and --team on a local hub.
-func (t *Target) localFilter(ctx context.Context) func(model.NodeSummary) bool {
-	profile, team := t.opts.Profile, t.opts.Team
-	if profile == "" && team == "" {
-		return nil
-	}
-	teamIDs := map[string]bool{}
-	if team != "" {
-		teamIDs[team] = true
-		if t.Profile != nil {
-			// Map a slug or name to the team id through the profile's relay.
-			if teams, err := t.profileClient(*t.Profile, "").Teams(ctx); err == nil {
-				for _, tm := range teams {
-					if tm.ID == team || tm.Slug == team || strings.EqualFold(tm.Name, team) {
-						teamIDs[tm.ID] = true
-					}
-				}
-			}
-		}
-	}
-	return func(n model.NodeSummary) bool {
-		if profile != "" && n.Profile != profile {
-			return false
-		}
-		if team != "" && !teamIDs[n.TeamID] && !strings.EqualFold(n.TeamName, team) {
-			return false
-		}
-		return true
-	}
 }
 
 // Relay returns the client of the selected relay for account and team calls:

@@ -99,7 +99,7 @@ func (f *fakeNode) create(w http.ResponseWriter, r *http.Request, link string) {
 		return
 	}
 	w.WriteHeader(201)
-	b := model.Den{ID: id, NodeID: f.id, State: model.StateRunning}
+	b := model.Den{ID: id, Name: "den-" + id, NodeID: f.id, State: model.StateRunning}
 	if link != "" {
 		b.Labels = map[string]string{backend.LabelLink: link}
 	}
@@ -221,7 +221,7 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	den := func(id string) model.Den {
-		b := model.Den{ID: id, NodeID: f.id, State: model.StateRunning}
+		b := model.Den{ID: id, Name: "den-" + id, NodeID: f.id, State: model.StateRunning}
 		if l := f.dens[id]; l != "" {
 			b.Labels = map[string]string{backend.LabelLink: l}
 		}

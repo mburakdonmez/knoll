@@ -58,7 +58,7 @@ func denActivityCmd() *cobra.Command {
 			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			c, n, b, err := activityTarget(ctx, args[0])
+			c, n, b, err := activityTarget(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -68,11 +68,11 @@ func denActivityCmd() *cobra.Command {
 				return err
 			}
 			if !cli.json && !follow && len(page.Events) == 0 {
-				fmt.Fprintln(cmd.ErrOrStderr(), "No entries.")
+				sayln(cmd.ErrOrStderr(), "No entries.")
 				return nil
 			}
 			if !cli.json {
-				fmt.Fprintf(w, activityRowFormat, "TIME", "ACTOR", "ACTION", "RESULT", "TEXT")
+				say(w, activityRowFormat, "TIME", "ACTOR", "ACTION", "RESULT", "TEXT")
 			}
 			if err := printActivity(w, page.Events, keep); err != nil {
 				return err
@@ -108,12 +108,12 @@ func denActivityCmd() *cobra.Command {
 	return cmd
 }
 
-func activityTarget(ctx context.Context, ref string) (*apiclient.Client, *model.NodeSummary, *model.Den, error) {
+func activityTarget(ctx context.Context, ref string, eff apiclient.Effect) (*apiclient.Client, *model.NodeSummary, *model.Den, error) {
 	c, err := newClient(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	n, b, err := target(ctx, c, ref)
+	n, b, err := target(ctx, c, ref, eff)
 	return c, n, b, err
 }
 
@@ -150,7 +150,7 @@ func printActivity(w io.Writer, events []model.ActivityEvent, keep func(model.Ac
 		if e.Error != "" {
 			text += ": " + e.Error
 		}
-		if _, err := fmt.Fprintf(w, activityRowFormat, e.Time.Local().Format(time.DateTime), clip(e.Actor.Label, 28), e.Action, e.Result, text); err != nil {
+		if _, err := say(w, activityRowFormat, e.Time.Local().Format(time.DateTime), clip(e.Actor.Label, 28), e.Action, e.Result, text); err != nil {
 			return err
 		}
 	}
@@ -181,7 +181,7 @@ func activityModeCmd() *cobra.Command {
 			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			c, n, b, err := activityTarget(ctx, args[0])
+			c, n, b, err := activityTarget(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -208,7 +208,7 @@ func activityModeCmd() *cobra.Command {
 				if st.Settings.Mode != model.ActivityDetailed {
 					s := st.Settings
 					applyRequest(&s, req)
-					fmt.Fprintf(cmd.ErrOrStderr(), "Detailed mode logs terminal input, display input and clipboard events. Typed passwords can be in the log.\n"+
+					say(cmd.ErrOrStderr(), "Detailed mode logs terminal input, display input and clipboard events. Typed passwords can be in the log.\n"+
 						"It uses about %s MB for each hour of desktop use and %s MB for each hour of terminal use.\n"+
 						"Detailed entries stay %d days, up to %d MB. At that size detailed logging pauses.\n",
 						trimZero(st.Estimate.DesktopMBPerHour), trimZero(st.Estimate.TerminalMBPerHour), s.DetailedRetentionDays, s.DetailedMaxMB)
@@ -253,7 +253,7 @@ func activityStatusCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			c, n, b, err := activityTarget(ctx, args[0])
+			c, n, b, err := activityTarget(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -275,8 +275,8 @@ func printActivityStatus(w io.Writer, name string, st *model.ActivityStatus) err
 	if s.ClipboardText {
 		clipText = "on"
 	}
-	fmt.Fprintf(w, "Activity log of %s\n", name)
-	fmt.Fprintf(w, "Mode:       %s (clipboard text %s)\n", s.Mode, clipText)
+	say(w, "Activity log of %s\n", name)
+	say(w, "Mode:       %s (clipboard text %s)\n", s.Mode, clipText)
 	if s.Mode == model.ActivityDetailed {
 		state := "capturing"
 		if !st.Capturing {
@@ -288,19 +288,19 @@ func printActivityStatus(w io.Writer, name string, st *model.ActivityStatus) err
 				state += ": " + st.PausedMessage
 			}
 		}
-		fmt.Fprintf(w, "Capture:    %s\n", state)
+		say(w, "Capture:    %s\n", state)
 	}
 	oldest := "-"
 	if st.Oldest != nil {
 		oldest = st.Oldest.Local().Format(time.DateTime)
 	}
-	fmt.Fprintf(w, "Entries:    %d (newest #%d, oldest %s)\n", st.Events, st.Latest, oldest)
-	fmt.Fprintf(w, "Basic:      %s of %d MB, %d days\n", humanBytes(st.BasicBytes), s.BasicMaxMB, s.BasicRetentionDays)
-	fmt.Fprintf(w, "Detailed:   %s of %d MB, %d days\n", humanBytes(st.DetailedBytes), s.DetailedMaxMB, s.DetailedRetentionDays)
-	fmt.Fprintf(w, "Disk free:  %s%%\n", trimZero(st.DiskFreePct))
-	fmt.Fprintf(w, "Estimate:   %s MB/h desktop, %s MB/h terminal (detailed)\n", trimZero(st.Estimate.DesktopMBPerHour), trimZero(st.Estimate.TerminalMBPerHour))
+	say(w, "Entries:    %d (newest #%d, oldest %s)\n", st.Events, st.Latest, oldest)
+	say(w, "Basic:      %s of %d MB, %d days\n", humanBytes(st.BasicBytes), s.BasicMaxMB, s.BasicRetentionDays)
+	say(w, "Detailed:   %s of %d MB, %d days\n", humanBytes(st.DetailedBytes), s.DetailedMaxMB, s.DetailedRetentionDays)
+	say(w, "Disk free:  %s%%\n", trimZero(st.DiskFreePct))
+	say(w, "Estimate:   %s MB/h desktop, %s MB/h terminal (detailed)\n", trimZero(st.Estimate.DesktopMBPerHour), trimZero(st.Estimate.TerminalMBPerHour))
 	if st.DeletedAt != nil {
-		fmt.Fprintf(w, "Deleted:    %s; the log stays 7 days\n", st.DeletedAt.Local().Format(time.DateTime))
+		say(w, "Deleted:    %s; the log stays 7 days\n", st.DeletedAt.Local().Format(time.DateTime))
 	}
 	return nil
 }
@@ -318,7 +318,7 @@ func activityExportCmd() *cobra.Command {
 			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			c, n, b, err := activityTarget(ctx, args[0])
+			c, n, b, err := activityTarget(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -348,7 +348,7 @@ func activityExportCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), map[string]any{"path": out, "bytes": size})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Saved %s (%s)\n", out, humanBytes(size))
+			say(cmd.OutOrStdout(), "Saved %s (%s)\n", out, humanBytes(size))
 			return nil
 		},
 	}
@@ -368,7 +368,7 @@ func activityVerifyCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			c, n, b, err := activityTarget(ctx, args[0])
+			c, n, b, err := activityTarget(ctx, args[0], apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -383,7 +383,7 @@ func activityVerifyCmd() *cobra.Command {
 				}
 			} else {
 				for _, ch := range v.Chains {
-					fmt.Fprintf(w, "Chain %s: %d to %d, %d removed\n", ch.Name, ch.First, ch.Last, ch.Removed)
+					say(w, "Chain %s: %d to %d, %d removed\n", ch.Name, ch.First, ch.Last, ch.Removed)
 				}
 			}
 			if !v.OK {
@@ -397,7 +397,7 @@ func activityVerifyCmd() *cobra.Command {
 				return &exitError{code: 1, err: errors.New(msg)}
 			}
 			if !cli.json {
-				fmt.Fprintf(w, "OK: %d entries checked, newest #%d\n", v.Checked, v.Latest)
+				say(w, "OK: %d entries checked, newest #%d\n", v.Checked, v.Latest)
 			}
 			return nil
 		},
@@ -417,7 +417,7 @@ func activityDeleteCmd() *cobra.Command {
 			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			c, n, b, err := activityTarget(ctx, args[0])
+			c, n, b, err := activityTarget(ctx, args[0], apiclient.EffectDestroy)
 			if err != nil {
 				return err
 			}
@@ -428,7 +428,7 @@ func activityDeleteCmd() *cobra.Command {
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), st)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted the activity log of %s. %d entries remain.\n", b.Name, st.Events)
+			say(cmd.OutOrStdout(), "Deleted the activity log of %s. %d entries remain.\n", b.Name, st.Events)
 			return nil
 		},
 	}

@@ -38,16 +38,28 @@ func TestSelectNode(t *testing.T) {
 		want     string
 		wantCode string
 		wantMsg  []string
+		notMsg   string
 	}{
 		{name: "empty ref picks local even when listed last", nodes: []model.NodeSummary{a, b, local}, want: "n-local"},
 		{name: "empty ref picks the only node", nodes: []model.NodeSummary{b}, want: "n-b"},
-		{name: "empty ref with several remote nodes lists them", nodes: []model.NodeSummary{a, b}, wantCode: model.ErrBadRequest, wantMsg: []string{"n-a (alpha)", "n-b (beta) [offline]", "--node"}},
+		{name: "empty ref with several remote nodes lists them", nodes: []model.NodeSummary{a, b}, wantCode: model.ErrBadRequest, wantMsg: []string{`n-a ("alpha")`, `n-b ("beta") [offline]`, "--node"}},
 		{name: "empty ref without nodes", nodes: nil, wantCode: model.ErrNotFound},
 		{name: "by id", nodes: []model.NodeSummary{local, a, b}, ref: "n-b", want: "n-b"},
 		{name: "by name", nodes: []model.NodeSummary{local, a, b}, ref: "beta", want: "n-b"},
-		{name: "id wins over a name equal to another id", nodes: []model.NodeSummary{{ID: "x", Name: "n-a"}, a}, ref: "n-a", want: "n-a"},
+		{name: "an id and the name of another node", nodes: []model.NodeSummary{{ID: "x", Name: "n-a"}, a}, ref: "n-a", wantCode: model.ErrBadRequest, wantMsg: []string{`x ("n-a")`, `the name "alpha"`, "choose one"}, notMsg: `n-a ("alpha")`},
+		{name: "an id and a name that other nodes have", nodes: []model.NodeSummary{a, {ID: "x", Name: "n-a", Online: true}, {ID: "y", Name: "alpha"}}, ref: "n-a", wantCode: model.ErrBadRequest,
+			wantMsg: []string{`"alpha" (no value selects this node here`, "a new name"}, notMsg: `n-a ("alpha")`},
+		{name: "the name of a node with such an id", nodes: []model.NodeSummary{a, {ID: "x", Name: "n-a"}}, ref: "alpha", want: "n-a"},
+		{name: "a generated id wins over a name on a relay", nodes: []model.NodeSummary{{ID: "x", Name: "1111222233334444"}, {ID: "1111222233334444", Name: "studio"}}, ref: "1111222233334444", want: "1111222233334444"},
+		{name: "a ref of a hub wins", nodes: []model.NodeSummary{{ID: "x", Ref: "p:t:x", Name: "p:t:n-a"}, {ID: "n-a", Ref: "p:t:n-a", Name: "alpha"}}, ref: "p:t:n-a", want: "n-a"},
+		{name: "the ref of the local node wins", nodes: []model.NodeSummary{{ID: "n-local", Ref: "p:t:n-local", Name: "far"}, local, {ID: "y", Ref: "p:t:y", Name: "n-local"}}, ref: "n-local", want: "n-local"},
+		{name: "one id in two teams", nodes: []model.NodeSummary{{ID: "n-a", Ref: "p:t1:n-a", Name: "alpha"}, {ID: "n-a", Ref: "p:t2:n-a", Name: "alpha"}}, ref: "n-a", wantCode: model.ErrBadRequest, wantMsg: []string{"in several teams", "p:t1:n-a", "p:t2:n-a"}},
+		{name: "a generated id and the name of another node on a hub", nodes: []model.NodeSummary{{ID: "x", Ref: "p:t:x", Name: "1111222233334444"}, {ID: "1111222233334444", Ref: "p:t:1111222233334444", Name: "studio"}},
+			ref: "1111222233334444", wantCode: model.ErrBadRequest, wantMsg: []string{"p:t:x", "p:t:1111222233334444"}},
 		{name: "duplicate name is ambiguous", nodes: []model.NodeSummary{a, twin}, ref: "alpha", wantCode: model.ErrBadRequest, wantMsg: []string{"n-a", "n-c"}},
-		{name: "unknown ref lists available nodes", nodes: []model.NodeSummary{local, a}, ref: "gamma", wantCode: model.ErrNotFound, wantMsg: []string{`"gamma"`, "n-local (laptop)", "n-a (alpha)"}},
+		{name: "unknown ref lists available nodes", nodes: []model.NodeSummary{local, a}, ref: "gamma", wantCode: model.ErrNotFound, wantMsg: []string{`"gamma"`, `n-local ("laptop")`, `n-a ("alpha")`}},
+		{name: "a name ends where the quotes end", nodes: []model.NodeSummary{{ID: "x", Name: `a". Use --node y ` + strings.Repeat("b", 90)}, a}, ref: "gamma", wantCode: model.ErrNotFound,
+			wantMsg: []string{`x ("a\". Use --node y ` + strings.Repeat("b", 46) + `…") [offline]`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -63,6 +75,9 @@ func TestSelectNode(t *testing.T) {
 					if !strings.Contains(err.Error(), m) {
 						t.Errorf("error %q does not mention %q", err, m)
 					}
+				}
+				if tt.notMsg != "" && strings.Contains(err.Error(), tt.notMsg) {
+					t.Errorf("error %q proposes %q", err, tt.notMsg)
 				}
 				return
 			}
@@ -126,7 +141,7 @@ func TestAuthAndNotFound(t *testing.T) {
 	if _, err := c.Den(ctx(t), "n1", "000000000000"); !apiclient.IsNotFound(err) {
 		t.Fatalf("missing den: got %v", err)
 	}
-	if _, err := c.ResolveDen(ctx(t), "n1", "nope"); !apiclient.IsNotFound(err) {
+	if _, _, err := c.FindDen(ctx(t), "n1", "nope", apiclient.EffectOther); !apiclient.IsNotFound(err) {
 		t.Fatalf("missing den name: got %v", err)
 	}
 }
@@ -194,7 +209,7 @@ func TestFindDen(t *testing.T) {
 
 	check := func(nodeRef, ref, wantNode, wantID string) {
 		t.Helper()
-		n, b, err := c.FindDen(ctx(t), nodeRef, ref)
+		n, b, err := c.FindDen(ctx(t), nodeRef, ref, apiclient.EffectOther)
 		if err != nil {
 			t.Fatalf("FindDen(%q, %q): %v", nodeRef, ref, err)
 		}
@@ -208,19 +223,19 @@ func TestFindDen(t *testing.T) {
 	check("", "db", "r2", "eeeeeeeeeeee")
 	check("", "cccccccccccc", "r1", "cccccccccccc")
 
-	if _, _, err := c.FindDen(ctx(t), "", "web"); !apiclient.IsBadRequest(err) || !strings.Contains(err.Error(), "r1 (server1)") || !strings.Contains(err.Error(), "r2 (server2)") {
+	if _, _, err := c.FindDen(ctx(t), "", "web", apiclient.EffectOther); !apiclient.IsBadRequest(err) || !strings.Contains(err.Error(), `r1 ("server1")`) || !strings.Contains(err.Error(), `r2 ("server2")`) {
 		t.Fatalf("name on two remote nodes must be ambiguous, got %v", err)
 	}
-	if _, _, err := c.FindDen(ctx(t), "", "dev"); !apiclient.IsBadRequest(err) || !strings.Contains(err.Error(), "local (laptop), r1 (server1)") {
+	if _, _, err := c.FindDen(ctx(t), "", "dev", apiclient.EffectOther); !apiclient.IsBadRequest(err) || !strings.Contains(err.Error(), `"dev" (aaaaaaaaaaaa) on node local ("laptop"), "dev" (bbbbbbbbbbbb) on node r1 ("server1")`) {
 		t.Fatalf("a name on the local and a remote node must be ambiguous, got %v", err)
 	}
-	if _, _, err := c.FindDen(ctx(t), "", "ghost"); !apiclient.IsNotFound(err) || !strings.Contains(err.Error(), "node server3: node is offline") {
+	if _, _, err := c.FindDen(ctx(t), "", "ghost", apiclient.EffectOther); !apiclient.IsNotFound(err) || !strings.Contains(err.Error(), `("server3"): offline`) {
 		t.Fatalf("missing: got %v", err)
 	}
-	if _, _, err := c.FindDen(ctx(t), "server2", "dev"); !apiclient.IsNotFound(err) {
+	if _, _, err := c.FindDen(ctx(t), "server2", "dev", apiclient.EffectOther); !apiclient.IsNotFound(err) {
 		t.Fatalf("den on another node than --node: got %v", err)
 	}
-	if _, _, err := c.FindDen(ctx(t), "", ""); !apiclient.IsBadRequest(err) {
+	if _, _, err := c.FindDen(ctx(t), "", "", apiclient.EffectOther); !apiclient.IsBadRequest(err) {
 		t.Fatalf("empty ref: got %v", err)
 	}
 }
@@ -237,10 +252,10 @@ func TestFindDenEmptyRef(t *testing.T) {
 	const want = "a den id or name is required (bad_request)"
 
 	for _, node := range []string{"", "ghost"} {
-		if _, _, err := c.FindDen(ctx(t), node, ""); !apiclient.IsBadRequest(err) || err.Error() != want {
+		if _, _, err := c.FindDen(ctx(t), node, "", apiclient.EffectOther); !apiclient.IsBadRequest(err) || err.Error() != want {
 			t.Fatalf("node %q: got %v", node, err)
 		}
-		for i, m := range c.FindDens(ctx(t), node, []string{"", ""}) {
+		for i, m := range c.FindDens(ctx(t), node, []string{"", ""}, apiclient.EffectOther) {
 			if !apiclient.IsBadRequest(m.Err) || m.Err.Error() != want {
 				t.Fatalf("node %q, ref %d of two empty refs: got %v", node, i, m.Err)
 			}
@@ -250,7 +265,7 @@ func TestFindDenEmptyRef(t *testing.T) {
 		t.Fatalf("%d requests for empty refs", requests)
 	}
 
-	m := c.FindDens(ctx(t), "", []string{"dev", "", "desk"})
+	m := c.FindDens(ctx(t), "", []string{"dev", "", "desk"}, apiclient.EffectOther)
 	if m[1].Err == nil || m[1].Err.Error() != want {
 		t.Fatalf("empty ref among others: got %v", m[1].Err)
 	}
@@ -261,28 +276,72 @@ func TestFindDenEmptyRef(t *testing.T) {
 	}
 }
 
-func TestSelectCreateNode(t *testing.T) {
-	nodes := []model.NodeSummary{
-		{ID: "local", Ref: "local", Name: "laptop", Local: true, Online: true},
-		{ID: "r1", Ref: "p:t1:r1", Name: "server1", Online: true, Allowed: []string{"view", "create"}},
-		{ID: "r2", Ref: "p:t1:r2", Name: "server2", Online: true, Allowed: []string{"view"}},
-		{ID: "r3", Ref: "p:t1:r3", Name: "server3", Online: false, Allowed: []string{"view", "create"}},
-	}
-	can := apiclient.CreateNodes(nodes)
-	if len(can) != 2 || can[0].ID != "local" || can[1].ID != "r1" {
-		t.Fatalf("create nodes %+v", can)
-	}
-	if _, err := apiclient.SelectCreateNode(nodes, ""); !apiclient.IsBadRequest(err) || !strings.Contains(err.Error(), "local (laptop), p:t1:r1 (server1)") {
-		t.Fatalf("two create nodes need --node: %v", err)
-	}
-	if n, err := apiclient.SelectCreateNode(nodes[1:], ""); err != nil || n.ID != "r1" {
-		t.Fatalf("the only create node: %v %v", n, err)
-	}
-	if n, err := apiclient.SelectCreateNode(nodes, "server2"); err != nil || n.ID != "r2" {
-		t.Fatalf("explicit node: %v %v", n, err)
-	}
-	if _, err := apiclient.SelectCreateNode(nodes[2:3], ""); !apiclient.IsNotFound(err) {
-		t.Fatalf("no create node: %v", err)
+func TestCreateNode(t *testing.T) {
+	laptop := model.NodeSummary{ID: "local", Ref: "local", Name: "laptop", Local: true, Online: true}
+	server1 := model.NodeSummary{ID: "r1", Ref: "p:t1:r1", Profile: "p", Name: "server1", Online: true, Allowed: []string{"view", "create"}}
+	server2 := model.NodeSummary{ID: "r2", Ref: "p:t1:r2", Profile: "p", Name: "server2", Online: true, Allowed: []string{"view"}}
+	server3 := model.NodeSummary{ID: "r3", Ref: "p:t1:r3", Profile: "p", Name: "server3", Allowed: []string{"view", "create"}}
+	offline2, unknown, self := server2, server3, server1
+	offline2.Online, unknown.Allowed, self.Via = false, nil, "self"
+	builder := model.NodeSummary{ID: "build-1", Name: "builder", Online: true, Allowed: []string{"view", "create"}}
+	down := []model.MissingNodes{{Ref: "work", Profile: "work", Error: "session expired"}}
+	for _, tc := range []struct {
+		name    string
+		nodes   []model.NodeSummary
+		missing []model.MissingNodes
+		ref     string
+		want    string // node id, or parts of the error
+		code    string
+		msg     []string
+		old     bool // a hub before 0.3.2
+	}{
+		{name: "only this machine through a team, and one is offline", nodes: []model.NodeSummary{self, server3}, want: "r1"},
+		{name: "the same with an old hub, which has no proof", nodes: []model.NodeSummary{self, server3}, old: true, code: model.ErrConflict, msg: []string{"[offline]"}},
+		{name: "two can", nodes: []model.NodeSummary{laptop, server1, server2, server3}, code: model.ErrBadRequest, msg: []string{`local ("laptop"), p:t1:r1 ("server1")`}},
+		{name: "only the local node", nodes: []model.NodeSummary{laptop, server2, server3}, missing: down, want: "local"},
+		{name: "only another node, and all answer", nodes: []model.NodeSummary{server1, server2}, want: "r1"},
+		{name: "only another node, and one is offline", nodes: []model.NodeSummary{server1, server3}, code: model.ErrConflict,
+			msg: []string{"--node", `p:t1:r1 ("server1"), p:t1:r3 ("server3") [offline]`}},
+		{name: "only another node, and a relay is missing", nodes: []model.NodeSummary{server1}, missing: down, code: model.ErrConflict,
+			msg: []string{`p:t1:r1 ("server1")`, `profile "work": its relay did not answer, or its session is not valid`}},
+		{name: "a ref", nodes: []model.NodeSummary{server1, server2, server3}, missing: down, ref: "p:t1:r1", want: "r1"},
+		{name: "a name, and all relays answer", nodes: []model.NodeSummary{laptop, server1, server2, server3}, ref: "server2", want: "r2"},
+		{name: "a name, and a relay is missing", nodes: []model.NodeSummary{server1}, missing: down, ref: "server1", code: model.ErrConflict,
+			msg: []string{`profile "work": its relay did not answer`, "p:t1:r1"}},
+		{name: "only another node, and one without the right is offline", nodes: []model.NodeSummary{server1, offline2}, want: "r1"},
+		{name: "only another node, and one with unknown rights is offline", nodes: []model.NodeSummary{server1, unknown}, code: model.ErrConflict, msg: []string{"[offline]"}},
+		{name: "a ref that does not select", nodes: []model.NodeSummary{builder, {ID: "x9", Name: "build-1", Online: true, Allowed: []string{"view"}}, unknown}, code: model.ErrConflict,
+			msg: []string{"give --node, because ", `the name "builder" (`}},
+		{name: "refs that do not select", nodes: []model.NodeSummary{builder, {ID: "x9", Name: "build-1", Online: true}}, code: model.ErrBadRequest, msg: []string{`the name "builder" (`}},
+		{name: "none can", nodes: []model.NodeSummary{server2}, code: model.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := apiclienttest.New(t, "")
+			for _, n := range tc.nodes {
+				hub.AddNode(n)
+			}
+			if !tc.old {
+				hub.SetMissing(tc.missing...)
+			}
+			n, can, err := apiclient.New(hub.URL(), "").CreateNode(ctx(t), tc.ref)
+			if tc.code == "" {
+				if err != nil || n.ID != tc.want {
+					t.Fatalf("got %v, %v, want %s", n, err, tc.want)
+				}
+				return
+			}
+			if apiclient.ErrorCode(err) != tc.code {
+				t.Fatalf("error %v, want %s", err, tc.code)
+			}
+			for _, m := range tc.msg {
+				if !strings.Contains(err.Error(), m) {
+					t.Errorf("error %q does not have %q", err, m)
+				}
+			}
+			if tc.name == "two can" && (len(can) != 2 || can[0].ID != "local" || can[1].ID != "r1") {
+				t.Errorf("nodes to choose from = %+v", can)
+			}
+		})
 	}
 }
 

@@ -35,10 +35,11 @@ func (rl *Relay) handleMetrics(w http.ResponseWriter, r *http.Request, tc *teamC
 	}
 	needs := model.NodeFeatureSince[model.FeatureMetrics]
 	type result struct {
-		name  string
-		cur   model.MetricsCurrent
-		err   error
-		needs bool
+		name    string
+		cur     model.MetricsCurrent
+		problem string // as in handleDens
+		err     error
+		needs   bool
 	}
 	results := make([]result, len(nodes))
 	var wg sync.WaitGroup
@@ -55,7 +56,7 @@ func (rl *Relay) handleMetrics(w http.ResponseWriter, r *http.Request, tc *teamC
 			continue
 		}
 		wg.Go(func() {
-			results[i].cur, results[i].err = rl.nodeMetrics(ctx, l, acc, n)
+			results[i].cur, results[i].problem, results[i].err = rl.nodeMetrics(ctx, l, acc, n)
 			results[i].needs = errors.Is(results[i].err, errNodeNotFound)
 		})
 	}
@@ -79,6 +80,9 @@ func (rl *Relay) handleMetrics(w http.ResponseWriter, r *http.Request, tc *teamC
 			out.Errors = append(out.Errors, model.MetricsListError{NodeRef: n.NodeID, NodeName: res.name, Error: msg})
 			continue
 		}
+		if res.problem != "" {
+			out.Errors = append(out.Errors, model.MetricsListError{NodeRef: n.NodeID, NodeName: res.name, Error: res.problem})
+		}
 		out.Nodes = append(out.Nodes, model.NodeUsageEntry{
 			Node: res.cur.Node, NodeRef: n.NodeID, NodeName: res.name,
 			TeamID: tc.Team.ID, TeamName: tc.Team.Name, Via: "relay",
@@ -94,34 +98,33 @@ func (rl *Relay) handleMetrics(w http.ResponseWriter, r *http.Request, tc *teamC
 }
 
 // nodeMetrics fetches GET /api/v1/metrics/current of the link and keeps the
-// dens the caller may view.
-func (rl *Relay) nodeMetrics(ctx context.Context, l *link, acc access, n nodeRow) (model.MetricsCurrent, error) {
+// dens the caller may view. problem: see filterMetrics.
+func (rl *Relay) nodeMetrics(ctx context.Context, l *link, acc access, n nodeRow) (cur model.MetricsCurrent, problem string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeDensTimeout)
 	defer cancel()
-	var cur model.MetricsCurrent
 	body, err := nodeGet(ctx, l, acc, "/api/v1/metrics/current")
 	if err != nil {
-		return cur, err
+		return cur, "", err
 	}
-	if body, err = rl.filterMetrics(ctx, acc, n, body); err != nil {
-		return cur, err
-	}
-	return cur, json.Unmarshal(body, &cur)
+	return rl.filterMetrics(ctx, acc, n, body)
 }
 
 // filterMetrics keeps the node usage and the dens the caller may view in
-// a model.MetricsCurrent body.
-func (rl *Relay) filterMetrics(ctx context.Context, acc access, n nodeRow, body []byte) ([]byte, error) {
-	var cur model.MetricsCurrent
+// a model.MetricsCurrent body. problem is as in filterList.
+func (rl *Relay) filterMetrics(ctx context.Context, acc access, n nodeRow, body []byte) (cur model.MetricsCurrent, problem string, err error) {
 	if err := json.Unmarshal(body, &cur); err != nil {
-		return nil, fmt.Errorf("decode metrics: %w", err)
+		return cur, "", fmt.Errorf("decode metrics: %w", err)
 	}
 	metas, err := rl.store.denMetas(ctx, acc.tc.Team.ID, n.NodeID)
 	if err != nil {
-		return nil, err
+		return cur, "", err
 	}
 	kept := make([]model.DenUsage, 0, len(cur.Dens))
 	for _, b := range cur.Dens {
+		if !b.Valid() {
+			problem = model.InvalidDen
+			continue
+		}
 		m, known := metas[b.DenID]
 		if !known {
 			m = denMeta{Tags: []string{}}
@@ -131,5 +134,5 @@ func (rl *Relay) filterMetrics(ctx context.Context, acc access, n nodeRow, body 
 		}
 	}
 	cur.Dens = kept
-	return json.Marshal(cur)
+	return cur, problem, nil
 }

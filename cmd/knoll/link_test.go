@@ -170,7 +170,7 @@ func localHubStub(t *testing.T, home string, features []string, dens []model.Den
 		mux.HandleFunc("GET /api/v1/nodes/n1/api/v1/dens", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, dens) })
 	}
 	mux.HandleFunc("GET /api/v1/dens", func(w http.ResponseWriter, _ *http.Request) {
-		j(w, 200, model.DenList{Dens: []model.DenEntry{{Via: "local", NodeID: "n1", Den: model.Den{ID: "adrift", Labels: map[string]string{backend.LabelLink: "gone"}}}}})
+		j(w, 200, model.DenList{Dens: []model.DenEntry{{Via: "local", NodeID: "n1", Den: model.Den{ID: "aaaaaaaaaaaa", Name: "adrift", Labels: map[string]string{backend.LabelLink: "gone"}}}}})
 	})
 	mux.HandleFunc("DELETE /api/v1/links/l1", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	mux.HandleFunc("DELETE /api/v1/profiles/a", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
@@ -191,8 +191,10 @@ func localHubStub(t *testing.T, home string, features []string, dens []model.Den
 
 func TestLinkRmWarnsWithServer(t *testing.T) {
 	home := tempDir(t)
-	of := func(link string) model.Den { return model.Den{Labels: map[string]string{backend.LabelLink: link}} }
-	listen := localHubStub(t, home, nil, []model.Den{of("l1"), of("l2"), of("l1"), {}})
+	of := func(link string) model.Den {
+		return model.Den{ID: "aaaaaaaaaaaa", Name: "dev", Labels: map[string]string{backend.LabelLink: link}}
+	}
+	listen := localHubStub(t, home, nil, []model.Den{of("l1"), of("l2"), of("l1"), of("")})
 	if r := runCLIAt(t, home, listen, "", "link", "rm", "l1"); r.err == nil || !strings.Contains(r.err.Error(), "There are 2 dens of link l1 (team Ops on https://relay.example.com)") {
 		t.Fatalf("rm = %v", r.err)
 	}
@@ -399,7 +401,7 @@ func TestDenLsShowsLostLinks(t *testing.T) {
 	team := func(out, den string) string {
 		t.Helper()
 		for _, l := range strings.Split(out, "\n") {
-			if strings.HasPrefix(l, den+" ") {
+			if strings.HasPrefix(l, denID(den)+" ") {
 				return l
 			}
 		}

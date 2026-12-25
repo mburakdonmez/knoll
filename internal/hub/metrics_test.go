@@ -57,6 +57,7 @@ func TestMetricsAggregate(t *testing.T) {
 	r2 := newFakeRelay(t, "s2", map[string][]string{"t2": {"down2", "deny2"}})
 	e.addProfile("p1", r1, "s1")
 	e.addProfile("p2", r2, "s2")
+	e.b.links = []model.NodeLink{{ID: "l1", RelayURL: r1.srv.URL, TeamID: "t1", NodeID: "local1"}}
 
 	var list model.MetricsList
 	if code, body := e.do("GET", "/api/v1/metrics/current", nil, &list); code != 200 {

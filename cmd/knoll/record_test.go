@@ -157,7 +157,7 @@ func TestRecordStreamCtrlCStopsOnNode(t *testing.T) {
 	cli = clientFlags{json: true}
 	t.Cleanup(func() { cli = clientFlags{} })
 	c := apiclient.New(hub.URL(), session)
-	n, b, err := c.FindDen(context.Background(), "", "desk")
+	n, b, err := c.FindDen(context.Background(), "", "desk", apiclient.EffectOther)
 	if err != nil {
 		t.Fatal(err)
 	}

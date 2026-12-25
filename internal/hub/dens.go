@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,10 +22,12 @@ const defaultDenTimeout = 5 * time.Second
 
 // handleDens lists the dens of every node of GET /api/v1/nodes, in
 // parallel. A node that fails or is offline adds an entry to errors and does
-// not fail the answer. ?node=<ref> keeps one node.
+// not fail the answer, and so does a profile or a team whose nodes are not known.
+// ?node=<ref> keeps one node.
 func (h *Hub) handleDens(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	nodes := h.filteredNodes(ctx, r.URL.Query().Get("node"))
+	filter := r.URL.Query().Get("node")
+	nodes, missing := h.filteredNodes(ctx, filter)
 	entries, err := h.profiles.List()
 	if err != nil {
 		h.writeErr(w, err)
@@ -36,11 +39,12 @@ func (h *Hub) handleDens(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type result struct {
-		dens []model.Den
-		err  error
+		dens    []model.Den
+		problem string // why dens does not have every den that the node sent
+		err     error
 	}
 	results := make([]result, len(nodes))
-	localID, local := h.b.LocalNode()
+	_, local := h.b.LocalNode()
 	var wg sync.WaitGroup
 	for i, n := range nodes {
 		switch {
@@ -54,7 +58,7 @@ func (h *Hub) handleDens(w http.ResponseWriter, r *http.Request) {
 				results[i].err = errors.New("no profile " + n.Profile)
 				continue
 			}
-			wg.Go(func() { results[i].dens, results[i].err = h.relayDens(ctx, e, n) })
+			wg.Go(func() { results[i].dens, results[i].problem, results[i].err = h.relayDens(ctx, e, n) })
 		}
 	}
 	wg.Wait()
@@ -62,24 +66,34 @@ func (h *Hub) handleDens(w http.ResponseWriter, r *http.Request) {
 	// The local list has every den of this node, also those created
 	// through a link. Such a den shows once: with its team, through the
 	// relay, when that answered.
-	viaSelf := map[string]bool{}
+	var own []model.Den
 	for i, n := range nodes {
-		if n.Via == "self" && n.ID == localID && results[i].err == nil {
-			for _, b := range results[i].dens {
-				viaSelf[b.ID] = true
-			}
+		dens, problem := model.ValidDens(results[i].dens)
+		results[i].dens, results[i].problem = dens, cmp.Or(results[i].problem, problem)
+		if n.Via == "local" {
+			own = dens
 		}
 	}
-	out := model.DenList{Dens: []model.DenEntry{}, Errors: []model.DenListError{}}
-	// Profiles on one relay in one team see the same dens: keep the one with the most rights.
+	shown := h.listCopies(ctx, nodes, own, func(i int, yield func(id, den string)) {
+		for _, b := range results[i].dens {
+			yield(b.ID, b.ID)
+		}
+	})
+	out := model.DenList{Dens: []model.DenEntry{}, Errors: []model.DenListError{}, Missing: missing}
+	// Two profiles can see the same dens: keep the one with the most rights at the first URL.
 	seen := map[string]int{}
-	for i, n := range nodes {
+	for _, i := range shown.order {
+		n := nodes[i]
 		if err := results[i].err; err != nil {
 			out.Errors = append(out.Errors, model.DenListError{NodeRef: n.Ref, NodeName: n.Name, Error: listError(err, h.denTimeout)})
 			continue
 		}
+		if p := results[i].problem; p != "" {
+			out.Errors = append(out.Errors, model.DenListError{NodeRef: n.Ref, NodeName: n.Name, Error: p, Listed: true})
+		}
 		for _, b := range results[i].dens {
-			if n.Via == "local" && viaSelf[b.ID] {
+			key, ok := shown.key(i, b.ID)
+			if !ok {
 				continue
 			}
 			e := model.DenEntry{
@@ -88,44 +102,47 @@ func (h *Hub) handleDens(w http.ResponseWriter, r *http.Request) {
 			}
 			if n.Profile != "" {
 				e.RelayURL = relayOf[n.Profile].RelayURL
-				key := strings.TrimRight(e.RelayURL, "/") + "\x00" + n.TeamID + "\x00" + n.ID + "\x00" + b.ID
-				if j, dup := seen[key]; dup {
-					if len(b.Allowed) > len(out.Dens[j].Den.Allowed) {
-						out.Dens[j] = e
-					}
-					continue
-				}
-				seen[key] = len(out.Dens)
 			}
+			if j, dup := seen[key]; dup {
+				if len(b.Allowed) > len(out.Dens[j].Den.Allowed) && tunnel.SameRelay(e.RelayURL, out.Dens[j].RelayURL) {
+					out.Dens[j] = e
+				}
+				continue
+			}
+			seen[key] = len(out.Dens)
 			out.Dens = append(out.Dens, e)
+		}
+	}
+	if filter == "" {
+		for _, m := range missing {
+			out.Errors = append(out.Errors, model.DenListError{NodeRef: m.Ref, NodeName: m.Name(), Error: m.Error, Profile: m.Profile})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// filteredNodes is GET /api/v1/nodes, cut to one node when filter is set.
-func (h *Hub) filteredNodes(ctx context.Context, filter string) []model.NodeSummary {
-	nodes := h.nodeList(ctx)
+// filteredNodes is nodeList, with the nodes cut to one node when filter is set.
+func (h *Hub) filteredNodes(ctx context.Context, filter string) ([]model.NodeSummary, []model.MissingNodes) {
+	nodes, missing := h.nodeList(ctx)
 	if filter == "" {
-		return nodes
+		return nodes, missing
 	}
 	// This machine seen through a relay ("self") is the same node as the
 	// local one: keep the local list too, so its dens that no team can
 	// see (made here, not through a link) show on its node page as well.
-	localID, _ := h.b.LocalNode()
 	self := false
 	for _, n := range nodes {
-		if sameRef(n.Ref, filter) && n.Via == "self" && n.ID == localID {
+		if sameRef(n.Ref, filter) && n.Via == "self" {
 			self = true
 		}
 	}
 	kept := nodes[:0]
 	for _, n := range nodes {
-		if sameRef(n.Ref, filter) || (self && n.Via == "local" && n.ID == localID) {
+		if sameRef(n.Ref, filter) || (self && n.Via == "local") {
 			kept = append(kept, n)
 		}
 	}
-	return kept
+	return kept, missing
 }
 
 // sameRef compares a NodeSummary.Ref (path-escaped) with a ref from a query.
@@ -172,11 +189,12 @@ func (h *Hub) localGet(ctx context.Context, local http.Handler, path string, out
 	return nil
 }
 
-// relayDens lists the dens of one relay node through its profile.
-func (h *Hub) relayDens(ctx context.Context, e profiles.Entry, n model.NodeSummary) ([]model.Den, error) {
+// relayDens lists the dens of one relay node through its profile. problem: the relay left
+// out dens that are not valid.
+func (h *Hub) relayDens(ctx context.Context, e profiles.Entry, n model.NodeSummary) (dens []model.Den, problem string, err error) {
 	api, err := h.api(e.RelayURL, e.Session)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.denTimeout)
 	defer cancel()

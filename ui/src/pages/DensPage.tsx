@@ -353,9 +353,9 @@ export function DenTable({ groups, onChanged, teams }: { groups: DenGroup[]; onC
                   <td colSpan={columns}>
                     <span className="badge state-error">
                       <span className="badge-dot" aria-hidden="true" />
-                      Unreachable
+                      {x.listed ? 'Not valid' : 'Unreachable'}
                     </span>{' '}
-                    <Link href={`/nodes/${encodeURIComponent(x.node_ref)}`} className="strong">
+                    <Link href={x.profile ? '/profiles' : `/nodes/${encodeURIComponent(x.node_ref)}`} className="strong">
                       {x.node_name}
                     </Link>{' '}
                     <span className="muted small">{x.error}</span>

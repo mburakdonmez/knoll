@@ -20,6 +20,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/hub"
 	knollmcp "github.com/mburakdonmez/knoll/internal/mcp"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/profiles"
 )
 
 // hubBackend is a local hub whose local node is node n1 of a fake hub.
@@ -31,6 +32,9 @@ func (b hubBackend) UpdateSettings(context.Context, model.Settings) (model.Setti
 }
 func (b hubBackend) LocalNode() (string, http.Handler) { return "n1", b.node.NodeAPI("n1") }
 func (b hubBackend) Links() []model.NodeLink           { return nil }
+func (b hubBackend) LinkOn(context.Context, profiles.Entry, string) (string, hub.LinkProof) {
+	return "", hub.NoProof
+}
 func (b hubBackend) CreateLink(context.Context, model.LinkRequest) (model.NodeLink, error) {
 	return model.NodeLink{}, nil
 }

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -75,7 +74,7 @@ func runtimeLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, err := c.ResolveNode(ctx, cli.node)
+			n, err := c.ResolveNode(ctx, cli.node, apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -102,8 +101,8 @@ func runtimeLsCmd() *cobra.Command {
 
 // printEngines shows the runtimes of node, "" for the local one.
 func printEngines(out io.Writer, engines []model.Engine, node string) {
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tDEFAULT\tISOLATIONS\tDENS\tACTIONS")
+	tw := newTable(out)
+	tw.row("ID\tNAME\tSTATUS\tDEFAULT\tISOLATIONS\tDENS\tACTIONS")
 	for _, e := range engines {
 		def := ""
 		if e.Default {
@@ -117,24 +116,24 @@ func printEngines(out io.Writer, engines []model.Engine, node string) {
 		for i, a := range e.Actions {
 			actions[i] = runtimeVerb(a)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%s\n", e.ID, e.Name, status, def, dash(strings.Join(e.Isolations, ",")),
+		tw.row("%s\t%s\t%s\t%s\t%s\t%d/%d\t%s", e.ID, e.Name, status, def, dash(strings.Join(e.Isolations, ",")),
 			e.Dens.Running, e.Dens.Total, dash(strings.Join(actions, ",")))
 	}
-	_ = tw.Flush()
+	_ = tw.flush()
 	for _, e := range engines {
 		unmet := unmetRequirements(e)
 		if e.Detail == "" && len(e.Help) == 0 && e.Endpoint == "" && unmet == "" && e.DefaultIsolation == "" && e.GVisor == nil && len(e.OtherEngines) == 0 {
 			continue
 		}
-		fmt.Fprintf(out, "\n%s:\n", e.ID)
+		say(out, "\n%s:\n", e.ID)
 		if e.Endpoint != "" {
-			fmt.Fprintf(out, "  endpoint: %s\n", e.Endpoint)
+			say(out, "  endpoint: %s\n", e.Endpoint)
 		}
 		if e.Detail != "" {
-			fmt.Fprintf(out, "  %s\n", e.Detail)
+			say(out, "  %s\n", e.Detail)
 		}
 		if unmet != "" {
-			fmt.Fprintf(out, "  needs: %s\n", unmet)
+			say(out, "  needs: %s\n", unmet)
 		}
 		printOtherEngines(out, e, node)
 		printEngineExtras(out, e)
@@ -144,26 +143,26 @@ func printEngines(out io.Writer, engines []model.Engine, node string) {
 
 // printOtherEngines tells which dens wait for another engine than the one in use, and what to do. The values come
 // from the node, and a user copies the command into a shell: commandLine quotes them, and a value that it cannot
-// quote gives no command.
+// quote gives no command, and so does an id or a ref that is not plain.
 func printOtherEngines(out io.Writer, e model.Engine, node string) {
 	for _, o := range e.OtherEngines {
 		where := "Its endpoint is not known"
 		if o.Endpoint != "" {
-			where = "Its last endpoint was " + visible(o.Endpoint)
+			where = "Its last endpoint was " + o.Endpoint
 		} else if node != "" {
 			where = "Ask the operator of the node to select that engine"
 		}
-		fmt.Fprintf(out, "  %s in another engine than the one in use. %s\n", plural(o.Dens, "den"), where)
-		if o.Endpoint == "" || o.Endpoint == e.Endpoint {
+		say(out, "  %s in another engine than the one in use. %s\n", plural(o.Dens, "den"), where)
+		if o.Endpoint == "" || o.Endpoint == e.Endpoint || !model.PlainArg(e.ID) || node != "" && !model.PlainArg(node) {
 			continue
 		}
 		cmd, missing := commandLine(runtime.GOOS, "knoll runtime refresh", [][2]string{{"", e.ID}, {"--endpoint", o.Endpoint}, {"--node", node}})
 		if cmd != "" && missing == "" {
-			fmt.Fprintf(out, "    to use that engine: %s\n", cmd)
+			say(out, "    to use that engine: %s\n", cmd)
 		}
 	}
 	if len(e.OtherEngines) > 0 {
-		fmt.Fprintln(out, "    if that engine was reset or removed: knoll den rm --forget <den>...")
+		sayln(out, "    if that engine was reset or removed: knoll den rm --forget <den>...")
 	}
 }
 
@@ -183,11 +182,11 @@ func printHelp(out io.Writer, help []model.HelpItem) {
 	for _, h := range help {
 		switch h.Kind {
 		case model.HelpLink:
-			fmt.Fprintf(out, "  - %s: %s\n", h.Label, h.URL)
+			say(out, "  - %s: %s\n", h.Label, h.URL)
 		case model.HelpCommand:
-			fmt.Fprintf(out, "  - %s: %s\n", h.Label, h.Command)
+			say(out, "  - %s: %s\n", h.Label, h.Command)
 		case model.HelpAction:
-			fmt.Fprintf(out, "  - %s: knoll runtime %s %s\n", h.Label, runtimeVerb(h.Action), h.Engine)
+			say(out, "  - %s: knoll runtime %s %s\n", h.Label, model.CommandArg(runtimeVerb(h.Action), "<action>"), model.CommandArg(h.Engine, "<runtime>"))
 		}
 	}
 }
@@ -247,10 +246,10 @@ func (p *progressPrinter) show(line string) {
 	}
 	p.last = line
 	if p.tty {
-		fmt.Fprintf(p.w, "\r\033[K%s", line)
+		say(p.w, "\r\033[K%s", line)
 		return
 	}
-	fmt.Fprintln(p.w, line)
+	sayln(p.w, line)
 }
 
 func (p *progressPrinter) engine(e model.Engine) {
@@ -259,7 +258,7 @@ func (p *progressPrinter) engine(e model.Engine) {
 
 func (p *progressPrinter) done() {
 	if p.tty && p.last != "" {
-		fmt.Fprintln(p.w)
+		sayln(p.w)
 	}
 	p.last = ""
 }
@@ -325,7 +324,7 @@ func follow(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, node s
 	}
 	if !slices.Contains(last.Actions, model.EngineActionCancel) ||
 		!askCancel(cmd, fmt.Sprintf("Cancel the %s of runtime %s? Downloads stay for the next try.", what, last.ID)) {
-		fmt.Fprintf(stderr, "Runtime %s is still %s in the background. Follow it with: knoll runtime ls\n", last.ID, last.Status)
+		say(stderr, "Runtime %s is still %s in the background. Follow it with: knoll runtime ls\n", last.ID, last.Status)
 		return last, nil
 	}
 	stop()
@@ -339,7 +338,7 @@ func follow(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, node s
 	got, err = c.WaitEngine(cctx, node, last.ID, pollInterval, p.engine)
 	p.done()
 	if err == nil {
-		fmt.Fprintln(stderr, "Canceled.")
+		sayln(stderr, "Canceled.")
 	}
 	return got, err
 }
@@ -395,7 +394,11 @@ func runtimeActionCmd(action, short string, docker, builtin bool) *cobra.Command
 			if err != nil {
 				return err
 			}
-			n, err := c.ResolveNode(ctx, cli.node)
+			eff := apiclient.EffectOther
+			if action == model.EngineActionRemove {
+				eff = apiclient.EffectDestroy // of every den on it
+			}
+			n, err := c.ResolveNode(ctx, cli.node, eff)
 			if err != nil {
 				return err
 			}
@@ -421,9 +424,9 @@ func runtimeActionCmd(action, short string, docker, builtin bool) *cobra.Command
 			if e.Default {
 				state += ", default"
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Runtime %s on node %s: %s\n", e.ID, n.Name, state)
+			say(cmd.OutOrStdout(), "Runtime %s on node %s: %s\n", e.ID, n.Name, state)
 			if e.Detail != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e.Detail)
+				say(cmd.OutOrStdout(), "  %s\n", e.Detail)
 			}
 			printHelp(cmd.OutOrStdout(), e.Help)
 			return nil

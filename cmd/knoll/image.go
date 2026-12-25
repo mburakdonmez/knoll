@@ -5,7 +5,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -59,7 +58,7 @@ func nodeFlag() string {
 	if cli.node == "" {
 		return ""
 	}
-	return " --node " + cli.node
+	return " --node " + model.CommandArg(cli.node, "<ref>")
 }
 
 func findImage(imgs []model.ImageStatus, kind model.DenKind) *model.ImageStatus {
@@ -96,7 +95,7 @@ func imageLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, err := c.ResolveNode(ctx, cli.node)
+			n, err := c.ResolveNode(ctx, cli.node, apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -116,8 +115,8 @@ func imageLsCmd() *cobra.Command {
 }
 
 func printImages(out io.Writer, imgs []model.ImageStatus) {
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "KIND\tRUNTIME\tSTATUS\tSIZE\tSOURCES\tUSED BY")
+	tw := newTable(out)
+	tw.row("KIND\tRUNTIME\tSTATUS\tSIZE\tSOURCES\tUSED BY")
 	release := ""
 	for _, img := range imgs {
 		status := img.Status
@@ -134,19 +133,19 @@ func printImages(out io.Writer, imgs []model.ImageStatus) {
 		case img.DownloadBytes > 0:
 			size = formatBytes(img.DownloadBytes) + " download"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", img.Kind, img.Engine, status, size,
+		tw.row("%s\t%s\t%s\t%s\t%s\t%s", img.Kind, img.Engine, status, size,
 			dash(strings.Join(img.AvailableSources, ",")), dash(strings.Join(img.UsedBy, ",")))
 		if img.ReleaseDetail != "" {
 			release = img.ReleaseDetail
 		}
 	}
-	_ = tw.Flush()
+	_ = tw.flush()
 	if release != "" {
-		fmt.Fprintf(out, "\nrelease: %s\n", release)
+		say(out, "\nrelease: %s\n", release)
 	}
 	for _, img := range imgs {
 		if img.Error != "" {
-			fmt.Fprintf(out, "%s: %s\n", img.Kind, img.Error)
+			say(out, "%s: %s\n", img.Kind, img.Error)
 		}
 	}
 }
@@ -218,7 +217,7 @@ func imagePrepareCmd() *cobra.Command {
 				return err
 			}
 			if !cli.json {
-				fmt.Fprintln(cmd.OutOrStdout(), done)
+				sayln(cmd.OutOrStdout(), done)
 			}
 			return nil
 		},
@@ -264,7 +263,7 @@ func imageRmCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, err := c.ResolveNode(ctx, cli.node)
+			n, err := c.ResolveNode(ctx, cli.node, apiclient.EffectOther)
 			if err != nil {
 				return err
 			}
@@ -280,7 +279,7 @@ func imageRmCmd() *cobra.Command {
 				case img == nil || img.Status == model.ImageMissing:
 					why = "not on this runtime"
 				case img.JobID != "":
-					why = fmt.Sprintf("job %s prepares it: cancel it first with knoll job cancel %s%s", img.JobID, img.JobID, nodeFlag())
+					why = fmt.Sprintf("job %s prepares it: cancel it first with knoll job cancel %s%s", img.JobID, model.CommandArg(img.JobID, "<job id>"), nodeFlag())
 				case len(img.UsedBy) > 0:
 					why = "used by " + strings.Join(img.UsedBy, ", ")
 				case !slices.Contains(img.Actions, model.ImageActionRemove):
@@ -291,14 +290,14 @@ func imageRmCmd() *cobra.Command {
 				} else if len(kinds) == 1 {
 					return fmt.Errorf("cannot remove the %s image: %s", kind, why)
 				} else if !cli.json {
-					fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", kind, why)
+					say(cmd.ErrOrStderr(), "%s: %s\n", kind, why)
 				}
 			}
 			if len(remove) == 0 {
 				if cli.json {
 					return printJSON(cmd.OutOrStdout(), []model.ImageStatus{})
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), "Nothing to remove.")
+				sayln(cmd.OutOrStdout(), "Nothing to remove.")
 				return nil
 			}
 			names := make([]string, len(remove))
@@ -317,7 +316,7 @@ func imageRmCmd() *cobra.Command {
 				}
 				out = append(out, *img)
 				if !cli.json {
-					fmt.Fprintf(cmd.OutOrStdout(), "Removed the %s image from runtime %s.\n", kind, img.Engine)
+					say(cmd.OutOrStdout(), "Removed the %s image from runtime %s.\n", kind, img.Engine)
 				}
 			}
 			if cli.json {

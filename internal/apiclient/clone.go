@@ -34,6 +34,9 @@ func (c *Client) CloneDen(ctx context.Context, node, id string, req model.CloneR
 	if err := c.doJSON(ctx, http.MethodPost, denPath(node, id)+"/clone", nil, req, &out); err != nil {
 		return nil, err
 	}
+	if _, err := validDen(&out.Clone); err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 
@@ -53,18 +56,29 @@ func SameNode(src, dst *model.NodeSummary) bool {
 }
 
 // CloneEnds finds den ref (on node nodeRef when set) and the target node to ("": the node of the
-// den), both nodes as full summaries: the plan needs their versions, teams and runtimes.
-func (c *Client) CloneEnds(ctx context.Context, nodeRef, ref, to string) (src *model.NodeSummary, b *model.Den, dst *model.NodeSummary, err error) {
-	entry, b, err := c.FindDen(ctx, nodeRef, ref)
+// den), both nodes as full summaries: the plan needs their versions, teams and runtimes. dryRun: the
+// caller only shows the plan.
+func (c *Client) CloneEnds(ctx context.Context, nodeRef, ref, to string, live, dryRun bool) (src *model.NodeSummary, b *model.Den, dst *model.NodeSummary, err error) {
+	source, target := CopyEffect(live), EffectSend
+	if dryRun {
+		source, target = EffectOther, EffectOther
+	}
+	entry, b, err := c.FindDen(ctx, nodeRef, ref, source)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if src, err = c.ResolveNode(ctx, NodeRef(entry)); err != nil {
+	l, err := c.nodeList(ctx)
+	if err != nil {
 		return nil, nil, nil, err
 	}
+	i := slices.IndexFunc(l.Nodes, func(n model.NodeSummary) bool { return NodeRef(&n) == NodeRef(entry) })
+	if i < 0 {
+		return nil, nil, nil, &Error{Status: http.StatusNotFound, Code: model.ErrNotFound, Message: fmt.Sprintf("node %s of den %s is not in the list of nodes now. Try again", NodeRef(entry), b.Name)}
+	}
+	src = &l.Nodes[i]
 	dst = src
 	if to != "" {
-		if dst, err = c.ResolveNode(ctx, to); err != nil {
+		if dst, err = c.nodeIn(ctx, l, to, target); err != nil {
 			return nil, nil, nil, err
 		}
 	}

@@ -114,9 +114,9 @@ func relayForwards(t *testing.T) (relay *apiclienttest.Hub, run func(args ...str
 	team := relay.AddTeam("acme", "ann@example.com")
 	relay.SetRelayFeatures(model.RelayFeatures())
 	relay.AddNode(model.NodeSummary{ID: "n1", Name: "server", Online: true, TeamID: team, TeamName: "acme"})
-	relay.AddDen("n1", model.Den{ID: "b1", Name: "dev", Kind: model.KindShell, State: model.StateRunning})
+	relay.AddDen("n1", model.Den{ID: devID, Name: "dev", Kind: model.KindShell, State: model.StateRunning})
 	// The relay lists only the den id of an entrance, as the real relay does: a confirm looks up the name.
-	relay.AddTeamEntrance("acme", model.Entrance{ID: "re_1", Kind: model.EntranceRoute, Name: "app", Node: "n1", Den: "b1", RemotePort: 3000,
+	relay.AddTeamEntrance("acme", model.Entrance{ID: "re_1", Kind: model.EntranceRoute, Name: "app", Node: "n1", Den: devID, RemotePort: 3000,
 		Protocol: "tcp", URL: "https://apps.example/f/acme/app/", State: model.ForwardListening, Access: &model.EntranceAccess{Who: model.AccessTeam},
 		Route: &model.RouteOptions{StripPrefix: new(true), OriginScheme: "http", WebSocket: new(true), IdleTimeoutSec: 3600}})
 	tok := relay.Session("ann@example.com")
@@ -218,10 +218,10 @@ func TestStripPrefixAlias(t *testing.T) {
 		t.Fatalf("both flags: %v", err)
 	}
 
-	if _, err := run("forwards", "edit", "re_1", "--strip-prefix=false"); err != nil || !strings.Contains(stderr.String(), note) {
+	if _, err := run("forwards", "edit", "r:re_1", "--strip-prefix=false"); err != nil || !strings.Contains(stderr.String(), note) {
 		t.Fatalf("edit --strip-prefix=false: %v %q", err, stderr)
 	}
-	if _, err := run("forwards", "edit", "re_1", "--keep-path=false"); err != nil || stderr.Len() != 0 {
+	if _, err := run("forwards", "edit", "r:re_1", "--keep-path=false"); err != nil || stderr.Len() != 0 {
 		t.Fatalf("edit --keep-path=false: %v %q", err, stderr)
 	}
 	ps := relay.TeamEntrancePatches()

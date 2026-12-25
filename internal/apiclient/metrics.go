@@ -27,6 +27,17 @@ func (c *Client) MetricsCurrent(ctx context.Context, node string) (model.Metrics
 	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/metrics/current", q, nil, &out); err != nil {
 		return out, c.metricsErr(ctx, err)
 	}
+	invalid := map[string]bool{}
+	out.Dens = slices.DeleteFunc(out.Dens, func(e model.DenUsageEntry) bool {
+		if e.Usage.Valid() {
+			return false
+		}
+		if !invalid[e.NodeRef] {
+			invalid[e.NodeRef] = true
+			out.Errors = append(out.Errors, model.MetricsListError{NodeRef: e.NodeRef, NodeName: e.NodeName, Error: model.InvalidDen})
+		}
+		return true
+	})
 	if c.filter == nil {
 		return out, nil
 	}

@@ -73,24 +73,24 @@ func waitState(t *testing.T, r *Runner, id string, want model.DenState) model.De
 
 func TestValidName(t *testing.T) {
 	for _, n := range []string{"a", "abc-123", "-x-", strings.Repeat("a", 40), "0"} {
-		if !ValidName(n) {
+		if !model.ValidDenName(n) {
 			t.Errorf("%q should be valid", n)
 		}
 	}
 	for _, n := range []string{"", strings.Repeat("a", 41), "Abc", "a_b", "a b", "a.b", "ü"} {
-		if ValidName(n) {
+		if model.ValidDenName(n) {
 			t.Errorf("%q should be invalid", n)
 		}
 	}
 	for range 500 {
-		if n := generateName(); !ValidName(n) {
+		if n := generateName(); !model.ValidDenName(n) {
 			t.Fatalf("generated name %q is invalid", n)
 		}
 	}
 	if hostname("--") != "den" || hostname("-a-b-") != "a-b" {
 		t.Fatal("hostname must trim hyphens")
 	}
-	if id := newID(); !ValidID(id) {
+	if id := newID(); !model.ValidDenID(id) {
 		t.Fatalf("generated id %q is invalid", id)
 	}
 	if p := newVNCPassword(); len(p) != 8 {
@@ -276,7 +276,7 @@ func TestCreateShellLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.State != model.StateCreating || !ValidID(b.ID) || !ValidName(b.Name) || b.Isolation != "runsc" || b.Engine != model.EngineDocker || b.VNCPassword != "" {
+	if b.State != model.StateCreating || !model.ValidDenID(b.ID) || !model.ValidDenName(b.Name) || b.Isolation != "runsc" || b.Engine != model.EngineDocker || b.VNCPassword != "" {
 		t.Fatalf("unexpected den %+v", b)
 	}
 	if b.Image != images.Tag("shell") {

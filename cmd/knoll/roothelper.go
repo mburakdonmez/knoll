@@ -163,7 +163,7 @@ func runRootHelperInstall(cmd *cobra.Command, _ []string) error {
 	if err := roothelper.Install(cmd.Context(), o); err != nil {
 		return err
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), "The Knoll root helper is set up.")
+	sayln(cmd.OutOrStdout(), "The Knoll root helper is set up.")
 	return nil
 }
 
@@ -196,8 +196,8 @@ func runRootHelperSetup(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Set up with %s.\n", way)
-	fmt.Fprintln(cmd.OutOrStdout(), "Root access is set up: Knoll does not ask for a password again.")
+	say(cmd.ErrOrStderr(), "Set up with %s.\n", way)
+	sayln(cmd.OutOrStdout(), "Root access is set up: Knoll does not ask for a password again.")
 	return nil
 }
 
@@ -208,14 +208,14 @@ func runRootHelperStatus(cmd *cobra.Command, _ []string) error {
 	}
 	switch st.State {
 	case model.RootHelperReady:
-		fmt.Fprintf(cmd.OutOrStdout(), "Ready: the root helper %s answers this user.\n", st.Version)
+		say(cmd.OutOrStdout(), "Ready: the root helper %s answers this user.\n", st.Version)
 	case model.RootHelperMissing:
-		fmt.Fprintln(cmd.OutOrStdout(), "Not set up for this user and this installation. Run: knoll root-helper setup")
+		sayln(cmd.OutOrStdout(), "Not set up for this user and this installation. Run: knoll root-helper setup")
 		if st.Reason != "" {
-			fmt.Fprintln(cmd.OutOrStdout(), st.Reason)
+			sayln(cmd.OutOrStdout(), st.Reason)
 		}
 	default:
-		fmt.Fprintln(cmd.OutOrStdout(), st.Reason)
+		sayln(cmd.OutOrStdout(), st.Reason)
 	}
 	return nil
 }

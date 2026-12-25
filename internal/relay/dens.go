@@ -39,9 +39,10 @@ func (rl *Relay) handleDens(w http.ResponseWriter, r *http.Request, tc *teamCall
 		}
 	}
 	type result struct {
-		name string
-		dens []model.Den
-		err  error
+		name    string
+		dens    []model.Den
+		problem string // why dens does not have every den that the node sent
+		err     error
 	}
 	results := make([]result, len(nodes))
 	var wg sync.WaitGroup
@@ -52,7 +53,7 @@ func (rl *Relay) handleDens(w http.ResponseWriter, r *http.Request, tc *teamCall
 			results[i].err = errors.New("node is offline")
 			continue
 		}
-		wg.Go(func() { results[i].dens, results[i].err = rl.nodeDens(ctx, l, acc, n) })
+		wg.Go(func() { results[i].dens, results[i].problem, results[i].err = rl.nodeDens(ctx, l, acc, n) })
 	}
 	wg.Wait()
 
@@ -68,6 +69,9 @@ func (rl *Relay) handleDens(w http.ResponseWriter, r *http.Request, tc *teamCall
 			out.Errors = append(out.Errors, model.DenListError{NodeRef: n.NodeID, NodeName: res.name, Error: msg})
 			continue
 		}
+		if res.problem != "" {
+			out.Errors = append(out.Errors, model.DenListError{NodeRef: n.NodeID, NodeName: res.name, Error: res.problem, Listed: true})
+		}
 		for _, b := range res.dens {
 			out.Dens = append(out.Dens, model.DenEntry{
 				Den: b, NodeRef: n.NodeID, NodeID: n.NodeID, NodeName: res.name,
@@ -79,20 +83,15 @@ func (rl *Relay) handleDens(w http.ResponseWriter, r *http.Request, tc *teamCall
 }
 
 // nodeDens fetches the dens of the link and keeps those the caller may
-// view, with tags, creator and allowed actions.
-func (rl *Relay) nodeDens(ctx context.Context, l *link, acc access, n nodeRow) ([]model.Den, error) {
+// view, with tags, creator and allowed actions. problem: see filterList.
+func (rl *Relay) nodeDens(ctx context.Context, l *link, acc access, n nodeRow) (dens []model.Den, problem string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeDensTimeout)
 	defer cancel()
 	body, err := nodeGet(ctx, l, acc, "/api/v1/dens")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	filtered, err := rl.filterList(ctx, acc, n, body)
-	if err != nil {
-		return nil, err
-	}
-	var list []model.Den
-	return list, json.Unmarshal(filtered, &list)
+	return rl.filterList(ctx, acc, n, body)
 }
 
 // errNodeNotFound is a 404 of the node: an older node has no such call.

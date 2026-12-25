@@ -24,7 +24,7 @@ type exportInput struct {
 }
 
 type importInput struct {
-	Node    string `json:"node,omitempty" jsonschema:"Node ref, id or name to create the den on (list_nodes). Needed when more than one node may create dens; else the only one."`
+	Node    string `json:"node,omitempty" jsonschema:"Node ref, id or name to create the den on (list_nodes). Needed when more than one node may create dens. Also needed when the only one is not this machine and a relay did not answer, or another node on which you may create dens is offline. Default: the only node that may create dens."`
 	Path    string `json:"path" jsonschema:"Absolute path of an archive file of export_den (or knoll den export) on the machine of this server. ~/ is the home folder."`
 	Name    string `json:"name,omitempty" jsonschema:"Optional name of the den. Default: the name in the archive, or <name>-copy when a den has it."`
 	Runtime string `json:"runtime,omitempty" jsonschema:"Optional runtime: docker or builtin. Default: the default runtime of the node."`
@@ -72,7 +72,7 @@ func exportDen(ctx context.Context, c *apiclient.Client, in exportInput) (*sdk.C
 	if err != nil {
 		return nil, nil, err
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.CopyEffect(in.Live))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -109,11 +109,7 @@ func importDen(ctx context.Context, c *apiclient.Client, in importInput) (*sdk.C
 	if err != nil {
 		return nil, nil, err
 	}
-	nodes, err := c.Nodes(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	n, err := apiclient.SelectCreateNode(nodes, in.Node)
+	n, _, err := c.CreateNode(ctx, in.Node)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w. Give `node` (a ref from list_nodes)", err)
 	}

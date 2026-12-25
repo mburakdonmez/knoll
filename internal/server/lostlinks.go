@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/mburakdonmez/knoll/internal/hub"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -75,15 +74,12 @@ func checkCounted(id string, dens, counted []string, yes string) error {
 		"To delete all its dens without this check, run `%s`", id, yes)
 }
 
-func rmLinkYes(id string) string { return "knoll link rm " + id + " --yes" }
+func rmLinkYes(id string) string {
+	return "knoll link rm " + model.CommandArg(id, "<link id>") + " --yes"
+}
 
-// rmProfileYes names the profile only when a shell takes the name as it is: it can come from a relay.
 func rmProfileYes(name string) string {
-	const plain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._+:-"
-	if strings.HasPrefix(name, "-") || strings.Trim(name, plain) != "" {
-		name = "<profile>"
-	}
-	return "knoll profile rm " + name + " --yes"
+	return "knoll profile rm " + model.CommandArg(name, "<profile>") + " --yes"
 }
 
 func hasLink(links []StoredLink, id string) bool {
@@ -134,7 +130,7 @@ func markRemoved(ctx context.Context, home, id string, dens []string) error {
 	// A canceled call must not leave half a removal.
 	if err := withStore(home, func(st *store.Store) error { return st.MarkRemoved(context.WithoutCancel(ctx), id, dens) }); err != nil {
 		return fmt.Errorf("link %s is removed, but Knoll cannot save this in knoll.db: %w. Dens that are still there stay as a lost link. "+
-			"To delete them, run `knoll link rm %s` again", id, err, id)
+			"To delete them, run `knoll link rm %s` again", id, err, model.CommandArg(id, "<lost id>"))
 	}
 	return nil
 }

@@ -464,7 +464,7 @@ func checkCloneManifest(m model.CloneManifest) ([]model.Port, error) {
 
 // cloneFromName is the name of the source den for the log of a clone; its id when the name is not valid.
 func cloneFromName(m model.CloneManifest) string {
-	if n := m.Den.Labels[labelCloneFromName]; ValidName(n) {
+	if n := m.Den.Labels[labelCloneFromName]; model.ValidDenName(n) {
 		return n
 	}
 	return m.Source

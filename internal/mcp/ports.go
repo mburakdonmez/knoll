@@ -15,14 +15,14 @@ import (
 )
 
 type portInput struct {
-	Node     string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node     string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den      string `json:"den" jsonschema:"Den id or name."`
 	Port     int    `json:"port" jsonschema:"Port in the den, 1-65535."`
 	Protocol string `json:"protocol,omitempty" jsonschema:"tcp or udp. Optional: tcp. udp needs Knoll 0.2.21 on the node."`
 }
 
 type portURLInput struct {
-	Node     string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node     string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den      string `json:"den" jsonschema:"Den id or name."`
 	Port     int    `json:"port" jsonschema:"TCP port of the web app in the den, 1-65535."`
 	Protocol string `json:"protocol,omitempty" jsonschema:"tcp only: a proxy URL is HTTP. udp is refused."`
@@ -31,7 +31,7 @@ type portURLInput struct {
 }
 
 type enablePortInput struct {
-	Node     string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node     string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den      string `json:"den" jsonschema:"Den id or name."`
 	Port     int    `json:"port" jsonschema:"Port in the den, 1-65535."`
 	Protocol string `json:"protocol,omitempty" jsonschema:"tcp or udp. Optional: tcp. udp needs Knoll 0.2.21 on the node and cannot be http."`
@@ -48,7 +48,7 @@ type portsResult struct {
 }
 
 type forwardInput struct {
-	Node       string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on the local node first, then on every online node."`
+	Node       string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den        string `json:"den" jsonschema:"Den id or name."`
 	Port       int    `json:"port" jsonschema:"Port in the den, 1-65535."`
 	Protocol   string `json:"protocol,omitempty" jsonschema:"tcp or udp. Optional: tcp. udp needs Knoll 0.2.21 on the hub and the node."`
@@ -207,7 +207,7 @@ func forwardPort(ctx context.Context, t *apiclient.Target, in forwardInput) (*sd
 	if !t.LocalForwards(ctx) {
 		return nil, nil, errNoLocalHub
 	}
-	n, b, err := t.Client.FindDen(ctx, in.Node, in.Den)
+	n, b, err := t.Client.FindDen(ctx, in.Node, in.Den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -234,14 +234,14 @@ func listForwards(ctx context.Context, t *apiclient.Target, in listForwardsInput
 	}
 	f := apiclient.EntranceFilter{Kind: in.Kind, Protocol: in.Protocol}
 	if in.Den != "" {
-		n, b, err := t.Client.FindDen(ctx, in.Node, in.Den)
+		n, b, err := t.Client.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 		if err != nil {
 			return nil, nil, err
 		}
 		f.Node, f.Den = apiclient.NodeRef(n), b.ID
 	}
 	if in.ListenDen != "" {
-		_, b, err := t.Client.FindDen(ctx, in.ListenNode, in.ListenDen)
+		_, b, err := t.Client.FindDen(ctx, in.ListenNode, in.ListenDen, apiclient.EffectOther)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -267,7 +267,7 @@ func patchForward(ctx context.Context, t *apiclient.Target, id string, p model.E
 	}
 	got, err := s.Update(ctx, *e, p)
 	if free, ok := apiclient.IsPortInUse(err); ok && free != 0 {
-		return nil, nil, fmt.Errorf("%w. Call update_entrance with id %s and port %d, then start_forward", err, e.Ref, free)
+		return nil, nil, fmt.Errorf("%w. Call update_entrance with id %s and port %d, then start_forward", err, model.CommandArg(e.Ref, "<ref>"), free)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -302,7 +302,7 @@ func removeForward(ctx context.Context, t *apiclient.Target, in forwardIDInput) 
 
 func listPorts(ctx context.Context, t *apiclient.Target, in denInput) (*sdk.CallToolResult, any, error) {
 	c := t.Client
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -330,7 +330,7 @@ func listPorts(ctx context.Context, t *apiclient.Target, in denInput) (*sdk.Call
 }
 
 func enablePort(ctx context.Context, c *apiclient.Client, in enablePortInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -347,7 +347,7 @@ func enablePort(ctx context.Context, c *apiclient.Client, in enablePortInput) (*
 }
 
 func disablePort(ctx context.Context, c *apiclient.Client, in portInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -360,7 +360,7 @@ func disablePort(ctx context.Context, c *apiclient.Client, in portInput) (*sdk.C
 }
 
 func removePort(ctx context.Context, c *apiclient.Client, in portInput) (*sdk.CallToolResult, any, error) {
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectDestroy)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -375,7 +375,7 @@ func openPortURL(ctx context.Context, c *apiclient.Client, in portURLInput) (*sd
 	if in.Protocol == model.PortProtocolUDP {
 		return nil, nil, errors.New("a proxy URL is HTTP only: UDP ports have none. Use forward_port with protocol udp, or create_entrance with kind relay_port or connect")
 	}
-	n, b, err := c.FindDen(ctx, in.Node, in.Den)
+	n, b, err := c.FindDen(ctx, in.Node, in.Den, apiclient.EffectSend)
 	if err != nil {
 		return nil, nil, err
 	}

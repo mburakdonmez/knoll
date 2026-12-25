@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,7 +52,10 @@ func registerUpgrade(s *sdk.Server, src ClientSource) {
 
 func upgradeNode(ctx context.Context, t *apiclient.Target, in upgradeNodeInput) (*sdk.CallToolResult, any, error) {
 	c := t.Client
-	n, err := c.ResolveNode(ctx, in.Node)
+	if strings.TrimSpace(in.Node) == "" {
+		return nil, nil, errors.New("node is empty: give a node ref, id or name from list_nodes")
+	}
+	n, err := c.ResolveNode(ctx, in.Node, apiclient.EffectOther)
 	if err != nil {
 		return nil, nil, err
 	}
