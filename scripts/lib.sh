@@ -59,11 +59,14 @@ require_ui() {
 # The time of each line shows where a release spends its time, also in the step logs.
 log() { printf '==> %s %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 
+# remote_ref REF prints the object of the ref REF on origin. A ref counts only with its exact name.
+remote_ref() { git ls-remote origin "$1" | awk -v ref="$1" '$2 == ref { print $1 }'; }
+
 # remote_tag_commit TAG prints the commit of the tag TAG on origin, nothing when origin has no such tag.
 remote_tag_commit() {
 	local c
-	c="$(git ls-remote origin "refs/tags/$1^{}" | cut -f1)" || return 1
-	[ -n "$c" ] || c="$(git ls-remote origin "refs/tags/$1" | cut -f1)" || return 1
+	c="$(remote_ref "refs/tags/$1^{}")" || return 1
+	[ -n "$c" ] || c="$(remote_ref "refs/tags/$1")" || return 1
 	printf '%s' "$c"
 }
 

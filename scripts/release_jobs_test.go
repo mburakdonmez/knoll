@@ -187,6 +187,8 @@ func TestReleaseJobs(t *testing.T) {
 			answers: [][]string{list(without(passedRun(), "linux"))}, want: []string{"\n  linux: not in the list\n"}},
 		{name: "one job of a matrix is not in the list", images: "reuse", calls: 6,
 			answers: [][]string{list(without(passedRun(), "checks / install-test (macos-15)"))}, want: []string{"\n  checks / install-test (macos-15): not in the list\n"}},
+		{name: "a job is not in the list, but one of checks with the same end is", images: "reuse", calls: 6,
+			answers: [][]string{list(without(passedRun(), "install-test (macos-15)"))}, want: []string{"\n  install-test (macos-15): not in the list\n"}},
 		{name: "a short list", images: "reuse", calls: 6,
 			answers: [][]string{{page(t, 19, passedRun())}}, want: []string{"\n  the GitHub API gave 18 of 19 jobs\n"}},
 		{name: "an empty list", images: "reuse", calls: 6,

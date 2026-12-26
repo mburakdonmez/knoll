@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,8 @@ type workflowJob struct {
 	If       string
 	Uses     string
 	Strategy struct{ Matrix yaml.Node }
+	Steps    []map[string]any
+	Continue any `yaml:"continue-on-error"`
 }
 
 type workflowJobs map[string]workflowJob
@@ -140,10 +143,34 @@ func TestReleaseWorkflow(t *testing.T) {
 		needed["reuse"] = append(needed["reuse"], names...)
 	}
 
+	// With continue-on-error, a job or a step that failed counts as passed.
+	for file, jobs := range map[string]workflowJobs{"release.yml": w, "ci.yml": ci} {
+		for id, j := range jobs {
+			if j.Continue != nil || slices.ContainsFunc(j.Steps, func(s map[string]any) bool { return s["continue-on-error"] != nil }) {
+				t.Errorf("the job %s of %s has continue-on-error", id, file)
+			}
+		}
+	}
+
+	// The first command of dry-run is the check of the jobs, with no other field: no "if", no other shell.
+	check := map[string]any{
+		"name": "each job of the run passed",
+		"env":  map[string]any{"IMAGES": "${{ needs.prepare.outputs.images }}"},
+		"run":  `scripts/release-jobs.sh "$IMAGES"`,
+	}
+	steps := w["dry-run"].Steps
+	first := slices.IndexFunc(steps, func(s map[string]any) bool { return s["run"] != nil })
+	if first < 0 || !reflect.DeepEqual(steps[first], check) {
+		t.Errorf("the first step with run of the job dry-run (index %d) is not %v: %v", first, check, steps)
+	}
+
 	for _, id := range []string{"dry-run", "release"} {
 		cond := strings.Join(strings.Fields(w[id].If), " ")
 		terms := strings.Split(strings.Replace(cond, imagesPassed, "images", 1), " && ")
 		want := []string{"!cancelled()", "!contains(needs.*.result, 'failure')", "!contains(needs.*.result, 'cancelled')"}
+		if id == "release" {
+			want = append(want, "!inputs.dry_run", "github.ref == 'refs/heads/main'")
+		}
 		for _, n := range w.needs(id) {
 			if n == "images" {
 				want = append(want, "images")
@@ -151,10 +178,10 @@ func TestReleaseWorkflow(t *testing.T) {
 				want = append(want, "needs."+n+".result == 'success'")
 			}
 		}
-		for _, term := range want {
-			if !slices.Contains(terms, term) {
-				t.Errorf("the condition of the job %s does not have the term %q: %s", id, term, cond)
-			}
+		slices.Sort(terms)
+		slices.Sort(want)
+		if !slices.Equal(terms, want) {
+			t.Errorf("the condition of the job %s has the terms\n%q\nwant\n%q", id, terms, want)
 		}
 	}
 

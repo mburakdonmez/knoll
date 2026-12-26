@@ -459,6 +459,76 @@ func TestReleaseLastTag(t *testing.T) {
 	}
 }
 
+// TestRemoteTagCommit: a ref of origin counts as a release tag only with its exact name.
+func TestRemoteTagCommit(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.commit(t, me, me, "first")
+	r.git(t, "", "push", "-q", "origin", "HEAD:refs/heads/x/refs/tags/v0.1.0")
+	r.git(t, me, "tag", "-a", "x/refs/tags/v0.1.0", "-m", "not a release tag")
+	r.git(t, "", "push", "-q", "origin", "refs/tags/x/refs/tags/v0.1.0")
+	r.commit(t, me, me, "second")
+	commit := func() string {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", ". scripts/lib.sh; remote_tag_commit v0.1.0")
+		cmd.Dir, cmd.Env = r.root, r.env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("remote_tag_commit: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	if got := commit(); got != "" {
+		t.Errorf("no tag v0.1.0 on origin: got %q, want nothing", got)
+	}
+	head := r.gitOut(t, r.root, "rev-parse", "HEAD")
+	for _, who := range []string{"", me} {
+		r.originTag(t, who)
+		if got := commit(); got != head {
+			t.Errorf("tag v0.1.0 of %q: got %q, want %q", who, got, head)
+		}
+		r.git(t, "", "push", "-q", "origin", ":refs/tags/v0.1.0")
+	}
+}
+
+// TestReleaseGhcrTags: the server images get x.y and latest when origin has no newer release tag. A ref counts as a
+// release tag only with its exact name. Docker is a fake: the test uses no engine and no registry.
+func TestReleaseGhcrTags(t *testing.T) {
+	r := newReleaseRepo(t)
+	b, err := os.ReadFile("release-ghcr.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.root, "scripts", "release-ghcr.sh"), string(b))
+	write(t, filepath.Join(r.root, "deploy", "docker", "Dockerfile"), "FROM golang:1.99.0-alpine@sha256:abc AS build\n")
+	for name, body := range map[string]string{
+		"docker": `[ "$1 $2" != "buildx imagetools" ]`, // the registry has no image
+		"go":     "echo go1.99.0",
+	} {
+		write(t, filepath.Join(r.bin, name), "#!/bin/bash\n"+body+"\n")
+		if err := os.Chmod(filepath.Join(r.bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.commit(t, me, me, "first")
+	for _, tc := range []struct{ tag, want string }{
+		{"v0.1.0", "0.2.0 0.2 latest"},
+		{"x/refs/tags/v0.2.9", "0.2.0 0.2 latest"},
+		{"x/refs/tags/v99.0.0", "0.2.0 0.2 latest"},
+		{"v0.3.0", "0.2.0 0.2"},
+		{"v0.2.1", "0.2.0"},
+	} {
+		r.git(t, "", "tag", tc.tag)
+		r.git(t, "", "push", "-q", "origin", "refs/tags/"+tc.tag)
+		cmd := exec.Command("bash", "scripts/release-ghcr.sh", "--dry-run", "publish", "0.2.0")
+		cmd.Dir = r.root
+		cmd.Env = append(append([]string{}, r.env...), "DOCKER_HOST=unix:///nonexistent", "KNOLL_GHCR_REPO=registry.example.org/owner")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "GHCR: tags "+tc.want+", ") {
+			t.Errorf("after the tag %s: %v, want the tags %q:\n%s", tc.tag, err, tc.want, out)
+		}
+	}
+}
+
 // TestReleaseExistingTag: a tag of this version that has no tagger or not the release email stops a release that is not
 // published, before the builds and the draft. A dry run shows the message and continues.
 func TestReleaseExistingTag(t *testing.T) {
