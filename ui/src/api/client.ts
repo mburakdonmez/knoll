@@ -54,7 +54,8 @@ import { FEATURE_SINCE, hasFeature } from '../lib/features'
 const DEFAULT_TIMEOUT_MS = 30_000
 /**
  * Start and restart: longer than the node needs (3 min for the secrets, the stop and the start, then 3 min until a
- * desktop den is ready), so the node decides the result. Stop and delete wait for a start that runs.
+ * desktop den is ready), so the node decides the result. Stop and delete end a start that runs; a node of v0.3.2 or older
+ * lets them wait for it.
  */
 const LIFECYCLE_TIMEOUT_MS = 7 * 60_000
 

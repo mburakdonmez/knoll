@@ -259,15 +259,36 @@ export function DenTable({ groups, onChanged, teams }: { groups: DenGroup[]; onC
   ].join('|')
   const squeeze = useSqueeze(wrap, table, content)
 
-  /** Runs a start or stop; false when it fails (the error shows above the table). */
-  const act = async (e: DenEntry, fn: () => Promise<Den>): Promise<boolean> => {
-    setBusy(e.node_ref + e.den.id)
+  // Dens whose start the user ended with Stop: the node then refuses the start, and nobody needs this error.
+  const ended = useRef(new Set<string>())
+
+  /** Starts a den; false when it fails (the error shows above the table). Stop and Delete stay possible: they end it. */
+  const start = async (e: DenEntry): Promise<boolean> => {
+    const key = e.node_ref + e.den.id
+    ended.current.delete(key)
     setError(null)
     try {
-      await fn()
+      await client.startDen(e.node_ref, e.den.id)
       onChanged()
       return true
     } catch (err) {
+      if (!ended.current.has(key)) setError(err)
+      return false
+    }
+  }
+
+  /** Stops a den; false when it fails (the error shows above the table). */
+  const stop = async (e: DenEntry): Promise<boolean> => {
+    const key = e.node_ref + e.den.id
+    ended.current.add(key)
+    setBusy(key)
+    setError(null)
+    try {
+      await client.stopDen(e.node_ref, e.den.id)
+      onChanged()
+      return true
+    } catch (err) {
+      ended.current.delete(key)
       setError(err)
       return false
     } finally {
@@ -339,9 +360,9 @@ export function DenTable({ groups, onChanged, teams }: { groups: DenGroup[]; onC
                   tags={tags}
                   me={me.user}
                   busy={busy === e.node_ref + e.den.id}
-                  onStart={() => act(e, () => client.startDen(e.node_ref, e.den.id))}
+                  onStart={() => start(e)}
                   onStop={async () => {
-                    if (!e.den.delete_on_stop) return act(e, () => client.stopDen(e.node_ref, e.den.id))
+                    if (!e.den.delete_on_stop) return stop(e)
                     setStopping(e)
                     return false
                   }}
@@ -392,6 +413,7 @@ export function DenTable({ groups, onChanged, teams }: { groups: DenGroup[]; onC
         nodeName={deleting?.node_name}
         onClose={() => setDeleting(null)}
         onDeleted={() => {
+          setError(null) // also the error of a start that the delete ended
           onChanged()
           void reloadMe().catch(() => {})
         }}
@@ -604,7 +626,7 @@ interface Pending {
 
 /**
  * The state chip of a row, with its start and stop buttons inside it. After a click it shows "Starting" or "Stopping"
- * until the next poll gives a new state. Creating shows a spinner and no button. `iconOnly` moves the state text
+ * until the next poll gives a new state. "Starting" keeps the stop button: a stop ends the start. Creating shows a spinner and no button. `iconOnly` moves the state text
  * into the tooltip (and keeps it for screen readers).
  */
 function PowerChip({
@@ -630,9 +652,27 @@ function PowerChip({
   const state = denStateLabel(b)
   /** The tooltip text: the state name when the chip shows the icon only, then the other lines. */
   const tip = (label: string, ...lines: (string | undefined)[]) => [iconOnly ? label : '', ...lines].filter(Boolean).join('\n')
+  const run = async (label: Pending['label'], fn: () => Promise<boolean>) => {
+    const mine: Pending = { label, from: b.state }
+    setPending(mine)
+    const ok = await fn()
+    // A stop that ended a start changes no state. A newer click keeps its label.
+    if (!ok || (label === 'Stopping' && mine.from === 'stopped')) setPending((p) => (p === mine ? null : p))
+  }
+  const stopButton = (
+    <Tip text="Stop" focusable={false} className="chip-action-tip">
+      <button type="button" className="chip-action" aria-label={`Stop ${b.name}`} onClick={() => void run('Stopping', onStop)}>
+        <StopIcon size={10} />
+      </button>
+    </Tip>
+  )
   if (pending || b.state === 'creating') {
     const label = pending?.label ?? stateLabel('creating')
-    const badge = <StateBadge state="creating" label={label} spin iconOnly={iconOnly} />
+    const badge = (
+      <StateBadge state="creating" label={label} spin iconOnly={iconOnly}>
+        {pending?.label === 'Starting' && stopButton}
+      </StateBadge>
+    )
     const text = tip(label, error)
     return text ? <Tip text={text}>{badge}</Tip> : badge
   }
@@ -645,10 +685,6 @@ function PowerChip({
     )
   }
 
-  const run = async (label: Pending['label'], fn: () => Promise<boolean>) => {
-    setPending({ label, from: b.state })
-    if (!(await fn())) setPending(null)
-  }
   const badge = (
     <StateBadge state={b.state} label={state} iconOnly={iconOnly}>
       {startable(b) && (
@@ -658,13 +694,7 @@ function PowerChip({
           </button>
         </Tip>
       )}
-      {b.state !== 'stopped' && (
-        <Tip text="Stop" focusable={false} className="chip-action-tip">
-          <button type="button" className="chip-action" aria-label={`Stop ${b.name}`} onClick={() => void run('Stopping', onStop)}>
-            <StopIcon size={10} />
-          </button>
-        </Tip>
-      )}
+      {b.state !== 'stopped' && stopButton}
     </StateBadge>
   )
   const text = tip(state, error)

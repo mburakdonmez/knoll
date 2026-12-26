@@ -179,7 +179,10 @@ func (r *Runner) snapshotSource(ctx context.Context, clone store.Record, run *cl
 	if run.node != "" {
 		dir = store.CloneOut
 	}
-	unlock := r.lock(run.source)
+	unlock, err := r.lockFor(ctx, run.source)
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 	src, err := r.store.Get(ctx, run.source)
 	if err != nil {
@@ -281,19 +284,26 @@ func (r *Runner) stopForClone(ctx context.Context, be backend.Backend, rec store
 var errSourceWaits = errors.New("the source of the clone waits for its engine")
 
 // startAfterClone starts a source that a clone stopped and waits until it
-// is ready. The caller holds the lock of the source.
+// is ready. The caller holds the lock of the source. A stop or a delete that waits for this lock ends it, as a start.
 func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec store.Record) error {
 	ctx, cancel := context.WithTimeout(ctx, readyDesktop+time.Minute)
 	defer cancel()
 	ctx, end := r.whileAnswers(ctx, be)
 	defer end()
-	err := r.startWithSecrets(ctx, be, rec, func() error { return be.Start(ctx, rec.ContainerID) })
+	err := r.startWithSecrets(ctx, be, rec, func() error { return r.startContainer(ctx, be, rec) })
 	var ie *injectError
 	if errors.As(err, &ie) {
-		_ = be.Stop(ctx, rec.ContainerID, stopGrace)
+		r.stopWithoutSecrets(ctx, be, rec)
 	}
 	if err == nil {
-		err = r.waitReady(ctx, be, rec)
+		ready, end := r.denLock(rec.ID).untilStop(ctx)
+		if err = r.waitReady(ready, be, rec); err != nil && endedBy(ready) != nil {
+			err = endedBy(ready)
+		}
+		end()
+	}
+	if isEnded(err) {
+		return err // the user decides about the source now
 	}
 	if errors.Is(err, backend.ErrNotFound) {
 		if gerr := r.provenGone(ctx, be, rec); gerr != nil {

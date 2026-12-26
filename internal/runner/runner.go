@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mburakdonmez/knoll/images"
@@ -413,54 +412,6 @@ func (r *Runner) cancelJobs(ids map[string]bool) {
 			r.log.Warn("cancel job at close", "job", j.ID, "err", err)
 		}
 	}
-}
-
-// denLock serializes the work on one den.
-type denLock struct {
-	sync.Mutex
-	changes atomic.Bool // the holder changes the den (lock, tryLock), not lockQuiet
-}
-
-func (l *denLock) unlock() {
-	l.changes.Store(false)
-	l.Unlock()
-}
-
-func (r *Runner) denLock(id string) *denLock {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	l, ok := r.locks[id]
-	if !ok {
-		l = &denLock{}
-		r.locks[id] = l
-	}
-	return l
-}
-
-// lock serializes lifecycle changes of one den. The den is busy: a sync with the engine leaves its state alone.
-func (r *Runner) lock(id string) func() {
-	l := r.denLock(id)
-	l.Lock()
-	l.changes.Store(true)
-	return l.unlock
-}
-
-// tryLock is lock when the lock of the den is free.
-func (r *Runner) tryLock(id string) (func(), bool) {
-	l := r.denLock(id)
-	if !l.TryLock() {
-		return nil, false
-	}
-	l.changes.Store(true)
-	return l.unlock, true
-}
-
-// lockQuiet is lock for background work that does not start or stop the den. The den is not busy, so a sync
-// saves its true state meanwhile: the holder must not write a state that it read before (see store.SetRunningError).
-func (r *Runner) lockQuiet(id string) func() {
-	l := r.denLock(id)
-	l.Lock()
-	return l.unlock
 }
 
 // busy reports dens with a lifecycle change in progress, without the creations (busyOf).

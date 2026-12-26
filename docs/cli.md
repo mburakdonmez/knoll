@@ -373,6 +373,8 @@ When the runtime of a den does not answer, `rm` also refuses and deletes nothing
 
 A script that a person starts in a terminal has that terminal as its input. Thus `rm` asks there too, and the script waits for the answer. The question goes to stderr, so a script that hides stderr waits with no text. Add `--yes` to `rm` in such a script.
 
+`stop` and `rm` do not wait for a `start` or a `restart` of the same den that runs, for example in another terminal or in the app. They end it. The `start` or `restart` then fails with `The start of den dev ended, because a stop came`. The start and the stop of the container itself always run to their end. If the runtime does not end this step in 17 seconds, `stop` or `rm` fails, says which step it waited for, and does not change the den. A node with Knoll 0.3.2 or older does not end the `start` or `restart`: there, `stop` and `rm` wait for it.
+
 `stop` asks only when it deletes a den: see [Temporary dens](#temporary-dens). If the answer is not `y` or `yes`, the command changes no den and the exit code is not zero.
 
 With `--json`, the number of names in the command picks the output:

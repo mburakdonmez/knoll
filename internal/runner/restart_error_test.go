@@ -1040,7 +1040,11 @@ func TestStopAfterACanceledCall(t *testing.T) {
 					if err := <-stopped; err != nil || got.State != model.StateStopped || got.Deleted != temporary {
 						t.Fatalf("stop: %+v %v", got, err)
 					}
-					wantCalls(t, f, tc.want...)
+					want := tc.want
+					if waits && tc.during == "stop" {
+						want = []string{"stop"} // the stop that waits ends the restart before its start
+					}
+					wantCalls(t, f, want...)
 					if temporary {
 						wantGone(t, r, f, b.ID, "")
 						return

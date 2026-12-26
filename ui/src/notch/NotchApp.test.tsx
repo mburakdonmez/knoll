@@ -303,6 +303,26 @@ describe('notch actions', () => {
     ])
   })
 
+  it('stops a den while it restarts, and starts it no more', async () => {
+    let answer!: (r: Response) => void
+    const first = new Promise<Response>((done) => (answer = done))
+    let stops = 0
+    const calls = setup({
+      'POST /api/v1/nodes/n1/api/v1/dens/b2/stop': () => (stops++ === 0 ? first : json(200, {})),
+      'POST /api/v1/nodes/n1/api/v1/dens/b2/start': () => json(200, {}),
+    })
+    set(notch({ previews: false }))
+    const button = (name: string) => within(row('api-tests')).getByRole('button', { name }) as HTMLButtonElement
+    fireEvent.click(button('Restart'))
+    await waitFor(() => expect(button('Restart').disabled).toBe(true))
+    expect(button('Delete').disabled).toBe(false)
+    fireEvent.click(button('Stop'))
+    await waitFor(() => expect(stops).toBe(2))
+    answer(json(200, {}))
+    await waitFor(() => expect(button('Restart').disabled).toBe(false))
+    expect(calls.filter((c) => c.path.endsWith('/start'))).toHaveLength(0)
+  })
+
   it('marks a den with delete_on_stop, asks before its Stop, and restarts it with one call', async () => {
     const calls = setup({
       'POST /api/v1/nodes/n1/api/v1/dens/b2/stop': () => json(200, { deleted: true }),

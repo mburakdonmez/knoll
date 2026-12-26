@@ -162,21 +162,29 @@ const TEMPORARY_TIP = 'Temporary: deleted with its files when it stops. Restart 
 
 function Row({ client, item, image, failed, recording, confirming, onAskDelete, onAskStop, onCancel }: RowProps) {
   const [busy, setBusy] = useState(false)
+  // A restart runs, for up to some minutes. Stop and Delete stay possible: the node then ends it.
+  const [starting, setStarting] = useState(false)
+  const userEnded = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const errorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(errorTimer.current), [])
 
-  const run = async (action: () => Promise<unknown>) => {
-    setBusy(true)
+  const run = async (action: () => Promise<unknown>, start = false) => {
+    const setRuns = start ? setStarting : setBusy
+    userEnded.current = !start
+    setRuns(true)
     setError(null)
     clearTimeout(errorTimer.current)
     try {
       await action()
     } catch (err) {
+      // After Stop or Delete, the node says that they ended the restart: the user knows it.
+      if (start && userEnded.current) return
+      userEnded.current = false
       setError(err instanceof Error ? err.message : String(err))
       errorTimer.current = setTimeout(() => setError(null), ERROR_MS)
     } finally {
-      setBusy(false)
+      setRuns(false)
       post({ type: 'refresh' })
     }
   }
@@ -191,14 +199,15 @@ function Row({ client, item, image, failed, recording, confirming, onAskDelete, 
     run(async () => {
       if (temporary) return client.restartDen(item.node_ref, item.id)
       if (running) await client.stopDen(item.node_ref, item.id)
-      await client.startDen(item.node_ref, item.id)
-    })
+      if (!userEnded.current) await client.startDen(item.node_ref, item.id)
+    }, true)
   const remove = () => {
     onCancel()
     void run(() => client.deleteDen(item.node_ref, item.id))
   }
 
-  const rowClass = `notch-row${busy ? ' busy' : ''}`
+  const working = busy || starting
+  const rowClass = `notch-row${working ? ' busy' : ''}`
   if (confirming === 'stop') {
     return (
       <div className={`${rowClass} confirm`}>
@@ -230,7 +239,7 @@ function Row({ client, item, image, failed, recording, confirming, onAskDelete, 
   return (
     <div className={rowClass} data-tip={`${item.name} · ${item.node_name}`} onClick={() => open(denPath(item))}>
       <Thumb kind={thumbKind(item, image, failed)} image={image} />
-      <span className={`notch-dot ${busy ? 'spin' : dotClass(item.state)}`} aria-label={busy ? 'Working' : item.state} />
+      <span className={`notch-dot ${working ? 'spin' : dotClass(item.state)}`} aria-label={working ? 'Working' : item.state} />
       <div className="notch-text">
         <div className="notch-name">
           {item.name}
@@ -257,10 +266,10 @@ function Row({ client, item, image, failed, recording, confirming, onAskDelete, 
         <IconButton label="Open" onClick={() => open(denPath(item))}>
           <OpenIcon />
         </IconButton>
-        <IconButton label="Stop" disabled={busy || !running} onClick={temporary ? onAskStop : stop}>
+        <IconButton label="Stop" disabled={busy || !(running || starting)} onClick={temporary ? onAskStop : stop}>
           <StopIcon />
         </IconButton>
-        <IconButton label="Restart" disabled={busy} onClick={() => void restart()}>
+        <IconButton label="Restart" disabled={working} onClick={() => void restart()}>
           <RestartIcon />
         </IconButton>
         <IconButton label="Delete" danger disabled={busy} onClick={onAskDelete}>

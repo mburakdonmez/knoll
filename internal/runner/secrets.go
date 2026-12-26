@@ -116,7 +116,10 @@ func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecrets
 	if err != nil {
 		return model.Den{}, err
 	}
-	unlock := r.lock(id)
+	unlock, err := r.lockFor(ctx, id)
+	if err != nil {
+		return model.Den{}, err
+	}
 	defer unlock()
 	rec, err := r.get(ctx, id)
 	if err != nil {
@@ -370,24 +373,46 @@ func secretsInPlace(ctx context.Context, be backend.Backend, rec store.Record) b
 // startWithSecrets resolves the secrets of rec, starts its container with
 // start and injects them. A resolve failure never starts the container.
 func (r *Runner) startWithSecrets(ctx context.Context, be backend.Backend, rec store.Record, start func() error) error {
-	vals, err := r.resolveSecrets(ctx, rec)
+	early, end := r.denLock(rec.ID).untilStop(ctx)
+	vals, err := r.resolveSecrets(early, rec)
+	if by := endedBy(early); by != nil {
+		wipeSecrets(vals)
+		err = by
+	}
+	end()
 	if err != nil {
 		return err
 	}
 	return r.startAndInject(ctx, be, rec, vals, start)
 }
 
-// startAndInject starts the container of rec with start, injects vals and wipes them.
+// startAndInject starts the container of rec with start, injects vals and wipes them. A stop or a delete that waits for
+// the lock of the den ends the injection, and the start before it begins. It never ends the start itself.
 func (r *Runner) startAndInject(ctx context.Context, be backend.Backend, rec store.Record, vals []model.ResolvedSecret, start func() error) error {
 	defer wipeSecrets(vals)
-	if err := start(); err != nil {
+	l := r.denLock(rec.ID)
+	if err := l.step("starts its container", func() error {
+		if err := start(); err != nil {
+			return err
+		}
+		r.sweepSecretFiles(ctx, be, rec, false)
+		return nil
+	}); err != nil {
 		return err
 	}
-	r.sweepSecretFiles(ctx, be, rec, false)
 	if len(rec.Secrets) == 0 {
 		return nil
 	}
-	if err := r.injectSecrets(ctx, be, rec, vals); err != nil {
+	inject, end := l.untilStop(ctx)
+	defer end()
+	err := endedBy(inject)
+	if err == nil {
+		err = r.injectSecrets(inject, be, rec, vals)
+	}
+	if err != nil {
+		if by := endedBy(inject); by != nil {
+			err = by
+		}
 		r.logSecretsInject(rec, err)
 		return &injectError{err}
 	}
@@ -440,7 +465,10 @@ func (r *Runner) reinject(be backend.Backend, id string) {
 				return
 			}
 			r.log.Warn("secrets were not injected", "den", id, "err", lastErr)
-			unlock := r.lockQuiet(id)
+			unlock, err := r.lockQuiet(r.ctx, id)
+			if err != nil {
+				return
+			}
 			defer unlock()
 			_ = r.store.SetRunningError(r.ctx, id, msgNotInjected+lastErr.Error())
 			return
@@ -450,10 +478,15 @@ func (r *Runner) reinject(be backend.Backend, id string) {
 	}
 }
 
-// reinjectOnce makes one attempt. again is true when a later attempt may help.
+// reinjectOnce makes one attempt. again is true when a later attempt may help. A stop or a delete ends the attempt.
 func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string) (again bool, err error) {
-	unlock := r.lockQuiet(id)
+	unlock, err := r.lockQuiet(ctx, id)
+	if err != nil {
+		return true, err
+	}
 	defer unlock()
+	ctx, end := r.denLock(id).untilStop(ctx)
+	defer end()
 	ctx, cancel := r.whileAnswers(ctx, be)
 	defer cancel()
 	rec, err := r.store.Get(ctx, id)

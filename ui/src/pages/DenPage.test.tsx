@@ -128,7 +128,12 @@ describe('DenPage restart notice', () => {
 })
 
 describe('DenPage of a den in error', () => {
-  async function renderError(over: Partial<Den> = {}, features = ['record', 'delete_on_stop'], recording = false) {
+  async function renderError(
+    over: Partial<Den> = {},
+    features = ['record', 'delete_on_stop'],
+    recording = false,
+    routes: Parameters<typeof mockFetch>[0] = {},
+  ) {
     const current = den({ state: 'error', error: 'not ready after 3m0s', ...over })
     const calls = mockFetch({
       [`GET ${B}`]: () => json(200, current),
@@ -138,6 +143,7 @@ describe('DenPage of a den in error', () => {
       [`POST ${B}/start`]: () => json(200, den(over)),
       [`POST ${B}/restart`]: () => json(200, den(over)),
       [`POST ${B}/stop`]: () => json(200, { ...current, state: 'stopped', error: undefined, deleted: current.delete_on_stop }),
+      ...routes,
     })
     const client = new ApiClient({ getToken: () => 't' })
     const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
@@ -166,6 +172,44 @@ describe('DenPage of a den in error', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
   }
+
+  it.each([
+    ['Start', 'stopped'],
+    ['Restart', 'error'],
+  ] as const)('can stop and delete the den while %s runs, without the error of the start', async (name, state) => {
+    let answer!: (r: Response) => void
+    const pending = new Promise<Response>((done) => (answer = done))
+    const calls = await renderError({ state, error: undefined }, undefined, false, {
+      [`POST ${B}/${name.toLowerCase()}`]: () => pending,
+      [`POST ${B}/stop`]: () => {
+        answer(json(409, { error: { code: 'conflict', message: `The ${name.toLowerCase()} of den dev ended, because a stop came` } }))
+        return json(200, den({ state: 'stopped' }))
+      },
+    })
+    fireEvent.click(await button(name))
+    const stop = await button('Stop')
+    expect(stop.disabled).toBe(false)
+    expect((await button('Delete')).disabled).toBe(false)
+    expect((await button('Start')).disabled).toBe(true)
+    fireEvent.click(stop)
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/${name.toLowerCase()}`, `${B}/stop`]))
+    await waitFor(async () => expect((await button('Start')).disabled).toBe(false))
+    expect(screen.queryByText(/because a stop came/)).toBeNull()
+  })
+
+  it('shows the error of a stop, and the result of the start that goes on', async () => {
+    let answer!: (r: Response) => void
+    const pending = new Promise<Response>((done) => (answer = done))
+    await renderError({ state: 'stopped', error: undefined }, undefined, false, {
+      [`POST ${B}/start`]: () => pending,
+      [`POST ${B}/stop`]: () => json(409, { error: { code: 'conflict', message: 'the runtime did not end this step' } }),
+    })
+    fireEvent.click(await button('Start'))
+    fireEvent.click(await button('Stop'))
+    expect(await screen.findByText(/did not end this step/)).toBeTruthy()
+    answer(json(409, { error: { code: 'conflict', message: 'the start failed' } }))
+    expect(await screen.findByText(/start failed/)).toBeTruthy()
+  })
 
   it('tells the difference between Start and Restart', async () => {
     await renderError()

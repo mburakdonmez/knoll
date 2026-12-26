@@ -374,7 +374,10 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 			defer r.saveCanceled(ctx, id) // when the den stays after all
 		}
 	}
-	unlock := r.lock(id)
+	unlock, err := r.lockFor(ctx, id)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	creating := r.isCreating(id)
 	if rec, err = r.deletable(ctx, id); err != nil { // after the look, see stillCreating
@@ -405,10 +408,10 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	return nil
 }
 
-// forgetUnreachable forgets a den only when err (of engineBackendNow) proves that its engine is away. Each other error
-// says nothing about the container: then nothing changes. forced: the user asked to remove the den from Knoll only. Else
+// mayForget refuses the removal of a den from Knoll only, unless err (of engineBackendNow) proves that its engine is
+// away. Each other error says nothing about the container: then nothing changes. forced: the user asked to remove the den from Knoll only. Else
 // the den also stays while Knoll starts or stops the engine (acts, see actsOn).
-func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error, forced, acts bool) error {
+func (r *Runner) mayForget(ctx context.Context, rec store.Record, err error, forced, acts bool) error {
 	proof := awayProof(err)
 	switch {
 	case ctx.Err() != nil:
@@ -421,7 +424,15 @@ func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err er
 		return engineNotReady(rec.Engine, "den %s runs on the %s runtime. The runtime starts or stops now. Wait until it ends, then delete the den again. "+
 			"To remove the den from Knoll only, without its files, run knoll den rm --forget.", rec.Name, engineName(rec.Engine))
 	}
-	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", proof)
+	return nil
+}
+
+// forgetUnreachable forgets a den whose engine is away, see mayForget.
+func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error, forced, acts bool) error {
+	if err := r.mayForget(ctx, rec, err, forced, acts); err != nil {
+		return err
+	}
+	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", awayProof(err))
 	return r.forgetRecord(ctx, rec)
 }
 

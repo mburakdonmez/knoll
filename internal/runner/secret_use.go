@@ -392,7 +392,10 @@ func (r *Runner) scheduleSecretSweep(be backend.Backend, recs []store.Record) {
 			if files, err := r.store.SecretFiles(r.ctx, rec.ID); err != nil || len(files) == 0 {
 				return // most dens: no reason to hold up a delete or a move
 			}
-			unlock := r.lockQuiet(rec.ID)
+			unlock, err := r.lockQuiet(r.ctx, rec.ID)
+			if err != nil {
+				return
+			}
 			defer unlock()
 			ctx, cancel := r.whileAnswers(r.ctx, be)
 			defer cancel()

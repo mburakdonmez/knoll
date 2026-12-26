@@ -283,7 +283,7 @@ func register(s *sdk.Server, src ClientSource) {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "stop_den",
-		Description: "Stop a running den. Running programs end; files are kept. " +
+		Description: "Stop a running den. Running programs end; files are kept. It also ends a start_den or restart_den of the den that runs. " +
 			"A den with delete_on_stop (see list_dens) is deleted with its files: the result has deleted true. Use restart_den to keep it.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, bind(src, stopDen))

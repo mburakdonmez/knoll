@@ -76,6 +76,8 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - UI: a long den name in the title of a dialog breaks, so it does not make the dialog scroll sideways on a phone screen. In **Add an entrance**, the route options, the direction of a den entrance and the choices of **Who can use it** also fit the screen (#68).
 - UI: the **Ports** tab shows the full address of a relay port on a phone screen. A route at its limit shows a part of its address, and its **Open** button works. Before, the state of the entrance could leave no room for the address and cover **Open**. Now the state goes to the next line when both do not fit on one line (#68).
 - A den that you delete while Knoll creates it does not come back. Before, the runtime could make the container after the delete, and the den was in the list again as `stopped` after the next start of Knoll. Knoll now removes such a container and its volume, also after a restart. The same applies to a clone, an import and a temporary den (#120).
+- A stop or a delete of a den ends a start or a restart of the same den that runs. Before, it waited until the den was ready, for up to 3 minutes for a desktop den, so a den that did not become ready could not be stopped. The start or restart ends with an error that names the stop. While the runtime itself starts or stops the container, the stop waits for this step, at most 17 seconds. In the app and in the notch, **Stop** and **Delete** work while a start or a restart runs (#44).
+- A call that waits for other work on a den, for example a stop during a delete, ends when its caller goes away, and it does nothing later (#44).
 
 ## [0.3.2] - 2026-12-25
 
