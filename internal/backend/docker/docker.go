@@ -51,10 +51,6 @@ func NewTLS(host, certDir string) (*Backend, error) {
 		filepath.Join(certDir, "ca.pem"), filepath.Join(certDir, "cert.pem"), filepath.Join(certDir, "key.pem")))
 }
 
-// dialTimeout is longer than each limit of the runner for a short read. The client reports a dial that takes too long
-// as a refused connection, and the runner must not read a time limit as "the engine is away".
-const dialTimeout = 2 * time.Minute
-
 func newClient(host string, extra ...client.Opt) (*Backend, error) {
 	source := "explicit"
 	if host == "" {
@@ -63,9 +59,6 @@ func newClient(host string, extra ...client.Opt) (*Backend, error) {
 	opts := []client.Opt{client.FromEnv}
 	if host != "" {
 		opts = append(opts, client.WithHost(host))
-	}
-	if strings.HasPrefix(host, "tcp://") {
-		opts = append(opts, client.WithDialContext((&net.Dialer{Timeout: dialTimeout}).DialContext))
 	}
 	opts = append(opts, extra...)
 	cli, err := client.New(opts...)
@@ -82,10 +75,12 @@ func (b *Backend) Name() string { return "docker" }
 
 func (b *Backend) Close() error { return b.cli.Close() }
 
+// Info also tells in its error what this proves about the engine (backend.Proof).
 func (b *Backend) Info(ctx context.Context) (backend.EngineInfo, error) {
+	ctx, dials := traceDials(ctx)
 	res, err := b.cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
-		return backend.EngineInfo{}, mapErr(err)
+		return backend.EngineInfo{}, backend.WithProof(mapErr(err), dials.proof(err))
 	}
 	info := res.Info
 	runtimes := make([]string, 0, len(info.Runtimes))

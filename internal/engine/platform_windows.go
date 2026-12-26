@@ -118,7 +118,7 @@ func (p *windowsPlatform) probe(ctx context.Context) probeResult {
 	if err == nil {
 		return probeResult{Status: model.EngineRunning, Endpoint: ep}
 	}
-	return probeResult{Status: model.EngineStopped, NoAnswer: noAnswer(err)}
+	return probeResult{Status: model.EngineStopped, Ping: err}
 }
 
 // freePort returns the first free loopback port from want on.

@@ -620,7 +620,7 @@ export interface LostLink {
   id: string
   dens: number
   den_ids?: string[]
-  /** The user removed the link with this many of its dens: the next start of Knoll with their engine deletes them. */
+  /** The user removed the link with this many of its dens: Knoll deletes them when their engine is in use. */
   removed_dens?: number
 }
 

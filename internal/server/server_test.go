@@ -55,6 +55,7 @@ const anyPort = "127.0.0.1:0"
 type fakeNode struct {
 	id     string
 	jobs   *jobs.Queue // NodeConfig.Jobs
+	back   func()      // NodeConfig.EngineBack
 	mu     sync.Mutex
 	dens   map[string]string // den id -> link id
 	seq    int
@@ -272,7 +273,7 @@ func fakeNodes(t *testing.T) *fakeNodeList {
 	startNode = func(_ context.Context, cfg NodeConfig) (http.Handler, io.Closer, error) {
 		list.mu.Lock()
 		defer list.mu.Unlock()
-		n := &fakeNode{id: cfg.NodeID, jobs: cfg.Jobs, home: cfg.Home, gate: cfg.LinkGate, dens: map[string]string{}}
+		n := &fakeNode{id: cfg.NodeID, jobs: cfg.Jobs, back: cfg.EngineBack, home: cfg.Home, gate: cfg.LinkGate, dens: map[string]string{}}
 		if len(list.nodes) > 0 {
 			prev := list.nodes[len(list.nodes)-1]
 			prev.mu.Lock()

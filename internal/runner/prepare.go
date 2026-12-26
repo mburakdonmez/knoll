@@ -204,6 +204,9 @@ func (r *Runner) runRuntime(ctx context.Context, id, action string, res *model.E
 	if err := m.Do(ctx, model.EngineActionRequest{Action: action, Resources: res}); err != nil {
 		return engineErr(err)
 	}
+	r.engineMu.Lock()
+	clear(r.conns[id].quiet) // Knoll starts it: a refused connection is a proof again
+	r.engineMu.Unlock()
 	if action == model.EngineActionSetDefault {
 		r.engineMu.Lock()
 		err := r.setDefaultLocked(model.EngineBuiltin)

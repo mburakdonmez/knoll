@@ -42,8 +42,8 @@ type deps struct {
 
 func dockerDeps(builtin EngineManager, gvisorEnv *engine.GVisorEnv) deps {
 	return deps{
-		dial:         func(host string) (backend.Backend, error) { return docker.New(host) },
-		dialTLS:      func(host, dir string) (backend.Backend, error) { return docker.NewTLS(host, dir) },
+		dial:         func(host string) (backend.Backend, error) { return dialed(docker.New(host)) },
+		dialTLS:      func(host, dir string) (backend.Backend, error) { return dialed(docker.NewTLS(host, dir)) },
 		candidates:   docker.Candidates,
 		searched:     docker.SearchedPlaces,
 		builtin:      builtin,
@@ -54,6 +54,14 @@ func dockerDeps(builtin EngineManager, gvisorEnv *engine.GVisorEnv) deps {
 			return update.NewSource(s)
 		},
 	}
+}
+
+// dialed is a dial result without the trap of a nil *docker.Backend in an interface that is not nil.
+func dialed(b *docker.Backend, err error) (backend.Backend, error) {
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // tlsProvider is implemented by built-in engines that speak mutual TLS
@@ -95,9 +103,16 @@ type engineConn struct {
 	info       *backend.EngineInfo
 	infoAt     time.Time
 	answeredAt time.Time       // the last answer to a look
+	late       bool            // a look gave no answer in time since the last answer: what waits starts again at the next one
+	quiet      map[string]bool // endpoints without a good answer since a late one (awayLocked)
+	isNew      bool            // no good look since the connection (engineConnected)
+	cleaned    bool            // the encoders of the last process are gone (removeEncoders)
 	listLate   bool            // the engine did not answer a container list in time: the next look asks for it too
+	slowList   bool            // the last list needed longer than callWait: the looks sync the dens (lookLists)
+	listAt     time.Time       // the end of the last list of a look
+	other      map[string]bool // with slowList: the dens elsewhere
 	forgot     int             // counts the dens that a user removed from Knoll only (forgetRecord)
-	err        error           // why the engine is not ready
+	err        error           // why the engine is not ready; nil for a time limit
 	identity   string          // of the engine that answered last; "": it has none
 	saved      [2]string       // the identity and endpoint in the store (engine_endpoints)
 	reconciled map[string]bool // engines already reconciled, by key
@@ -132,7 +147,7 @@ type dockerProbe struct {
 	detail     string
 	denied     bool             // a socket exists but the user may not use it
 	missed     docker.Candidate // the first selected endpoint that did not answer
-	silent     string           // the first endpoint that took the call and did not answer it
+	silent     string           // the first endpoint that gave no answer and is not proven to be away
 }
 
 // wantedEndpoint is a Docker endpoint that Knoll goes back to. host "" is none.
@@ -266,8 +281,19 @@ func (r *Runner) retryWantedLocked(c *engineConn) {
 func (r *Runner) tryWanted(c *engineConn, host string) bool {
 	be, err := r.deps.dial(host)
 	var info backend.EngineInfo
-	for limit := probeTimeout; err == nil; limit = tryLimit {
-		if info, err = ask(r.ctx, limit, be.Info); !isSilent(err) {
+	for pass := 1; err == nil; pass++ {
+		limit := laterTry(pass)
+		if pass == 1 {
+			limit = probeTimeout
+		}
+		start := time.Now()
+		if info, err = ask(r.ctx, limit, be.Info); err == nil {
+			break
+		}
+		r.engineMu.Lock()
+		c.awayLocked(host, err, start) // a late answer counts here too
+		r.engineMu.Unlock()
+		if !isSilent(err) {
 			break
 		}
 		select {
@@ -293,6 +319,7 @@ func (r *Runner) tryWanted(c *engineConn, host string) bool {
 	r.docker = dockerProbe{at: time.Now(), found: true, host: host, source: "the endpoint from before", isolations: usableIsolations(info)}
 	r.gv = gvisorCache{}
 	r.wanted = wantedEndpoint{}
+	delete(c.quiet, host)
 	r.attachLocked(c, host, be)
 	return true
 }
@@ -317,9 +344,10 @@ func (r *Runner) attachLocked(c *engineConn, host string, be backend.Backend) {
 func (r *Runner) connectedLocked(c *engineConn, host string, be backend.Backend) {
 	if c.host != host || c.be == nil {
 		r.log.Info("engine attached", "engine", c.id, "endpoint", host)
-		r.engineConnected(c.id)
+		c.isNew = true
 	}
 	c.host, c.info, c.listLate, c.answeredAt = host, nil, false, time.Time{}
+	c.slowList, c.other = false, nil
 	if c.id == model.EngineDocker {
 		c.answeredAt = time.Now() // it answered the probe
 	}
@@ -553,7 +581,7 @@ func (r *Runner) engineCards(ctx context.Context) []model.Engine {
 	r.askAll(engineIDs...)
 	def, _ := r.defaultEngine(ctx)
 	live, derr := r.engine(ctx, model.EngineDocker)
-	_, berr := r.engine(ctx, model.EngineBuiltin)
+	blive, berr := r.engine(ctx, model.EngineBuiltin)
 	var manager model.Engine
 	if r.deps.builtin != nil {
 		manager = r.builtinInfo(ctx, !isSilent(berr))
@@ -563,6 +591,7 @@ func (r *Runner) engineCards(ctx context.Context) []model.Engine {
 	if derr == nil {
 		gv, gvActions = r.gvisorCard(ctx, live)
 	}
+	_, scoped := LinkFromContext(ctx)
 	r.engineMu.Lock()
 	defer r.engineMu.Unlock()
 	dc := r.conns[model.EngineDocker]
@@ -607,10 +636,12 @@ func (r *Runner) engineCards(ctx context.Context) []model.Engine {
 		}
 	} else if isSilent(berr) && slices.Contains([]model.EngineStatus{"", model.EngineRunning, model.EngineStopped, model.EngineError}, b.Status) {
 		bc := r.conns[model.EngineBuiltin]
-		b.Status, b.Detail, b.Help, b.NoAnswerSince = model.EngineError, noAnswerDetail(model.EngineBuiltin, ""), nil, bc.noAnswerSinceLocked()
+		b.Status, b.Detail, b.Help, b.NoAnswerSince = model.EngineError, bc.noAnswerDetailLocked("", scoped), nil, bc.noAnswerSinceLocked()
 		if !slices.Contains(b.Actions, model.EngineActionRefresh) {
 			b.Actions = append(slices.Clone(b.Actions), model.EngineActionRefresh)
 		}
+	} else if berr == nil && blive.slow && b.Status == model.EngineStopped {
+		b.Status = model.EngineRunning // it only answers late
 	}
 	if b.Versions != nil {
 		b.AutoUpdate = &model.EngineAutoUpdate{On: r.engineAutoUpdateOn(), Last: r.lastGVisorUpdate()}
@@ -628,7 +659,7 @@ func (r *Runner) engineCards(ctx context.Context) []model.Engine {
 		if d.Endpoint = r.docker.silent; dc.be != nil {
 			d.Endpoint = dc.host
 		}
-		d.Status, d.Detail, d.NoAnswerSince = model.EngineNotFound, noAnswerDetail(model.EngineDocker, d.Endpoint), dc.noAnswerSinceLocked()
+		d.Status, d.Detail, d.NoAnswerSince = model.EngineNotFound, dc.noAnswerDetailLocked(d.Endpoint, scoped), dc.noAnswerSinceLocked()
 	case r.docker.found:
 		d.Status, d.Endpoint, d.Isolations = model.EngineRunning, r.docker.host, r.docker.isolations
 		var info *backend.EngineInfo
@@ -680,13 +711,26 @@ func (c *engineConn) noAnswerSinceLocked() *time.Time {
 	return &at
 }
 
-// noAnswerDetail tells what to do about an engine that is silent. endpoint is of a Docker engine.
-func noAnswerDetail(id, endpoint string) string {
-	if id == model.EngineBuiltin {
-		return silentText(id) + " Its dens are not lost, and Knoll asks it again every few seconds. Wait, or stop the runtime and start it again."
+// noAnswerDetailLocked tells what to do about an engine that is silent. endpoint is of a Docker engine. The caller of a
+// link (scoped) gets no endpoint and no error of the engine: these are for the operator of the node.
+func (c *engineConn) noAnswerDetailLocked(endpoint string, scoped bool) string {
+	what, way := "The "+engineName(c.id)+" runtime", "stop the runtime and start it again."
+	if c.id == model.EngineDocker {
+		way = "start or restart Docker, or select another endpoint."
+		if !scoped && endpoint != "" {
+			what = "The Docker engine at " + endpoint
+		}
 	}
-	return "The Docker engine at " + endpoint + " takes calls and does not answer them. Its dens are not lost, and Knoll asks it again every few seconds. " +
-		"Wait, restart Docker, or select another endpoint."
+	switch {
+	case c.err == nil:
+		what += " takes calls and does not answer them."
+	case scoped:
+		what += " does not answer correctly."
+	default:
+		what += " does not answer correctly: " + strings.TrimRight(c.err.Error(), ". ") + "."
+	}
+	return what + " Its dens are not lost, and Knoll asks it again. Wait, or " + way +
+		" If it does not come back, you can remove a den from Knoll only: knoll den rm --forget."
 }
 
 // dockerHelp lists the ways to get a Docker engine: install links, commands,
@@ -785,10 +829,13 @@ func (r *Runner) dockerAction(ctx context.Context, req model.EngineActionRequest
 	if req.Endpoint != "" {
 		return r.useDockerEndpoint(ctx, req)
 	}
-	_, err := r.engineNow(ctx, model.EngineDocker) // also leaves an engine that is away
+	r.engineMu.Lock()
+	r.askAgainLocked(r.conns[model.EngineDocker])
+	r.engineMu.Unlock()
+	_, err := r.engineWithin(ctx, model.EngineDocker, callWait) // also leaves an engine that is away
 	re := (*reconcileError)(nil)
 	if ctx.Err() == nil {
-		r.firstDocker(ctx, err == nil || errors.As(err, &re))
+		r.firstDocker(ctx, err == nil || errors.As(err, &re)) // a slow engine answers too
 		_, err = r.engine(ctx, model.EngineDocker)
 	}
 	switch {
@@ -842,7 +889,9 @@ func (r *Runner) useDockerEndpoint(ctx context.Context, req model.EngineActionRe
 	}
 	r.docker = dockerProbe{at: time.Now(), found: true, host: req.Endpoint, source: "custom endpoint", named: true, isolations: usableIsolations(info)}
 	r.wanted = wantedEndpoint{} // the user selected an endpoint
-	r.attachLocked(r.conns[model.EngineDocker], req.Endpoint, be)
+	c := r.conns[model.EngineDocker]
+	r.attachLocked(c, req.Endpoint, be)
+	clear(c.quiet)
 	return nil
 }
 
@@ -964,6 +1013,7 @@ func (r *Runner) builtinAction(ctx context.Context, req model.EngineActionReques
 		r.cancelRuntimeJobs(ctx, model.EngineBuiltin)
 		r.engineMu.Lock()
 		r.detachLocked(c)
+		clear(c.quiet) // the user stops it: then a refused connection is a proof again
 		r.engineMu.Unlock()
 		return "", engineErr(m.Do(ctx, req))
 	case model.EngineActionUpdateGVisor:
@@ -1020,7 +1070,7 @@ func (r *Runner) denBackend(ctx context.Context, rec store.Record) (backend.Back
 // denSilent is the 409 of a call on a den whose engine is silent.
 func denSilent(rec store.Record) error {
 	return &Error{Code: model.ErrConflict, Detail: model.DetailEngineNotReady, Engine: rec.Engine, silent: true,
-		Message: fmt.Sprintf("den %s runs on the %s runtime, which does not answer. Wait until it answers, or restart the runtime, then try again.", rec.Name, engineName(rec.Engine))}
+		Message: fmt.Sprintf("den %s runs on the %s runtime, which does not answer. Wait until it answers, or start or restart the runtime, then try again.", rec.Name, engineName(rec.Engine))}
 }
 
 // refuseSilent answers denSilent when the engine of den id is known to be silent. A call that changes a den makes it

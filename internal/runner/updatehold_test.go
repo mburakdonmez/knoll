@@ -89,9 +89,9 @@ func TestAutoImageUpdateDuringAnUpdate(t *testing.T) {
 		t.Fatalf("jobs %+v, recorded %v", q.List(), recorded(t, r))
 	}
 	release()
-	js, err := r.checkImageUpdates(context.Background(), model.EngineDocker)
-	if err != nil || len(js) == 0 {
-		t.Fatalf("after the update: %+v %v", js, err)
+	// The check that the first look at the engine starts in the background can be the one that queues the images.
+	if _, err := r.checkImageUpdates(context.Background(), model.EngineDocker); err != nil || len(q.List()) == 0 {
+		t.Fatalf("after the update: %+v %v", q.List(), err)
 	}
-	waitAll(t, r, js)
+	waitAll(t, r, q.List())
 }

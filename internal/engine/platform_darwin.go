@@ -148,9 +148,9 @@ func (p *darwinPlatform) probe(ctx context.Context) probeResult {
 		return probeResult{Status: model.EngineRunning, Endpoint: p.endpoint()}
 	}
 	if p.hostAgentAlive() {
-		return probeResult{Status: model.EngineError, Detail: "The VM runs, but Docker Engine does not answer.", NoAnswer: noAnswer(err)}
+		return probeResult{Status: model.EngineError, Detail: "The VM runs, but Docker Engine does not answer.", Ping: err}
 	}
-	return probeResult{Status: model.EngineStopped, NoAnswer: noAnswer(err)}
+	return probeResult{Status: model.EngineStopped, Ping: err}
 }
 
 // artifacts are the downloads for this Mac: Lima, the VM image, Docker and gVisor.
@@ -390,7 +390,10 @@ func (p *darwinPlatform) stop(ctx context.Context) error {
 	if !exists(p.limactl()) {
 		return nil
 	}
-	_, err := p.lima(ctx, nil, "stop", p.o.Instance)
+	if _, err := p.lima(ctx, nil, "stop", p.o.Instance); err == nil || ctx.Err() != nil {
+		return err
+	}
+	_, err := p.lima(ctx, nil, "stop", "--force", p.o.Instance) // a VM that hangs
 	return err
 }
 
@@ -412,11 +415,7 @@ func (p *darwinPlatform) cleanup(ctx context.Context, op string) error {
 	}
 	st, _ := loadState(p.dir)
 	if op == model.EngineActionStart || st.Installed {
-		if _, err := p.lima(ctx, nil, "stop", p.o.Instance); err != nil {
-			_, err = p.lima(ctx, nil, "stop", "--force", p.o.Instance)
-			return err
-		}
-		return nil
+		return p.stop(ctx)
 	}
 	p.lima(ctx, nil, "stop", "--force", p.o.Instance)
 	_, err := p.lima(ctx, nil, "delete", "--force", p.o.Instance)

@@ -795,6 +795,7 @@ func (r *Runner) resumeRecordings() {
 	}
 	go func() {
 		defer done()
+		defer close(r.resumed)
 		recs, err := r.store.Recordings(r.ctx, "")
 		if err != nil {
 			r.log.Warn("list recordings", "err", err)
@@ -805,7 +806,6 @@ func (r *Runner) resumeRecordings() {
 				r.resumeRecording(rc)
 			}
 		}
-		r.removeEncoders()
 	}()
 }
 
@@ -837,22 +837,24 @@ func (r *Runner) CheckJob(ctx context.Context, id string) error {
 	return nil
 }
 
-// removeEncoders removes encoder containers of this node that no recording uses.
-func (r *Runner) removeEncoders() {
-	for _, e := range r.readyEngines(r.ctx) {
-		r.background(func() { // one for each engine: a silent one does not hold up the other
-			ctx, cancel := r.whileAnswers(r.ctx, e.be)
-			defer cancel()
-			conts, err := e.be.List(ctx, map[string]string{labelRecorder: r.nodeID})
-			if err != nil {
-				return
-			}
-			for _, c := range conts {
-				if r.live(c.Labels[labelRecording]) == nil {
-					_ = e.be.Remove(ctx, c.ID)
-				}
-			}
-		})
+// removeEncoders removes the encoder containers of this node in be that no recording uses, after the recordings of the
+// last process went on.
+func (r *Runner) removeEncoders(be backend.Backend) {
+	select {
+	case <-r.resumed:
+	case <-r.ctx.Done():
+		return
+	}
+	ctx, cancel := r.whileAnswers(r.ctx, be)
+	defer cancel()
+	conts, err := be.List(ctx, map[string]string{labelRecorder: r.nodeID})
+	if err != nil {
+		return
+	}
+	for _, c := range conts {
+		if r.live(c.Labels[labelRecording]) == nil {
+			_ = be.Remove(ctx, c.ID)
+		}
 	}
 }
 

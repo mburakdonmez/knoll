@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +69,7 @@ func newOrbFixture(t *testing.T, dockerJSON string) *orbFixture {
 				x.mu.Unlock()
 				if b, _ := os.ReadFile(x.cfg); refuse && strings.Contains(string(b), `"runsc"`) {
 					x.f.mu.Lock()
-					x.f.infoErr = fmt.Errorf("%w: dial %s: connect: no such file", backend.ErrUnavailable, fakeDockerHost)
+					x.f.infoErr = awayErr("dial " + fakeDockerHost + ": connect: no such file")
 					x.f.mu.Unlock()
 					return nil, errors.New("Job for docker.service failed because the control process exited with error code")
 				}
@@ -78,7 +77,7 @@ func newOrbFixture(t *testing.T, dockerJSON string) *orbFixture {
 				x.f.mu.Lock()
 				x.f.infoErr = nil
 				if down > 0 {
-					x.f.infoErr = fmt.Errorf("%w: dial %s: connect: no such file", backend.ErrUnavailable, fakeDockerHost)
+					x.f.infoErr = awayErr("dial " + fakeDockerHost + ": connect: no such file")
 					time.AfterFunc(down, func() {
 						x.f.mu.Lock()
 						x.f.infoErr = nil

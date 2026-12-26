@@ -315,6 +315,54 @@ func parseDisplay(s string) *model.Display {
 	return &model.Display{Width: wi, Height: hi}
 }
 
+// denSync is what a sync of dens found and did, by den id.
+type denSync struct {
+	homes   map[string]string       // new home engines
+	changed map[string]store.Record // new states
+	deleted map[string]bool         // stopped dens with DeleteOnStop
+	other   map[string]bool         // dens elsewhere
+}
+
+func newDenSync() *denSync {
+	return &denSync{homes: map[string]string{}, changed: map[string]store.Record{}, deleted: map[string]bool{}, other: map[string]bool{}}
+}
+
+// syncDens saves what v tells about the dens in mine (dens of that engine), and deletes the stopped temporary ones.
+// creating is stillCreating from before the read of mine.
+func (r *Runner) syncDens(ctx context.Context, v engineView, mine []store.Record, creating map[string]bool, s *denSync) error {
+	saved, err := r.saveHomes(ctx, mine, v)
+	if err != nil {
+		return err
+	}
+	maps.Copy(s.homes, saved)
+	mine, away := splitElsewhere(mine, v.conts, v.identity, creating)
+	maps.Copy(s.other, away)
+	if doomed := stoppedEphemeral(mine, v.conts, r.sweepBusy(ctx)); len(doomed) > 0 {
+		for id := range r.sweepStopped(ctx, v.be, doomed) {
+			s.deleted[id] = true
+		}
+		mine = slices.DeleteFunc(mine, func(rec store.Record) bool { return s.deleted[rec.ID] })
+	}
+	updates, _ := syncPlan(mine, v.conts, r.busyOf(mine, creating), false)
+	var restarted []store.Record
+	for _, u := range updates {
+		s.changed[u.ID] = u
+		old := mine[slices.IndexFunc(mine, func(rec store.Record) bool { return rec.ID == u.ID })]
+		if u.DeleteOnStop && u.State != model.StateRunning && u.ContainerID == old.ContainerID {
+			continue // the next sweep deletes it, and tells why from the saved state (stoppedReason)
+		}
+		if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {
+			return err
+		}
+		r.logStateChange(old, u)
+		if u.State == model.StateRunning {
+			restarted = append(restarted, u) // started outside knoll, for example by the engine
+		}
+	}
+	r.scheduleReinject(v.be, restarted)
+	return nil
+}
+
 // list returns every den, synced with its engine. Never stored: dens of an engine that is away or silent show stopped
 // with an error, and so do dens elsewhere. Creating dens carry the progress of their pull.
 func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
@@ -330,13 +378,10 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 		recs[i].NodeID = r.nodeID
 		byEngine[recs[i].Engine] = append(byEngine[recs[i].Engine], recs[i])
 	}
-	changed := map[string]store.Record{}
-	deleted := map[string]bool{} // stopped dens with DeleteOnStop
-	down := map[string]string{}  // engine that is away or silent -> the error of its dens
-	other := map[string]bool{}   // dens elsewhere
-	silent := map[string]bool{}  // engines
+	s := newDenSync()
+	down := map[string]string{} // engine that is away or silent -> the error of its dens
+	silent := map[string]bool{} // engines
 	r.askAll(slices.DeleteFunc(slices.Collect(maps.Keys(byEngine)), func(id string) bool { return r.conns[id] == nil })...)
-	homes := map[string]string{}
 	var builtinBE backend.Backend
 	for engine, mine := range byEngine {
 		v, isDown, err := r.view(ctx, engine, mine)
@@ -350,59 +395,34 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 			}
 			continue
 		}
-		if isSilent(err) {
-			continue // slow: the saved states are the last known ones
+		if isSilent(err) { // slow: the saved states are the last known ones
+			r.engineMu.Lock()
+			maps.Copy(s.other, r.conns[engine].other)
+			r.engineMu.Unlock()
+			continue
 		}
 		if err != nil {
 			r.log.Warn("list containers", "engine", engine, "err", err)
 			continue
 		}
-		be, conts := v.be, v.conts
 		if engine == model.EngineBuiltin {
-			builtinBE = be
+			builtinBE = v.be
 		}
-		saved, err := r.saveHomes(ctx, mine, v)
-		if err != nil {
+		if err := r.syncDens(ctx, v, mine, creating, s); err != nil {
 			return nil, err
 		}
-		maps.Copy(homes, saved)
-		mine, away := splitElsewhere(mine, conts, v.identity, creating)
-		maps.Copy(other, away)
-		if doomed := stoppedEphemeral(mine, conts, r.sweepBusy(ctx)); len(doomed) > 0 {
-			for id := range r.sweepStopped(ctx, be, doomed) {
-				deleted[id] = true
-			}
-			mine = slices.DeleteFunc(mine, func(rec store.Record) bool { return deleted[rec.ID] })
-		}
-		updates, _ := syncPlan(mine, conts, r.busyOf(mine, creating), false)
-		var restarted []store.Record
-		for _, u := range updates {
-			changed[u.ID] = u
-			old := mine[slices.IndexFunc(mine, func(rec store.Record) bool { return rec.ID == u.ID })]
-			if u.DeleteOnStop && u.State != model.StateRunning && u.ContainerID == old.ContainerID {
-				continue // the next sweep deletes it, and tells why from the saved state (stoppedReason)
-			}
-			if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {
-				return nil, err
-			}
-			r.logStateChange(old, u)
-			if u.State == model.StateRunning {
-				restarted = append(restarted, u) // started outside knoll, for example by the engine
-			}
-		}
-		r.scheduleReinject(be, restarted)
 	}
-	if len(deleted) > 0 {
-		recs = slices.DeleteFunc(recs, func(rec store.Record) bool { return deleted[rec.ID] })
+	if len(s.deleted) > 0 {
+		recs = slices.DeleteFunc(recs, func(rec store.Record) bool { return s.deleted[rec.ID] })
 	}
 	for i, rec := range recs {
-		if home, ok := homes[rec.ID]; ok {
+		if home, ok := s.homes[rec.ID]; ok {
 			recs[i].HomeEngine = home
 		}
-		if u, ok := changed[rec.ID]; ok {
+		if u, ok := s.changed[rec.ID]; ok {
 			recs[i] = u
 		}
-		if other[rec.ID] {
+		if s.other[rec.ID] {
 			recs[i].State, recs[i].Error, recs[i].EngineOther = model.StateStopped, engineOtherText(rec), true
 		}
 		if text, ok := down[rec.Engine]; ok && !(silent[rec.Engine] && creating[rec.ID]) { // a creation goes on

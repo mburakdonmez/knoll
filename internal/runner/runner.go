@@ -57,6 +57,9 @@ type Config struct {
 	Clones CloneRelay
 	// LinkGate refuses new dens of the links that the server removes. Nil: it refuses none.
 	LinkGate *LinkGate
+	// EngineBack is called when an engine answers for the first time, again, or in place of another one. It must not
+	// wait. Nil: nobody needs it.
+	EngineBack func()
 }
 
 // Updater is the Knoll updater of the process that runs the runner.
@@ -140,6 +143,7 @@ type Runner struct {
 	streams map[string]chan struct{} // record/stream calls with a stream id: "<den>/<sid>" -> stop
 	// encoderStart overrides the encoder start timeout in tests.
 	encoderStart time.Duration
+	resumed      chan struct{} // closed when the recordings of the last process go on or ended (resumeRecordings)
 }
 
 type createOp struct {
@@ -203,7 +207,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		conns:   map[string]*engineConn{},
 		jobs:    cfg.Jobs,
 		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, now: time.Now,
-		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{},
+		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{}, resumed: make(chan struct{}),
 		vnc: map[string]int{}, sessions: sessions{}, inputs: map[string]*inputLock{}, metrics: newMetrics(),
 	}
 	r.initEntrances()
@@ -211,7 +215,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		r.jobs, r.ownJobs = jobs.New(nodeID), true
 	}
 	for _, id := range engineIDs {
-		r.conns[id] = &engineConn{id: id, reconciled: map[string]bool{}}
+		r.conns[id] = &engineConn{id: id, reconciled: map[string]bool{}, quiet: map[string]bool{}}
 	}
 	r.img = newImageManager(r)
 	if err := r.loadEngineChoice(); err != nil {

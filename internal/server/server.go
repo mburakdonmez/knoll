@@ -83,6 +83,7 @@ type Server struct {
 	stopRemovals context.CancelFunc
 	gate         *runner.LinkGate // refuses new dens of links that this process removes or removed
 	cleaned      chan struct{}    // closed when the start deleted the dens of removed links. Tests wait for it
+	engineBack   chan struct{}    // an engine answers again: the dens of removed links that waited for it can go
 
 	opMu   sync.Mutex // serializes reconfiguration
 	linkMu sync.Mutex // serializes link changes. Never hold it while an engine deletes dens: it can hang
@@ -176,6 +177,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		removing:     map[string]bool{},
 		gate:         &runner.LinkGate{},
 		cleaned:      make(chan struct{}),
+		engineBack:   make(chan struct{}, 1),
 		jobs:         jobs.New(nodeID),
 		agentCommand: cfg.AgentCommand,
 	}
@@ -244,10 +246,11 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 			DumpDir: filepath.Join(cfg.Home, "logs"), Log: s.log, Stuck: func(dump string) { cfg.HubStuck(s, dump) }}.Run(sctx)
 	}
 	go func() {
-		defer close(s.cleaned)
 		orphans := s.findOrphans(sctx)
 		s.linkMu.Unlock()
 		s.deleteOrphans(sctx, orphans)
+		close(s.cleaned)
+		s.watchOrphans(sctx)
 	}()
 	go s.updateAgents()
 	go s.fillTeams(sctx, 15*time.Second)
@@ -441,6 +444,12 @@ func (s *Server) applyNode(cfg Config) {
 		DefaultRuntime: cfg.Runtime, Version: buildinfo.Version, Jobs: s.jobs, PortIdleTimeout: cfg.PortIdleTimeout, Updater: nodeUpdater{s},
 		Secrets: secretResolver{s}, Entrances: entranceRelay{s}, Clones: cloneRelay{s}, MetricsOff: cfg.Metrics == "off", MetricsHistoryDays: cfg.MetricsHistoryDays,
 		LinkGate: s.gate,
+		EngineBack: func() {
+			select {
+			case s.engineBack <- struct{}{}:
+			default: // a pass waits already
+			}
+		},
 	})
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1165,9 +1174,9 @@ func (s *Server) nodeCall(ctx context.Context, method, path string, out any) err
 	return nil
 }
 
-// deleteLinkDens deletes the dens of a removed link. What stays goes at the next start (deleteOrphans), for example
-// without a runner, or while another engine is in use than the one that has the containers. Links and dens can
-// change at the same time, so checkOrphan looks at each den again, directly before its delete.
+// deleteLinkDens deletes the dens of a removed link. What stays goes when its engine answers (watchOrphans) or at the
+// next start, for example without a runner, or while another engine is in use than the one that has the containers.
+// Links and dens can change at the same time, so checkOrphan looks at each den again, directly before its delete.
 func (s *Server) deleteLinkDens(ctx context.Context, g goneLink) error {
 	if g.id == "" || g.id == HostLinkID {
 		return fmt.Errorf("%q is not the id of a node link", g.id) // the scope "" has every local den
@@ -1188,11 +1197,11 @@ func (s *Server) deleteLinkDens(ctx context.Context, g goneLink) error {
 		}
 		var ne *nodeCallError
 		if errors.As(err, &ne) && ne.detail == model.DetailEngineNotReady {
-			s.log.Warn("the runtime of a den of a removed link does not run; the next start deletes the den", "link", g.id, "den", den)
+			s.log.Warn("the runtime of a den of a removed link does not answer; Knoll deletes the den when it answers", "link", g.id, "den", den)
 			continue
 		}
 		if ne != nil && ne.detail == model.DetailEngineOther {
-			s.log.Warn("another engine is in use than the one that has a den of a removed link; the next start with its engine deletes the den. "+
+			s.log.Warn("another engine is in use than the one that has a den of a removed link; Knoll deletes the den when its engine is in use. "+
 				"When its engine is gone, run `knoll den rm --forget`", "link", g.id, "den", den)
 			continue
 		}

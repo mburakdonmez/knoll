@@ -205,6 +205,25 @@ func (s *Server) deleteOrphans(ctx context.Context, uses []store.LinkUse) {
 	}
 }
 
+// watchOrphans deletes the dens of removed links that waited for their engine, each time an engine answers again.
+func (s *Server) watchOrphans(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.engineBack:
+		}
+		s.linkMu.Lock()
+		uses, err := endedRemovals(ctx, s.home)
+		s.linkMu.Unlock()
+		if err != nil {
+			s.log.Warn("read the removed links; no den is deleted", "err", err)
+			continue
+		}
+		s.deleteOrphans(ctx, uses)
+	}
+}
+
 // beginKnownRemoval is beginRemoval for the Node API: only the local hub deletes the dens of a lost link. Callers
 // hold linkMu.
 func (s *Server) beginKnownRemoval(id string) (removal, error) {

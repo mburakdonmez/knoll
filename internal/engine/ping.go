@@ -50,7 +50,7 @@ func dockerHTTP(host, tlsDir string) (*http.Client, string, error) {
 func pingDocker(ctx context.Context, host, tlsDir string) error {
 	c, base, err := dockerHTTP(host, tlsDir)
 	if err != nil {
-		return err
+		return fmt.Errorf("docker ping: %v", err) // not wrapped: a missing certificate says nothing about the engine
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -63,15 +63,15 @@ func pingDocker(ctx context.Context, host, tlsDir string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return err
+	}
 	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "OK" {
 		return fmt.Errorf("docker ping: %s", resp.Status)
 	}
 	return nil
 }
-
-// noAnswer reports whether err of pingDocker is only a time limit.
-func noAnswer(err error) bool { return errors.Is(err, context.DeadlineExceeded) }
 
 // runningContainers counts the running containers of a Docker endpoint.
 func runningContainers(ctx context.Context, host, tlsDir string) (int, error) {

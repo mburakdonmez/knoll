@@ -568,10 +568,12 @@ func (r *Runner) Delete(ctx context.Context, id string) error {
 }
 
 // deleteRefused is the 409 of a delete while the engine of rec is silent.
-func deleteRefused(rec store.Record) error {
+func deleteRefused(rec store.Record) error { return deleteSilent(rec, "The den stays.") }
+
+func deleteSilent(rec store.Record, what string) error {
 	return &Error{Code: model.ErrConflict, Detail: model.DetailEngineNotReady, Engine: rec.Engine, silent: true,
-		Message: fmt.Sprintf("den %s runs on the %s runtime, which does not answer. The den stays. Wait until the runtime answers, then delete it again. "+
-			"To remove the den from Knoll only, without its files, run knoll den rm --forget.", rec.Name, engineName(rec.Engine))}
+		Message: fmt.Sprintf("den %s runs on the %s runtime, which does not answer. %s Wait until the runtime answers, or start or restart it, then delete the den again. "+
+			"To remove the den from Knoll only, without its files, run knoll den rm --forget.", rec.Name, engineName(rec.Engine), what)}
 }
 
 // stopCreation cancels a creation of den id and waits for its end. It reports whether there was one.
@@ -628,7 +630,7 @@ func (r *Runner) deleteDen(ctx context.Context, rec store.Record) error {
 		return r.forgetUnreachable(ctx, rec, eerr)
 	}
 	if err := r.remove(ctx, be, rec); isSilent(err) {
-		return deleteRefused(rec)
+		return deleteSilent(rec, "Knoll does not know if the runtime deleted the den, so the entry of the den stays.")
 	} else if err != nil {
 		return err
 	}

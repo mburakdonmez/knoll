@@ -224,25 +224,30 @@ type engineView struct {
 	conts    []backend.Container
 }
 
-// view lists the containers of this node on engine, for a sync of recs (dens of that engine). When the sync can
-// conclude something that a wrong engine makes false, the identity is proven. down: the engine is away or silent. A
-// slow engine gives errNoAnswer: its dens keep the state that is known.
+// syncConts lists the containers of this node on be, for a sync of recs (dens of that engine). When the sync can
+// conclude something that a wrong engine makes false, the identity is proven.
+func (r *Runner) syncConts(ctx context.Context, be backend.Backend, identity string, recs []store.Record) ([]backend.Container, error) {
+	conts, err := listDens(ctx, be, r.nodeLabels())
+	if err != nil || !needsProof(recs, conts, identity) {
+		return conts, err
+	}
+	return provenList(ctx, be, identity, r.nodeLabels())
+}
+
+// view is what engine tells about recs (dens of that engine). down: the engine is away or silent. A slow engine gives
+// errNoAnswer, and so does one whose dens the looks sync (lookLists): its dens keep the state that is known.
 func (r *Runner) view(ctx context.Context, engine string, recs []store.Record) (v engineView, down bool, err error) {
 	for try := 1; ; try++ {
 		e, err := r.readyEngine(ctx, engine)
 		if err != nil {
 			return v, true, err
 		}
-		if e.slow {
+		if e.slow || r.lookLists(e) {
 			return v, false, errNoAnswer
 		}
 		v = engineView{be: e.be, identity: e.info.Identity}
 		v.conts, err = ask(ctx, callWait, func(ctx context.Context) ([]backend.Container, error) {
-			conts, err := listDens(ctx, e.be, r.nodeLabels())
-			if err != nil || !needsProof(recs, conts, v.identity) {
-				return conts, err
-			}
-			return provenList(ctx, e.be, v.identity, r.nodeLabels())
+			return r.syncConts(ctx, e.be, v.identity, recs)
 		})
 		if isSilent(err) {
 			r.lateList(e)

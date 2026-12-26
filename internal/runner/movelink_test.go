@@ -529,7 +529,7 @@ func TestDeleteReachableOnly(t *testing.T) {
 	r := newTestRunner(t, tempHome(t), f, Config{})
 	a := linkDen(t, r, "old", model.CreateDenRequest{})
 	f.mu.Lock()
-	f.infoErr = errors.New("down")
+	f.infoErr = awayErr("down")
 	f.mu.Unlock()
 	r.engineMu.Lock()
 	for _, c := range r.conns {

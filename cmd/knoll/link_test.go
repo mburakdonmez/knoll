@@ -268,7 +268,7 @@ func TestLostLinksWithoutServer(t *testing.T) {
 	r = must(t, runCLI(t, home, "", "link", "rm", "gone", "--yes"))
 	wantText(t, r.stderr, []string{"next `knoll serve` deletes the dens"}, nil)
 	r = must(t, runCLI(t, home, "", "link", "ls"))
-	wantText(t, r.stdout, []string{"removed: the next start of `knoll serve` with the engine of the dens deletes them", "knoll den rm --forget"}, []string{"Knoll keeps the dens"})
+	wantText(t, r.stdout, []string{"removed: `knoll serve` deletes the dens when their engine is in use", "knoll den rm --forget"}, []string{"Knoll keeps the dens"})
 	if r := runCLI(t, home, "", "link", "rm", "gone", "--yes"); r.err == nil || !strings.Contains(r.err.Error(), "already removed") ||
 		!strings.Contains(r.err.Error(), "when the engine that has their containers is in use") || !strings.Contains(r.err.Error(), "knoll den rm --forget") {
 		t.Fatalf("a second rm = %v", r.err)
@@ -347,7 +347,7 @@ func TestLostLinksOldServer(t *testing.T) {
 // has the proof of the removal, and it gives no cause, because it does not know one.
 func TestLinkRmSaysThatDensStay(t *testing.T) {
 	s := newSignOut(t)
-	const note = "The next start of `knoll serve` deletes them, when the engine that has the containers is in use. If that engine is gone, run `knoll den rm --forget <den>`."
+	const note = "`knoll serve` deletes them when the engine that has the containers is in use. If that engine is gone, run `knoll den rm --forget <den>`."
 	if r := must(t, s.run("", "link", "rm", "la1", "--yes")); r.stderr != "" {
 		t.Fatalf("no den stays, but rm says %q", r.stderr)
 	}
@@ -364,11 +364,11 @@ func TestLinkRmSaysThatDensStay(t *testing.T) {
 	}
 	s.b.lost[0].RemovedDens = 1
 	r = must(t, s.run("", "link", "rm", "la1", "--yes"))
-	wantText(t, r.stderr, []string{"2 dens of link la1", "next start of `knoll serve` deletes 1 of them, when the engine that has the containers is in use", "knoll den rm --forget", "keeps the others as a lost link"}, nil)
-	wantText(t, must(t, s.run("", "link", "ls")).stdout, []string{"la1    2     removed: the next start of `knoll serve` with the engine of the dens deletes 1 of them and keeps the others"}, nil)
+	wantText(t, r.stderr, []string{"2 dens of link la1", "`knoll serve` deletes 1 of them when the engine that has the containers is in use", "knoll den rm --forget", "keeps the others as a lost link"}, nil)
+	wantText(t, must(t, s.run("", "link", "ls")).stdout, []string{"la1    2     removed: `knoll serve` deletes 1 of the dens when their engine is in use, and keeps the others"}, nil)
 	s.b.lost[0].RemovedDens = 0
 	r = must(t, s.run("", "link", "rm", "la1", "--yes"))
-	wantText(t, r.stderr, []string{"2 dens of link la1", "keeps them as a lost link", "`knoll link rm la1`"}, []string{"next start", "runtime", "runner"})
+	wantText(t, r.stderr, []string{"2 dens of link la1", "keeps them as a lost link", "`knoll link rm la1`"}, []string{"`knoll serve` deletes", "runtime", "runner"})
 }
 
 // A sign-out says the same for the links that it removed, not for a link that was lost before.
@@ -391,7 +391,7 @@ func TestSignOutSaysThatDensStay(t *testing.T) {
 		if r.stdout != c.stdout {
 			t.Errorf("%v: stdout = %q", c.args, r.stdout)
 		}
-		wantText(t, r.stderr, []string{"2 dens of link la1", "next start of `knoll serve` deletes them", "1 den of link la2", "keeps it as a lost link", "`knoll link rm la2`"}, []string{"older"})
+		wantText(t, r.stderr, []string{"2 dens of link la1", "`knoll serve` deletes them", "1 den of link la2", "keeps it as a lost link", "`knoll link rm la2`"}, []string{"older"})
 	}
 }
 

@@ -460,7 +460,7 @@ describe('links', () => {
     const notice = await screen.findByRole('region', { name: 'Dens without a link' })
     expect(within(notice).getByText(/restore the config\.json/)).toBeTruthy()
     expect(within(notice).getByText('Knoll keeps the dens.')).toBeTruthy()
-    expect(within(notice).getByText(/next start of Knoll deletes its dens, when the engine that has their containers is in use/)).toBeTruthy()
+    expect(within(notice).getByText(/Knoll deletes its dens when the engine that has their containers is in use/)).toBeTruthy()
     expect(within(notice).getByText('knoll den rm --forget')).toBeTruthy()
 
     fireEvent.click(within(notice).getByRole('button', { name: 'Move the dens of link x1' }))

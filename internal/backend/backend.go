@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
+	"syscall"
 	"time"
 )
 
@@ -26,7 +28,39 @@ var (
 	ErrNoUDPRelay = errors.New("no UDP relay program in the image")
 	// ErrAddrInUse: a listener cannot bind its address in the container.
 	ErrAddrInUse = errors.New("address already in use")
+	// ErrNoSocket and ErrAway: the engine did not take the call (see Proof).
+	ErrNoSocket = errors.New("no such socket")
+	ErrAway     = errors.New("the engine refused or closed the connection")
 )
+
+// Proof tells what the error of a connection to an engine proves: ErrNoSocket, ErrAway (connection refused, permission
+// denied, or closed without an answer), or nil. Every other error, also a time limit, a reset or an HTTP error, proves
+// nothing about the engine.
+func Proof(err error) error {
+	const wsaRefused = syscall.Errno(10061) // WSAECONNREFUSED of Windows, which syscall.ECONNREFUSED does not match
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return ErrNoSocket
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, wsaRefused), errors.Is(err, fs.ErrPermission), errors.Is(err, io.EOF):
+		return ErrAway
+	}
+	return nil
+}
+
+type provenError struct {
+	error
+	proof error
+}
+
+func (e provenError) Unwrap() []error { return []error{e.error, e.proof} }
+
+// WithProof is err, which also wraps proof (nil: nothing is proven).
+func WithProof(err, proof error) error {
+	if proof == nil {
+		return err
+	}
+	return provenError{err, proof}
+}
 
 // Labels every den container carries.
 const (

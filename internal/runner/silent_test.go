@@ -968,6 +968,6 @@ func setDownErr(f *fakeBackend, down bool) {
 	defer f.mu.Unlock()
 	f.infoErr = nil
 	if down {
-		f.infoErr = fmt.Errorf("%w: connection refused", backend.ErrUnavailable)
+		f.infoErr = awayErr("connection refused")
 	}
 }
