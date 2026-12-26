@@ -42,7 +42,7 @@ Knoll does not see these jobs:
 - **A den clone from another node.** Only the node of the source den has the job. An update of the target node does not wait, and the clone fails. Start the clone again.
 - **The jobs of other Knoll services on the machine.** A system install restarts each service that runs its binary. The update looks only at the jobs of the Knoll that runs it.
 
-The download of an update is a node job (`Download Knoll 0.3.0`). It shows in the **Jobs** panel and in `knoll job ls`. A cancel of the job stops the download, and the update shows as available again. The job has no **Retry**: select **Update now** or **Upgrade** to start the update again.
+The download of an update is a node job (`Download Knoll 0.3.0`). It shows in the **Jobs** panel and in `knoll job ls`. A cancel of the job stops the download, and the update shows as available again. When the updater runs already, a cancel does not stop it: the job shows as canceled, but the update goes on to its end. The **Updates** card shows its steps and its result, and **Update now** works again after that. The job has no **Retry**: select **Update now** or **Upgrade** to start the update again.
 
 **Den images.** A new version can need new den images. The images of the older version show as **Outdated** and stay usable. The setting **Image updates** (`image_update_mode`: `auto`, `ask` default, `off`) decides if Knoll queues the new images after the update. See [Runtimes](runtimes.md#image-updates).
 

@@ -209,9 +209,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	sayln(out, "Open the UI: knoll ui --open")
 	select {
 	case <-cmd.Context().Done():
-		sayln(out, "Stopping")
-		return s.Close()
 	case l := <-restart:
+		if cmd.Context().Err() != nil {
+			break // both came: the stop wins
+		}
 		sayln(out, "Restarting into the new version")
 		if err := s.Close(); err != nil {
 			sayln(cmd.ErrOrStderr(), "knoll: close:", err)
@@ -219,8 +220,12 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if service != "" {
 			return restartService(svcRestart)
 		}
-		return execLaunch(l)
+		if cmd.Context().Err() == nil {
+			return execLaunch(l)
+		}
 	}
+	sayln(out, "Stopping")
+	return s.Close() // a second Close does nothing
 }
 
 // restartService ends `knoll serve` under a service manager, which then
