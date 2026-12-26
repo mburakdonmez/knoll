@@ -348,6 +348,7 @@ func TestSignalAtAQuestion(t *testing.T) {
 			return k, seen
 		}
 		t.Run(tc.name+"/Ctrl-C", func(t *testing.T) {
+			t.Parallel()
 			k, seen := start(t)
 			k.typesPart("hunter2", tc.hidden)
 			k.types(ctrlC)
@@ -359,6 +360,7 @@ func TestSignalAtAQuestion(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+"/SIGTERM", func(t *testing.T) {
+			t.Parallel()
 			k, seen := start(t)
 			k.typesPart("hunter2", tc.hidden)
 			k.signal(syscall.SIGTERM)
@@ -398,6 +400,7 @@ func TestAnswerTogetherWithCtrlC(t *testing.T) {
 // Answers at a terminal stay as they are: "no" has exit code 1, and a hidden value arrives complete.
 func TestAnswersAtATerminal(t *testing.T) {
 	t.Run("no", func(t *testing.T) {
+		t.Parallel()
 		hub := newHub(t)
 		seen := countChanges(t, hub.URL())
 		for _, answer := range []string{"n\n", "\n", "\x04"} {
@@ -413,6 +416,7 @@ func TestAnswersAtATerminal(t *testing.T) {
 		seen.want(t)
 	})
 	t.Run("hidden value", func(t *testing.T) {
+		t.Parallel()
 		hub := relay(t)
 		team := hub.AddTeam("ops", "ann@example.com")
 		k := startKnoll(t, nil, "secret", "--url", hub.URL(), "--token", hub.Session("ann@example.com"), "--team", team, "set", "db")
@@ -428,6 +432,7 @@ func TestAnswersAtATerminal(t *testing.T) {
 		}
 	})
 	t.Run("email, then password", func(t *testing.T) {
+		t.Parallel()
 		hub := relay(t)
 		k := startKnoll(t, nil, "login", "--relay", hub.URL(), "--password")
 		k.shows("Email: ")
@@ -453,6 +458,7 @@ func TestSignalAtTheCancelQuestion(t *testing.T) {
 		"SIGTERM": {func(k *knollRun) { k.signal(syscall.SIGTERM) }, 143},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			hub := newHub(t)
 			hub.SetEngines("n1", []model.Engine{
 				{ID: model.EngineBuiltin, Name: "Built-in (gVisor)", Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionCancel}},
@@ -505,6 +511,7 @@ func TestSignalAtThePasswordOfSudo(t *testing.T) {
 		"SIGTERM": {func(k *knollRun) { k.signal(syscall.SIGTERM) }, 143},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			// It has no trap: the signal leaves the terminal without echo.
 			k := startSudo(t, "stty -echo\nprintf 'Password: '\nread -r _\n")
 			k.typesPart("hunter2", true)
@@ -528,6 +535,7 @@ func TestSignalThatDoesNotEndSudo(t *testing.T) {
 		"SIGTERM, sudo fails":         {func(k *knollRun) { k.signal(syscall.SIGTERM) }, "1", 143},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			k := startSudo(t, "trap '' INT TERM\nstty -echo\nprintf 'Password: '\nread -r _\necho ROOT STEP\nexit "+tc.sudoExit+"\n")
 			tc.signal(k)
 			k.shows("sudo still runs")
