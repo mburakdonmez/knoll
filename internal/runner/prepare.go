@@ -247,9 +247,10 @@ func (r *Runner) runRuntime(ctx context.Context, id, action string, res *model.E
 
 // waitEngine waits until engine id answers.
 func (r *Runner) waitEngine(ctx context.Context, id string) error {
-	deadline := time.Now().Add(engineWait)
+	start := time.Now()
+	deadline := start.Add(engineWait)
 	for {
-		_, err := r.engineNow(ctx, id)
+		_, err := r.engineNow(ctx, id, start)
 		if err == nil {
 			return nil
 		}

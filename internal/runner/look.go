@@ -228,10 +228,16 @@ func (r *Runner) engine(ctx context.Context, id string) (liveEngine, error) {
 	return r.engineWithin(ctx, id, 0)
 }
 
-// engineNow is engine for a caller that needs an answer from now: no cache, and no slow engine.
-func (r *Runner) engineNow(ctx context.Context, id string) (liveEngine, error) {
+// engineNow is engine for a caller that needs an answer from since or later, and no slow engine. A loop that waits keeps
+// its since: an answer can come between two of its calls.
+func (r *Runner) engineNow(ctx context.Context, id string, since time.Time) (liveEngine, error) {
 	r.engineMu.Lock()
-	r.expireLocked(r.conns[id])
+	c := r.conns[id]
+	at := c.infoAt
+	r.expireLocked(c)
+	if !at.Before(since) {
+		c.infoAt = at
+	}
 	r.engineMu.Unlock()
 	e, err := r.engineWithin(ctx, id, callWait)
 	if err == nil && e.slow {

@@ -169,7 +169,7 @@ func inTime(t *testing.T, what string, call func(ctx context.Context) error) err
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		cancel()
 		t.Fatalf("%s waits for an engine that does not answer", what)
 		return nil

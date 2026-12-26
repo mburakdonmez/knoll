@@ -399,6 +399,7 @@ type lagBackend struct {
 	*fakeBackend
 	lmu        sync.Mutex
 	info, list time.Duration
+	infos      atomic.Int32
 }
 
 func (l *lagBackend) set(info, list time.Duration) {
@@ -420,6 +421,7 @@ func (l *lagBackend) wait(ctx context.Context, d *time.Duration) error {
 }
 
 func (l *lagBackend) Info(ctx context.Context) (backend.EngineInfo, error) {
+	l.infos.Add(1)
 	if err := l.wait(ctx, &l.info); err != nil {
 		return backend.EngineInfo{}, err
 	}
@@ -446,11 +448,24 @@ func TestSlowInfoAfterASilence(t *testing.T) {
 	waitSilent(t, r, b.ID)
 	l.set(2*callWait, 0) // the second try has 200 ms, the third one 400 ms
 	waitFor(t, "the true state", func() bool { return listed(t, r, b.ID).State == model.StateRunning })
+	if got := []time.Duration{laterTry(2), laterTry(3), laterTry(4), laterTry(99)}; !slices.Equal(got, []time.Duration{tryLimit, 2 * tryLimit, 4 * tryLimit, readLimit}) {
+		t.Errorf("limits of the tries %v", got)
+	}
+}
+
+// A job asks a slow engine again and again. The answer comes between two of its calls, and it still counts.
+func TestAnswerBetweenTwoCallsOfAJob(t *testing.T) {
+	shortLimits(t, time.Minute)
+	l := &lagBackend{fakeBackend: seedImages(newFake())}
+	r := newEngineTestRunner(t, tempHome(t), hangDeps(l, secondEngine()), Config{})
+	waitStarted(t, l.fakeBackend)
+	l.set(callWait+preparePoll/2, 0)
+	l.infos.Store(0)
 	mustInTime(t, "the wait of a job", func(ctx context.Context) error {
 		return r.waitDocker(ctx, func(backend.EngineInfo) bool { return true })
 	})
-	if got := []time.Duration{laterTry(2), laterTry(3), laterTry(4), laterTry(99)}; !slices.Equal(got, []time.Duration{tryLimit, 2 * tryLimit, 4 * tryLimit, readLimit}) {
-		t.Errorf("limits of the tries %v", got)
+	if n := l.infos.Load(); n > 2 { // one can be from before the wait
+		t.Errorf("the job did not see an answer: %d calls", n)
 	}
 }
 

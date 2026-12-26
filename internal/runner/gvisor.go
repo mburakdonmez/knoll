@@ -274,7 +274,7 @@ func (r *Runner) runGVisor(ctx context.Context, d engine.GVisorDriver, host, ide
 	}
 	// Pin the Docker probe to the engine that restarts: the wait and the check must not attach
 	// to another engine that answers meanwhile.
-	e, err := r.engineNow(ctx, model.EngineDocker)
+	e, err := r.engineNow(ctx, model.EngineDocker, time.Now())
 	r.engineMu.Lock()
 	switch {
 	case err != nil:
@@ -404,12 +404,16 @@ func (r *Runner) rollbackGVisor(ctx context.Context, d engine.GVisorDriver, rest
 
 // waitDocker waits until the Docker engine answers with want, for example after a restart.
 func (r *Runner) waitDocker(ctx context.Context, want func(backend.EngineInfo) bool) error {
-	deadline := time.Now().Add(gvisorWait)
+	since := time.Now()
+	deadline := since.Add(gvisorWait)
 	for {
-		e, err := r.engineNow(ctx, model.EngineDocker)
+		e, err := r.engineNow(ctx, model.EngineDocker, since)
 		info := e.info
 		if err == nil && want(info) {
 			return nil
+		}
+		if err == nil {
+			since = time.Now() // the engine from before the restart answered
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
