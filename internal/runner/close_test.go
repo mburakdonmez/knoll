@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -185,5 +186,45 @@ func TestCloseEndsAnImageCheck(t *testing.T) {
 	b.ends(t, "Close", func() { r.Close() })
 	if got := recorded(t, r); len(got) != 0 {
 		t.Fatalf("a check that did not end is recorded: %v", got)
+	}
+}
+
+// The cancel of a download also cancels the load that waits for it. Close writes no warning about this load.
+func TestCloseCancelsALoadWithItsDownload(t *testing.T) {
+	var warned atomic.Bool
+	oldLog := slog.Default()
+	slog.SetDefault(slog.New(hookHandler{fn: func(rec slog.Record) {
+		if rec.Message == "cancel job at close" {
+			warned.Store(true)
+		}
+	}}))
+	t.Cleanup(func() { slog.SetDefault(oldLog) })
+	q := jobs.New("node")
+	t.Cleanup(q.Close)
+	r := newTestRunner(t, tempHome(t), seedImages(newFake()), Config{Jobs: q})
+	started := make(chan struct{})
+	download, err := r.enqueue(jobs.Spec{Kind: model.JobImageDownload, Title: "Download",
+		Run: func(ctx context.Context, _ func(*model.Progress)) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	load, err := r.enqueue(jobs.Spec{Kind: model.JobImageLoad, Title: "Load", After: []string{download.ID},
+		Run: func(context.Context, func(*model.Progress)) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	r.Close()
+	for _, id := range []string{download.ID, load.ID} {
+		if j, _ := q.Get(id); j.State != model.JobCanceled {
+			t.Fatalf("job after Close %+v", j)
+		}
+	}
+	if warned.Load() {
+		t.Fatal("Close wrote a warning about a job that ended with its download")
 	}
 }

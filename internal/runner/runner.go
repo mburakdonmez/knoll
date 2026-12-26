@@ -383,13 +383,14 @@ func (r *Runner) Close() error {
 func (r *Runner) cancelJobs(ids map[string]string) {
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
-	for id, auto := range ids {
-		j, ok := r.jobs.Get(id)
+	for _, j := range r.jobs.List() {
+		auto, ok := ids[j.ID]
 		if !ok || (j.State != model.JobQueued && j.State != model.JobRunning) {
 			continue
 		}
-		if _, err := r.jobs.Cancel(ctx, id); err != nil {
-			r.log.Warn("cancel job at close", "job", id, "err", err)
+		var ended *jobs.Error // the job ended after the read, for example a load with its download
+		if _, err := r.jobs.Cancel(ctx, j.ID); err != nil && !errors.As(err, &ended) {
+			r.log.Warn("cancel job at close", "job", j.ID, "err", err)
 		}
 		if auto != "" {
 			if err := r.img.forgetImageUpdate(auto); err != nil {
