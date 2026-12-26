@@ -144,7 +144,7 @@ func (fx *imagesFixture) env(extra ...string) []string {
 		}
 	}
 	return append(append(env, "PATH="+fx.bin+":"+os.Getenv("PATH"), "FAKE_GH_ROOT="+fx.root, "REAL_GIT="+fx.realGit,
-		"GH_TOKEN=test", "KNOLL_RELEASE_PUBKEYS="+fx.pubkeys), extra...)
+		"GH_TOKEN=test", "KNOLL_RELEASE_PUBKEYS="+fx.pubkeys, "KNOLL_RELEASE_EMAIL=owner@example.org"), extra...)
 }
 
 // check runs images-release.sh check and returns the state and the reason.
