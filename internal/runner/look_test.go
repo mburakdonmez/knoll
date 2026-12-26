@@ -13,11 +13,11 @@ import (
 // shortLimits makes the limits for an engine that does not answer short. Call it before the runner starts. The limits
 // stay far above the time of a call to a fake engine, also on a computer with much load.
 func shortLimits(t *testing.T, silent time.Duration) {
-	old := []time.Duration{callWait, probeTimeout, silentAfter, tryLimit, tryPause, readLimit, answerCheck, adoptRetry}
+	old := []time.Duration{callWait, probeTimeout, silentAfter, tryLimit, tryPause, readLimit, answerCheck}
 	callWait, probeTimeout, silentAfter, tryLimit = 300*time.Millisecond, 200*time.Millisecond, silent, 200*time.Millisecond
-	tryPause, readLimit, answerCheck, adoptRetry = 10*time.Millisecond, 600*time.Millisecond, 50*time.Millisecond, 500*time.Millisecond
+	tryPause, readLimit, answerCheck = 10*time.Millisecond, 600*time.Millisecond, 50*time.Millisecond
 	t.Cleanup(func() {
-		callWait, probeTimeout, silentAfter, tryLimit, tryPause, readLimit, answerCheck, adoptRetry = old[0], old[1], old[2], old[3], old[4], old[5], old[6], old[7]
+		callWait, probeTimeout, silentAfter, tryLimit, tryPause, readLimit, answerCheck = old[0], old[1], old[2], old[3], old[4], old[5], old[6]
 	})
 }
 

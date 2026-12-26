@@ -136,3 +136,44 @@ func TestEngineBusyLeavesJobsToTheQueue(t *testing.T) {
 		t.Fatalf("a runtime with a job: %q", why)
 	}
 }
+
+// soonNode is a node that notes the order of its close.
+type soonNode struct {
+	io.Closer
+	soon chan struct{}
+}
+
+func (n *soonNode) CloseSoon() { close(n.soon) }
+
+// A stop tells the runner first: a job that waits for an engine without an answer can end then.
+func TestCloseTellsTheRunnerBeforeTheJobsEnd(t *testing.T) {
+	fakeNodes(t)
+	start0, soon := startNode, make(chan struct{})
+	startNode = func(ctx context.Context, cfg NodeConfig) (http.Handler, io.Closer, error) {
+		h, c, err := start0(ctx, cfg)
+		return h, &soonNode{Closer: c, soon: soon}, err
+	}
+	s := start(t, testConfig(t))
+	told := make(chan bool, 1)
+	running := make(chan struct{})
+	if _, err := s.jobs.Enqueue(jobs.Spec{Kind: model.JobImageLoad, Title: "Load", Engine: "docker", Run: func(ctx context.Context, _ func(*model.Progress)) error {
+		close(running)
+		<-ctx.Done()
+		select {
+		case <-soon:
+			told <- true
+		default:
+			told <- false
+		}
+		return ctx.Err()
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	<-running
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !<-told {
+		t.Error("the job queue ended before the runner knew it")
+	}
+}

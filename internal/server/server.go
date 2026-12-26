@@ -313,6 +313,14 @@ func (s *Server) Close() error {
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	s.mu.Lock()
+	n := s.node
+	s.mu.Unlock()
+	if n != nil {
+		if c, ok := n.closer.(interface{ CloseSoon() }); ok {
+			c.CloseSoon() // a job in an engine that does not answer ends soon
+		}
+	}
 	s.jobs.Close() // before the runner: running jobs use it
 	if s.updates != nil {
 		s.updates.Close()

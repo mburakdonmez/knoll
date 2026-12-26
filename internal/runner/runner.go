@@ -289,6 +289,18 @@ func (r *Runner) track() (done func(), ok bool) {
 	return r.wg.Done, true
 }
 
+// trackLook is track for a look at an engine. It works until Close ends r.ctx: the jobs that Close cancels, and the calls
+// that still run, need the engine.
+func (r *Runner) trackLook() (done func(), ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ctx.Err() != nil {
+		return nil, false
+	}
+	r.wg.Add(1)
+	return r.wg.Done, true
+}
+
 // enqueue queues a job of this runner; Close cancels it. After Close it refuses the job (503): nothing would cancel it.
 // An update that is about to restart Knoll refuses it (409).
 //
@@ -359,11 +371,15 @@ func (r *Runner) markAuto(js []model.Job, engine string) {
 	}
 }
 
+// CloseSoon tells that Close comes soon. Work in an engine that does not answer then ends after callWait. knoll serve calls
+// it before it ends the job queue.
+func (r *Runner) CloseSoon() { r.stopClosing() }
+
 // Close stops background work and closes the store and the engine clients.
 // Dens keep running. Jobs of the runner are canceled: the queue may
 // outlive it.
 func (r *Runner) Close() error {
-	r.stopClosing()         // an image update check that waits for an engine ends now
+	r.CloseSoon()           // an image update check that waits for an engine ends now
 	r.img.autoJobsMu.Lock() // an auto image update queues and records all its jobs, or none
 	r.mu.Lock()
 	r.closed = true
@@ -375,7 +391,9 @@ func (r *Runner) Close() error {
 	r.mu.Unlock()
 	r.enqMu.Unlock()
 	r.cancelJobs(ids)
+	r.mu.Lock() // no look starts after this, see trackLook
 	r.cancel()
+	r.mu.Unlock()
 	r.closeEntrances()
 	if r.ownJobs {
 		r.jobs.Close()

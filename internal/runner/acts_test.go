@@ -304,34 +304,27 @@ func TestOneGVisorReadAtATime(t *testing.T) {
 	}
 }
 
-// One container does not answer its inspect. The other dens of the engine work, and Knoll asks the container again later.
+// One container does not answer its inspect. The other dens of the engine work, and the next start of Knoll finds the
+// container.
 func TestOneContainerWithoutAnAnswer(t *testing.T) {
 	shortLimits(t, 300*time.Millisecond)
 	ctx := context.Background()
 	h := newHang()
 	t.Cleanup(h.answer)
-	r := newEngineTestRunner(t, tempHome(t), hangDeps(h, secondEngine()), Config{})
-	bad, good := denIn(t, r, "bad", model.EngineDocker), denIn(t, r, "good", model.EngineDocker)
-	h.hang()
-	expireInfo(r)
-	waitSilent(t, r, good.ID)
-	if err := r.Forget(ctx, bad.ID); err != nil {
-		t.Fatal(err)
-	}
-	h.hmu.Lock()
-	h.hangs["inspect"] = make(chan struct{})
-	close(h.hangs[""])
-	delete(h.hangs, "")
-	h.hmu.Unlock()
-	waitFor(t, "the den that works", func() bool { return listed(t, r, good.ID).State == model.StateRunning })
+	home, d := tempHome(t), hangDeps(h, secondEngine())
+	r := newEngineTestRunner(t, home, d, Config{})
+	good := denIn(t, r, "good", model.EngineDocker)
+	bad := missContainer(t, r, h, good.ID)
 	if _, err := r.Exec(ctx, good.ID, model.ExecRequest{Shell: "true"}); err != nil {
 		t.Errorf("exec = %v", err)
 	}
-	if !isGone(r, bad.ID) {
+	if !isGone(r, bad) {
 		t.Fatal("the container answered")
 	}
 	h.answer()
-	waitFor(t, "the den of the other container", func() bool { expireInfo(r); listed(t, r, good.ID); return !isGone(r, bad.ID) })
+	r.Close()
+	r = startRunner(t, home, d)
+	waitFor(t, "the den of the other container", func() bool { listed(t, r, good.ID); return !isGone(r, bad) })
 }
 
 // Teams see the error of a job, so it has no endpoint of the computer.

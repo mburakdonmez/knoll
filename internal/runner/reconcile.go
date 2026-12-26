@@ -134,13 +134,13 @@ func (r *Runner) nodeLabels() map[string]string {
 
 // reconcile runs once per engine (engineKey), when it first answers. Only
 // dens of that engine take part, and dens elsewhere wait for their own. Only the look of the engine calls it. limit is
-// for the container list. missed: a container that Knoll does not know did not answer, and the engine did. It waits for
-// a later look (adoptRetry), and holds up no other den.
-func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine string, be backend.Backend, identity string) (missed bool, err error) {
+// for the container list. A container that Knoll does not know and that does not answer holds up no other den: Knoll skips
+// it until the next reconcile of this engine, usually at the next start of Knoll.
+func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine string, be backend.Backend, identity string) error {
 	creating := r.creatingDens() // as in list
 	all, err := r.store.List(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	creating = stillCreating(all, creating)
 	var recs []store.Record
@@ -155,10 +155,10 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 		return provenList(ctx, be, identity, r.nodeLabels())
 	})
 	if err != nil {
-		return false, err
+		return err
 	}
 	if _, err := r.saveHomes(ctx, recs, engineView{identity: identity, conts: conts}); err != nil {
-		return false, err
+		return err
 	}
 	recs, _ = splitElsewhere(recs, conts, identity, creating)
 	// Stopped dens with DeleteOnStop keep their record until the sweep
@@ -178,7 +178,7 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 	for _, u := range updates {
 		r.log.Info("reconcile", "den", u.ID, "name", u.Name, "state", u.State, "error", u.Error)
 		if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {
-			return false, err
+			return err
 		}
 		r.logStateChange(old[u.ID], u)
 	}
@@ -192,17 +192,16 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 		}
 		if err := r.adopt(ctx, be, c, engine, identity); isSilent(err) {
 			if _, err := ask(ctx, limit, be.Info); err != nil {
-				return false, err // the next try of the look adopts the others
+				return err // the next try of the look adopts the others
 			}
-			missed = true
-			r.log.Warn("a container does not answer; Knoll asks it again later", "container", c.ID[:min(12, len(c.ID))], "name", c.Name)
+			r.log.Warn("a container does not answer, so its den does not show; Knoll asks it again at its next start", "container", c.ID[:min(12, len(c.ID))], "name", c.Name)
 		} else if err != nil {
 			r.log.Warn("ignoring labeled container", "container", c.ID[:min(12, len(c.ID))], "name", c.Name, "reason", err)
 		}
 	}
 	r.kickEntrances("")
 	r.recoverClonesSoon()
-	return missed, nil
+	return nil
 }
 
 // adopt adds a container of this node that the store does not know, for

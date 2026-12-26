@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/engine"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
 )
@@ -383,7 +384,7 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 		return r.forgetRecord(ctx, rec) // nothing is known about its container: the user decides
 	}
 	if err != nil {
-		return r.forgetUnreachable(ctx, rec, err, false)
+		return r.forgetUnreachable(ctx, rec, err, true, false)
 	}
 	conts, home, err := r.locate(ctx, be, rec)
 	if err != nil {
@@ -400,25 +401,23 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	return nil
 }
 
-// forgetUnreachable forgets a den when its engine is away (err is from engineBackendNow). An engine that answers, or
-// that is silent, can have the container: then nothing changes. acts: Knoll starts or stops the engine now (actsOn), and
-// the user did not ask to remove the den from Knoll only.
-func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error, acts bool) error {
-	var e *Error
+// forgetUnreachable forgets a den only when err (of engineBackendNow) proves that its engine is away. Each other error
+// says nothing about the container: then nothing changes. forced: the user asked to remove the den from Knoll only. Else
+// the den also stays while Knoll starts or stops the engine (acts, see actsOn).
+func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error, forced, acts bool) error {
+	proof := awayProof(err)
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case r.ctx.Err() != nil:
-		return errClosing
 	case isSilent(err):
 		return deleteRefused(rec)
-	case errors.As(err, &e) && e.answers:
+	case proof == nil:
 		return err
-	case acts:
+	case !forced && (acts || errors.Is(proof, engine.ErrBusy)):
 		return engineNotReady(rec.Engine, "den %s runs on the %s runtime. The runtime starts or stops now. Wait until it ends, then delete the den again. "+
 			"To remove the den from Knoll only, without its files, run knoll den rm --forget.", rec.Name, engineName(rec.Engine))
 	}
-	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", err)
+	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", proof)
 	return r.forgetRecord(ctx, rec)
 }
 

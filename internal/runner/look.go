@@ -28,7 +28,6 @@ var (
 	tryPause     = time.Second      // between two tries
 	readLimit    = 30 * time.Second // one short read (info, list, inspect, image list) outside a path that serves all engines
 	answerCheck  = 10 * time.Second // how often whileAnswers asks the engine
-	adoptRetry   = time.Minute      // until the next inspect of a container that did not answer one (reconcile)
 )
 
 // laterTry is the limit of a try after the first one. An old connection can stay dead after the engine is back, so it is
@@ -59,6 +58,21 @@ func silentText(id string) string {
 func isSilent(err error) bool {
 	var e *Error
 	return errors.As(err, &e) && e.silent
+}
+
+// awayError is the error of a look that proved that the engine is away. Any other error says nothing about the engine,
+// for example errClosing.
+type awayError struct{ error }
+
+func (e *awayError) Unwrap() error { return e.error }
+
+// awayProof is the proof in an error of readyEngine that the engine is away, or nil.
+func awayProof(err error) error {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.away
+	}
+	return nil
 }
 
 // ask makes one call to an engine with a limit. errNoAnswer: the limit came first.
@@ -113,7 +127,7 @@ func (c *engineConn) awayLocked(host string, err error, start time.Time) bool {
 	case errors.Is(err, backend.ErrAway):
 		return !c.quiet[c.quietKey(host)]
 	}
-	return errors.Is(err, engine.ErrNotRunning) // the manager knows it: not installed, stopped, or an action of Knoll runs (ErrBusy, see actsOn)
+	return errors.Is(err, engine.ErrNotRunning) // the manager knows it: not installed, stopped, or an action of Knoll runs (ErrBusy)
 }
 
 // quietKey names an endpoint in engineConn.quiet. The built-in engine has one, also before Knoll knows it.
@@ -155,15 +169,15 @@ func (r *Runner) lookLocked(c *engineConn) (*engineLook, error) {
 	if c.look != nil {
 		return c.look, nil
 	}
-	if c.id == model.EngineDocker && c.be == nil && !r.docker.found && !r.docker.at.IsZero() && time.Since(r.docker.at) < dockerProbeTTL {
-		return nil, errors.New(r.docker.detail)
+	if c.id == model.EngineDocker && c.be == nil && !r.docker.found && r.docker.silent == "" && !r.docker.at.IsZero() && time.Since(r.docker.at) < dockerProbeTTL {
+		return nil, &awayError{errors.New(r.docker.detail)}
 	}
 	return r.startLookLocked(c, time.Now())
 }
 
 // startLookLocked starts a look of c. start: see engineLook. Callers hold engineMu, and no look of c runs.
 func (r *Runner) startLookLocked(c *engineConn, start time.Time) (*engineLook, error) {
-	done, ok := r.track()
+	done, ok := r.trackLook()
 	if !ok {
 		return nil, errClosing
 	}
@@ -451,7 +465,9 @@ func (r *Runner) readEngine(l *engineLook, c *engineConn, pass int) (liveEngine,
 			r.disconnectLocked(c)
 			c.err = err
 		}
-		if !away {
+		if away {
+			err = &awayError{err}
+		} else {
 			c.notAnsweredLocked(err)
 			err = errNoAnswer
 		}
@@ -492,7 +508,7 @@ func (r *Runner) connect(l *engineLook, c *engineConn, pass int) (be backend.Bac
 			return errReplaced
 		case away:
 			c.info, c.err = nil, err
-			return err
+			return &awayError{err}
 		}
 		c.notAnsweredLocked(err)
 		return errNoAnswer
@@ -562,7 +578,7 @@ func (r *Runner) answered(l *engineLook, c *engineConn, be backend.Backend, info
 	}
 	key, listLate, forgot := engineKey(info.Identity, c.host), c.listLate, c.forgot
 	wasDown, switched := c.err != nil || c.late || time.Since(l.start) >= callWait, c.identity != info.Identity && len(c.reconciled) > 0
-	first, host := !c.reconciled[key] || !c.adoptAt.IsZero() && time.Now().After(c.adoptAt), c.host
+	first, host := !c.reconciled[key], c.host
 	if !first && listLate && c.slowList && !wasDown {
 		c.goodLocked(info) // the list needs long as always: the other calls do not wait for it
 		close(l.early)
@@ -572,9 +588,8 @@ func (r *Runner) answered(l *engineLook, c *engineConn, be backend.Backend, info
 		r.log.Warn("another engine answers for this runtime: the dens of the engine before wait for it", "engine", c.id, "endpoint", host)
 	}
 	var err error
-	missed := false
 	if first {
-		missed, err = r.reconcile(l.ctx, limit, c.id, be, info.Identity)
+		err = r.reconcile(l.ctx, limit, c.id, be, info.Identity)
 	} else if listLate {
 		err = r.lookSync(l, c, be, info.Identity, limit)
 	}
@@ -601,11 +616,6 @@ func (r *Runner) answered(l *engineLook, c *engineConn, be backend.Backend, info
 	e := c.liveLocked()
 	if errors.Is(err, errEngineChanged) {
 		c.info = nil
-	}
-	if first && err == nil {
-		if c.adoptAt = (time.Time{}); missed {
-			c.adoptAt = time.Now().Add(adoptRetry)
-		}
 	}
 	if first && err == nil && c.forgot == forgot { // else a den was removed from Knoll meanwhile: it can come back
 		c.reconciled[key] = true
@@ -694,7 +704,7 @@ func (r *Runner) probeDocker(ctx context.Context, limit time.Duration, only func
 	return nil, p, errors.New(p.detail)
 }
 
-// whileAnswers is ctx until be gives no answer for silentAfter, or for callWait when Knoll stops. It is for work that
+// whileAnswers is ctx until be gives no answer for silentAfter, or for callWait when Knoll stops or changes its settings. It is for work that
 // changes a den and holds its lock, never for a pull, a build, a load, a copy or a create. See silentCause.
 func (r *Runner) whileAnswers(ctx context.Context, be backend.Backend) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(ctx)

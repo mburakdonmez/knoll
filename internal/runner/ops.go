@@ -610,7 +610,7 @@ func (r *Runner) saveCanceled(ctx context.Context, id string) {
 func (r *Runner) deleteDen(ctx context.Context, rec store.Record) error {
 	unlock := r.lock(rec.ID)
 	defer unlock()
-	acts := r.actsOn(rec.Engine) // also before the look: the action can end after it
+	acts := r.actsOn(rec.Engine) // also before the look: the job can end after it
 	be, eerr := r.engineBackendNow(ctx, rec.Engine)
 	// The end of a creation and the first look at an engine change the record.
 	rec, err := r.store.Get(ctx, rec.ID)
@@ -628,7 +628,7 @@ func (r *Runner) deleteDen(ctx context.Context, rec store.Record) error {
 		return err
 	}
 	if eerr != nil {
-		return r.forgetUnreachable(ctx, rec, eerr, acts || r.actsOn(rec.Engine))
+		return r.forgetUnreachable(ctx, rec, eerr, false, acts || r.actsOn(rec.Engine))
 	}
 	if err := r.remove(ctx, be, rec); isSilent(err) {
 		return deleteSilent(rec, "Knoll does not know if the runtime deleted the den, so the entry of the den stays.")

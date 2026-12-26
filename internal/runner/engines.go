@@ -115,7 +115,6 @@ type engineConn struct {
 	identity   string          // of the engine that answered last; "": it has none
 	saved      [2]string       // the identity and endpoint in the store (engine_endpoints)
 	reconciled map[string]bool // engines already reconciled, by key
-	adoptAt    time.Time       // when to reconcile again for a container that gave no answer to an inspect; zero: not
 }
 
 // use replaces the connection (nil: none) and closes the one before. A call that holds that one ends in its engine.
@@ -427,24 +426,26 @@ func (r *Runner) readyEngine(ctx context.Context, id string) (liveEngine, error)
 		}
 	}
 	if r.conns[id] == nil {
-		return liveEngine{}, notFound("no runtime %q (use docker or builtin)", id)
+		msg := fmt.Sprintf("no runtime %q (use docker or builtin)", id)
+		return liveEngine{}, &Error{Code: model.ErrNotFound, Message: msg, away: errors.New(msg)}
 	}
 	e, err := r.engine(ctx, id)
-	re := (*reconcileError)(nil)
+	re, away := (*reconcileError)(nil), (*awayError)(nil)
 	switch {
 	case err == nil:
 		return e, nil
 	case ctx.Err() != nil:
 		err = ctx.Err()
-	case r.ctx.Err() != nil:
+	case r.ctx.Err() != nil || err == errClosing:
 		err = errClosing
-	case isSilent(err):
-		err = engineSilent(id)
 	case errors.As(err, &re):
 		err = &Error{Code: model.ErrConflict, Detail: model.DetailEngineNotReady, Engine: id, answers: true,
 			Message: fmt.Sprintf("The %s runtime answers, but Knoll could not read its dens. Try again.", engineName(id))}
-	default:
-		err = engineNotReady(id, "The %s runtime is not running. Start it in Runtimes.", engineName(id))
+	case errors.As(err, &away):
+		err = &Error{Code: model.ErrConflict, Detail: model.DetailEngineNotReady, Engine: id, away: away,
+			Message: fmt.Sprintf("The %s runtime is not running. Start it in Runtimes.", engineName(id))}
+	default: // silent, or an error that proves nothing
+		err = engineSilent(id)
 	}
 	return liveEngine{id: id}, err
 }
@@ -1027,16 +1028,15 @@ func (r *Runner) builtinAction(ctx context.Context, req model.EngineActionReques
 	return "", badRequest("unknown runtime action %q", req.Action)
 }
 
-// actsOn reports whether Knoll installs, starts, stops, restarts or updates engine id now. An engine that is away then
-// comes back soon.
+// actsOn reports whether a runtime job for engine id waits or runs, or a gVisor job restarts Docker. An engine that is
+// away then comes back soon. For an action of the manager without a job, the proof that the engine is away is ErrBusy.
 func (r *Runner) actsOn(id string) bool {
 	if _, busy := r.runtimeJob(id); busy {
 		return true
 	}
 	r.engineMu.Lock()
 	defer r.engineMu.Unlock()
-	c := r.conns[id]
-	return c != nil && errors.Is(c.err, engine.ErrBusy) || id == model.EngineDocker && r.dockerPin != ""
+	return id == model.EngineDocker && r.dockerPin != ""
 }
 
 // cancelRuntimeJobs cancels the queued and running runtime jobs of engine id.
