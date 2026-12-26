@@ -124,27 +124,25 @@ func (l *Log) retain(id string, s model.ActivitySettings, now time.Time) {
 		chainLog:      now.Add(-time.Duration(s.BasicRetentionDays) * 24 * time.Hour),
 		chainDetailed: now.Add(-time.Duration(s.DetailedRetentionDays) * 24 * time.Hour),
 	}
-	counts := map[int]int64{}
-	for c, before := range limits {
-		var n int64
-		if err := l.db.QueryRow(`SELECT COUNT(*) FROM events WHERE den = ? AND chain = ? AND ts < ?`, id, c, before.UnixMilli()).Scan(&n); err != nil {
-			l.log.Warn("activity retention", "den", id, "err", err)
-			return
+	l.remove(id, "retention", func(tx *sql.Tx) (map[int]int64, error) {
+		counts := map[int]int64{}
+		for c, before := range limits {
+			var n int64
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM events WHERE den = ? AND chain = ? AND ts < ?`, id, c, before.UnixMilli()).Scan(&n); err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				counts[c] = n
+			}
 		}
-		if n > 0 {
-			counts[c] = n
-		}
-	}
-	l.remove(id, counts, "retention")
+		return counts, nil
+	})
 }
 
 // remove removes the oldest entries and records the removal in the log chain.
-func (l *Log) remove(id string, counts map[int]int64, reason string) {
-	if len(counts) == 0 {
-		return
-	}
+func (l *Log) remove(id, reason string, countsForRemoval func(*sql.Tx) (map[int]int64, error)) {
 	var removed int64
-	anchors, err := l.removeOldest(id, counts, &removed)
+	anchors, err := l.removeOldest(id, countsForRemoval, &removed)
 	if err != nil {
 		l.log.Warn("cannot remove old activity entries", "den", id, "err", err)
 		return
@@ -164,51 +162,66 @@ func (l *Log) remove(id string, counts map[int]int64, reason string) {
 // pauses or resumes detailed logging.
 func (l *Log) applyCaps(ids map[string]bool) {
 	for id := range ids {
-		l.mu.RLock()
-		b := l.dens[id]
-		if b == nil {
-			l.mu.RUnlock()
-			continue
-		}
-		s := b.settings
-		basic := b.chains[chainBasic].bytes + b.chains[chainLog].bytes
-		l.mu.RUnlock()
-		limit := int64(s.BasicMaxMB) * mb
-		if basic > limit {
-			l.trimBasic(id, basic-limit*9/10)
+		if l.basicExcess(id) > 0 {
+			l.trimBasic(id)
 		}
 	}
 	l.updatePauses(ids)
 }
 
+// basicExcess returns the number of bytes to free once a log goes over its cap.
+func (l *Log) basicExcess(id string) int64 {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	b := l.dens[id]
+	if b == nil {
+		return 0
+	}
+	basic := b.chains[chainBasic].bytes + b.chains[chainLog].bytes
+	limit := int64(b.settings.BasicMaxMB) * mb
+	if basic <= limit {
+		return 0
+	}
+	return basic - limit*9/10
+}
+
 // trimBasic removes the oldest basic entries (then the oldest log entries)
-// until at least need bytes are free.
-func (l *Log) trimBasic(id string, need int64) {
-	counts := map[int]int64{}
-	for _, c := range []int{chainBasic, chainLog} {
-		if need <= 0 {
-			break
-		}
-		rows, err := l.db.Query(`SELECT size FROM events WHERE den = ? AND chain = ? ORDER BY cseq`, id, c)
-		if err != nil {
-			l.log.Warn("activity cap", "den", id, "err", err)
-			return
-		}
-		var n int64
-		for need > 0 && rows.Next() {
-			var size int64
-			if err := rows.Scan(&size); err != nil {
+// until the log is below the cap. Recalculate in the writer because a
+// concurrent cap or retention check may already have removed entries.
+func (l *Log) trimBasic(id string) {
+	l.remove(id, "cap", func(tx *sql.Tx) (map[int]int64, error) {
+		need := l.basicExcess(id)
+		counts := map[int]int64{}
+		for _, c := range []int{chainBasic, chainLog} {
+			if need <= 0 {
 				break
 			}
-			need -= size
-			n++
+			rows, err := tx.Query(`SELECT size FROM events WHERE den = ? AND chain = ? ORDER BY cseq`, id, c)
+			if err != nil {
+				return nil, err
+			}
+			var n int64
+			for need > 0 && rows.Next() {
+				var size int64
+				if err := rows.Scan(&size); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				need -= size
+				n++
+			}
+			if err := rows.Close(); err != nil {
+				return nil, err
+			}
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				counts[c] = n
+			}
 		}
-		rows.Close()
-		if n > 0 {
-			counts[c] = n
-		}
-	}
-	l.remove(id, counts, "cap")
+		return counts, nil
+	})
 }
 
 // checkDisk reads the free disk share; it reports a change of the low state.

@@ -274,6 +274,73 @@ func TestRetentionAndCaps(t *testing.T) {
 	}
 }
 
+func TestConcurrentBasicCapsDoNotPruneTwice(t *testing.T) {
+	f := newFixture(t)
+	f.l.Register(den, "b1", "", nil)
+	payload := noise(4000)
+	for i := range 800 {
+		e := user("ana@example.com").Event(den, model.ActivityGroupCommands, "exec.run")
+		e.Target, e.Text = fmt.Sprint(i), payload
+		f.l.Add(e)
+		if (i+1)%100 == 0 {
+			f.l.Flush()
+		}
+	}
+
+	f.l.mu.Lock()
+	f.l.dens[den].settings.BasicMaxMB = 1
+	f.l.mu.Unlock()
+	before, err := f.l.Status(den)
+	if err != nil || before.BasicBytes <= 2*mb {
+		t.Fatalf("fixture must hold more than two caps of entries: %d bytes, %v", before.BasicBytes, err)
+	}
+
+	// Hold the writer until both checks have reached it. With an outside
+	// query, both checks can plan a removal from the same starting entries.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	writerDone := make(chan error, 1)
+	go func() {
+		writerDone <- f.l.do(func(*sql.Tx) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	done := make(chan struct{}, 2)
+	for range 2 {
+		go func() {
+			f.l.applyCaps(map[string]bool{den: true})
+			done <- struct{}{}
+		}()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.l.ops) < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(f.l.ops) < 2 {
+		t.Fatal("both cap checks must reach the writer")
+	}
+	unblock()
+	if err := <-writerDone; err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	<-done
+
+	after, err := f.l.Status(den)
+	if err != nil || after.BasicBytes < mb*8/10 || after.BasicBytes > mb {
+		t.Fatalf("basic log after two cap checks = %d bytes, %v; want around 90%% of the cap", after.BasicBytes, err)
+	}
+	if v := f.verify(den); !v.OK {
+		t.Fatalf("verify after the cap: %+v", v)
+	}
+}
+
 func TestDetailedCapAndDiskGuardPause(t *testing.T) {
 	f := newFixture(t)
 	one := 1
