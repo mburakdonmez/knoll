@@ -35,7 +35,9 @@ type imageManager struct {
 	autoMu  sync.Mutex    // one auto image update check at a time
 	cloneMu chan struct{} // one clone or import image load at a time (loadCloneImage)
 
-	// autoJobsMu: an auto image update queues and records its jobs. Close sets closed under it. No engine call runs under it.
+	autoQueued map[string]bool // under autoMu: engines whose auto image update this runner queued
+
+	// autoJobsMu: an auto image update queues all its jobs or none. Close sets closed under it. No engine call runs under it.
 	autoJobsMu sync.Mutex
 }
 
@@ -55,6 +57,8 @@ func newImageManager(r *Runner) *imageManager {
 		failed:  map[imageKey]imageFailure{},
 		pulls:   map[string]*pullState{},
 		cloneMu: make(chan struct{}, 1),
+
+		autoQueued: map[string]bool{},
 	}
 }
 

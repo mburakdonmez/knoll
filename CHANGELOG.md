@@ -42,6 +42,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - A clone to another node that ends while the runtime of the target node is slow leaves no copy of the home and no job on the source node. Before, the copy could stay until the next start of Knoll, and the job could run until you canceled it (#37).
 - A clone that finishes while the target node changes its settings stays. Before, both nodes could show it as done, and the target node then removed it (#37).
 - The calls of an incoming clone use the link of its prepare, and the target node checks the form of the source den id and the source node id (#37).
+- **Image updates** in the mode **Auto**: when Knoll stops or crashes while it downloads or loads the new den images, the next start queues the images that are still outdated. Before, they stayed outdated until you updated them, or until the next version. This includes an image that failed or that you canceled in the interrupted update. When all jobs of the update ended, Knoll does not try again until the next version, as before (#97).
 
 ## [0.3.2] - 2026-12-25
 

@@ -79,6 +79,7 @@ type entry struct {
 	seq    uint64 // queue position: lower runs first
 	cancel context.CancelFunc
 	done   chan struct{} // closed when Run returns
+	ended  chan struct{} // closed when the job ends; a retry makes a new one
 	cause  string        // id of the dep that failed or canceled this job
 }
 
@@ -140,8 +141,9 @@ func (q *Queue) Enqueue(s Spec) (model.Job, error) {
 	q.prune()
 	q.seq++
 	e := &entry{
-		spec: s,
-		seq:  q.seq,
+		spec:  s,
+		seq:   q.seq,
+		ended: make(chan struct{}),
 		job: model.Job{
 			ID:        cmp.Or(s.ID, newID()),
 			Kind:      s.Kind,
@@ -214,6 +216,24 @@ func (q *Queue) Get(id string) (model.Job, bool) {
 		return model.Job{}, false
 	}
 	return snapshot(e), true
+}
+
+// Wait waits until job id ends in any state, or until ctx ends. A job that is not in the list has ended.
+func (q *Queue) Wait(ctx context.Context, id string) error {
+	q.mu.Lock()
+	e, ok := q.entries[id]
+	if !ok {
+		q.mu.Unlock()
+		return nil
+	}
+	end := e.ended
+	q.mu.Unlock()
+	select {
+	case <-end:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Cancel cancels a queued job at once, or a running job: it cancels the
@@ -317,6 +337,7 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 		x.job.QueuedAt = &now
 		x.job.StartedAt = nil
 		x.job.FinishedAt = nil
+		x.ended = make(chan struct{})
 	}
 	cleanups := q.schedule()
 	j := snapshot(e)
@@ -499,6 +520,7 @@ func (q *Queue) finish(e *entry, state, msg string) {
 	e.job.Error = msg
 	e.job.FinishedAt = &now
 	e.job.Progress = endProgress(e.job.Progress, state)
+	close(e.ended)
 }
 
 // endProgress is a copy of p for a finished job: no speed or time left; a
