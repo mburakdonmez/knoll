@@ -308,6 +308,8 @@ func TestEntranceTargetDeletedDuringPass(t *testing.T) {
 	listens, release := make(chan struct{}, 16), make(chan struct{})
 	f.listenHook = func() { listens <- struct{}{}; <-release }
 	r := newTestRunner(t, tempHome(t), f, Config{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free) // before the Close of the runner, which waits for the pass
 	ctx := context.Background()
 	db, app := runningShell(t, r), runningShell(t, r)
 	r.SetPort(ctx, db.ID, 5432, "tcp", model.PortRequest{}, "local")
@@ -321,13 +323,11 @@ func TestEntranceTargetDeletedDuringPass(t *testing.T) {
 	if _, err := r.Start(ctx, app.ID); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-listens:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no pass starts the listener")
-	}
-	err = r.Delete(ctx, db.ID)
-	close(release)
+	within(t, "the listener of the pass", listens)
+	deleted := make(chan error, 1)
+	go func() { deleted <- r.Delete(ctx, db.ID) }()
+	err = within(t, "the end of the delete", deleted)
+	free()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,6 +502,8 @@ func TestEntranceTargetCloneCanceled(t *testing.T) {
 	src, app := cloneSourceDen(t, r, f, "dev"), runningShell(t, r)
 	r.SetPort(ctx, src.ID, 5432, "tcp", model.PortRequest{}, "local")
 	block := make(chan struct{})
+	free := sync.OnceFunc(func() { close(block) })
+	t.Cleanup(free) // before the Close of the runner, which waits for the copy
 	f.mu.Lock()
 	f.commitBlock = block
 	f.mu.Unlock()
@@ -513,7 +515,7 @@ func TestEntranceTargetCloneCanceled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.AfterFunc(50*time.Millisecond, func() { close(block) })
+	time.AfterFunc(50*time.Millisecond, free)
 	if err := r.Delete(ctx, res.Clone.ID); err != nil {
 		t.Fatal(err)
 	}

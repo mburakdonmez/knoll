@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,8 +83,10 @@ func recordFiles(t *testing.T, r *Runner) (files []string) {
 	return files
 }
 
-// closeStarts closes r in the background, and returns when r refuses new work.
-func closeStarts(r *Runner) (closed chan struct{}) {
+// closeStarts closes r in the background, and returns when r refuses new work. At the end of the test, r.ctx ends before
+// the Close of newTestRunner: a job that a fault keeps ends too.
+func closeStarts(t *testing.T, r *Runner) (closed chan struct{}) {
+	t.Cleanup(r.cancel)
 	closed = make(chan struct{})
 	go func() { r.Close(); close(closed) }()
 	for !r.shuttingDown() {
@@ -120,9 +123,16 @@ func TestStartRecordingDuringClose(t *testing.T) {
 
 	var closed chan struct{}
 	release := func() {} // until then, Close waits and the store is open
+	t.Cleanup(func() {   // before the Close of the runner, which waits for the release
+		b.mu.Lock()
+		b.onRemove = nil
+		b.mu.Unlock()
+		release()
+	})
 	stop := func() {
-		release, _ = r.track()
-		closed = closeStarts(r)
+		done, _ := r.track()
+		release = sync.OnceFunc(done)
+		closed = closeStarts(t, r)
 	}
 	b.onDial.Store(&stop)
 	// The refusal removes the encoder, and later the live recording. Look at the store between the two: a row that is
@@ -130,7 +140,7 @@ func TestStartRecordingDuringClose(t *testing.T) {
 	var l *liveRec
 	seen := make(chan bool, 1)
 	b.mu.Lock()
-	b.onRemove = func() {
+	b.onRemove = sync.OnceFunc(func() {
 		r.recMu.Lock()
 		for _, l = range r.recs {
 		}
@@ -143,13 +153,13 @@ func TestStartRecordingDuringClose(t *testing.T) {
 			}
 			seen <- saved
 		}()
-	}
+	})
 	b.mu.Unlock()
 	rc, err := r.StartRecording(ctx, den.ID, model.RecordingRequest{}, "u1")
 	if Code(err) != model.ErrUnavailable {
 		t.Fatalf("recording %+v, err %v", rc, err)
 	}
-	if <-seen || rows() != 0 {
+	if within(t, "the removal of the encoder", seen) || rows() != 0 {
 		t.Error("the store got the refused recording")
 	}
 	if js, files, n := q.List(), recordFiles(t, r), b.encoders(); len(js) != 0 || len(files) != 0 || n != 0 {
@@ -164,7 +174,7 @@ func TestStartRecordingDuringClose(t *testing.T) {
 		t.Error("the den shows a recording")
 	}
 	release()
-	<-closed
+	within(t, "the end of Close", closed)
 }
 
 // The runner closes while it starts the next part of a recording. The part leaves nothing, and the runner does not try
@@ -187,7 +197,7 @@ func TestContinueRecordingDuringClose(t *testing.T) {
 	retry, sweep := func() { close(again) }, func() { close(ended) } // the sweep comes after the last recording
 	stop := func() {
 		<-ready
-		closed = closeStarts(r2)
+		closed = closeStarts(t, r2)
 		b.onSweep.Store(&sweep)
 		b.onDial.Store(&retry)
 	}
@@ -195,6 +205,8 @@ func TestContinueRecordingDuringClose(t *testing.T) {
 	q := jobs.New("node")
 	t.Cleanup(q.Close)
 	r2 = newEngineTestRunner(t, home, twoEngines(nil, b), Config{Jobs: q})
+	start, free := sync.OnceFunc(func() { close(ready) }), sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() { start(); free() }) // before the Close of the runner, which waits for both
 	if _, err := r2.enqueue(jobs.Spec{Kind: model.JobImageBuild, Run: r2.jobRun(func(ctx context.Context, _ func(*model.Progress)) error {
 		close(busy)
 		<-ctx.Done()
@@ -203,12 +215,14 @@ func TestContinueRecordingDuringClose(t *testing.T) {
 	})}); err != nil {
 		t.Fatal(err)
 	}
-	<-busy
-	close(ready)
+	within(t, "the start of the job", busy)
+	start()
 	select {
 	case <-ended:
 	case <-again:
 		t.Error("the runner tries again after Close")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the runner does not end the recording")
 	}
 	got, err := r2.store.Recording(ctx, rc.ID)
 	if err != nil {
@@ -217,6 +231,6 @@ func TestContinueRecordingDuringClose(t *testing.T) {
 	if files, n := recordFiles(t, r2), b.encoders(); got.State != model.RecordingRunning || len(got.Parts) != 1 || len(files) != 1 || n != 0 {
 		t.Errorf("recording %s with %d parts, files %v, %d encoder containers", got.State, len(got.Parts), files, n)
 	}
-	close(release)
-	<-closed
+	free()
+	within(t, "the end of Close", closed)
 }
