@@ -28,6 +28,7 @@ var (
 	tryPause     = time.Second      // between two tries
 	readLimit    = 30 * time.Second // one short read (info, list, inspect, image list) outside a path that serves all engines
 	answerCheck  = 10 * time.Second // how often whileAnswers asks the engine
+	adoptRetry   = time.Minute      // until the next inspect of a container that did not answer one (reconcile)
 )
 
 // laterTry is the limit of a try after the first one. An old connection can stay dead after the engine is back, so it is
@@ -101,7 +102,7 @@ type engineLook struct {
 // awayLocked is the only rule for "the engine is away". err is of a call to endpoint host of engine c, which began at
 // start. Everything that is not proven counts as silent. The accept queue of an engine that hangs fills up, and then its
 // socket refuses connections too. So after a late answer, only a socket that does not exist is a proof, until the
-// endpoint gives a good answer or the user selects one. Callers hold engineMu.
+// endpoint gives a good answer, the user selects it, or Knoll stops or starts the built-in engine. Callers hold engineMu.
 func (c *engineConn) awayLocked(host string, err error, start time.Time) bool {
 	if isSilent(err) || time.Since(start) >= callWait {
 		c.quiet[c.quietKey(host)] = true
@@ -112,7 +113,7 @@ func (c *engineConn) awayLocked(host string, err error, start time.Time) bool {
 	case errors.Is(err, backend.ErrAway):
 		return !c.quiet[c.quietKey(host)]
 	}
-	return errors.Is(err, engine.ErrNotRunning) // the manager knows it: not installed, or an action of Knoll runs
+	return errors.Is(err, engine.ErrNotRunning) // the manager knows it: not installed, stopped, or an action of Knoll runs (ErrBusy, see actsOn)
 }
 
 // quietKey names an endpoint in engineConn.quiet. The built-in engine has one, also before Knoll knows it.
@@ -359,10 +360,9 @@ func (r *Runner) lookSync(l *engineLook, c *engineConn, be backend.Backend, iden
 		return err
 	}
 	slow := time.Since(start) >= callWait
-	s := newDenSync()
 	if err == nil {
 		// Not with the context of the look: the deletes of temporary dens can go on after its end.
-		err = r.syncDens(r.ctx, engineView{be: be, identity: identity, conts: conts}, recs, creating, s)
+		err = r.syncDens(r.ctx, engineView{be: be, identity: identity, conts: conts}, recs, creating, newDenSync())
 	}
 	if err != nil {
 		r.log.Warn("sync the dens with an engine", "engine", c.id, "err", err)
@@ -371,7 +371,7 @@ func (r *Runner) lookSync(l *engineLook, c *engineConn, be backend.Backend, iden
 	r.engineMu.Lock()
 	defer r.engineMu.Unlock()
 	if c.look == l {
-		c.slowList, c.listAt, c.other = slow, time.Now(), s.other
+		c.slowList, c.listAt = slow, time.Now()
 	}
 	return nil
 }
@@ -516,8 +516,7 @@ func (r *Runner) connect(l *engineLook, c *engineConn, pass int) (be backend.Bac
 		r.wantLocked(c.host) // it had a connection before: that endpoint stopped answering
 		r.connectedLocked(c, p.host, be)
 		if p.silent != "" && r.wanted.host == p.silent {
-			r.wantedAt = time.Time{}
-			r.retryWantedLocked(c)
+			r.wantedAt = time.Time{} // answered tries it at once
 		}
 		return be, known, limit, nil
 	case model.EngineBuiltin:
@@ -557,7 +556,7 @@ func (r *Runner) answered(l *engineLook, c *engineConn, be backend.Backend, info
 	}
 	key, listLate, forgot := engineKey(info.Identity, c.host), c.listLate, c.forgot
 	wasDown, switched := c.err != nil || c.late || time.Since(l.start) >= callWait, c.identity != info.Identity && len(c.reconciled) > 0
-	first, host := !c.reconciled[key], c.host
+	first, host := !c.reconciled[key] || !c.adoptAt.IsZero() && time.Now().After(c.adoptAt), c.host
 	if !first && listLate && c.slowList && !wasDown {
 		c.goodLocked(info) // the list needs long as always: the other calls do not wait for it
 		close(l.early)
@@ -567,8 +566,9 @@ func (r *Runner) answered(l *engineLook, c *engineConn, be backend.Backend, info
 		r.log.Warn("another engine answers for this runtime: the dens of the engine before wait for it", "engine", c.id, "endpoint", host)
 	}
 	var err error
+	missed := false
 	if first {
-		err = r.reconcile(l.ctx, limit, c.id, be, info.Identity)
+		missed, err = r.reconcile(l.ctx, limit, c.id, be, info.Identity)
 	} else if listLate {
 		err = r.lookSync(l, c, be, info.Identity, limit)
 	}
@@ -589,11 +589,17 @@ func (r *Runner) answered(l *engineLook, c *engineConn, be backend.Backend, info
 	c.goodLocked(info)
 	if c.id == model.EngineDocker {
 		r.docker.isolations = usableIsolations(info)
+		r.retryWantedLocked(c)
 	}
 	r.saveEndpointLocked(l.ctx, c)
 	e := c.liveLocked()
 	if errors.Is(err, errEngineChanged) {
 		c.info = nil
+	}
+	if first && err == nil {
+		if c.adoptAt = (time.Time{}); missed {
+			c.adoptAt = time.Now().Add(adoptRetry)
+		}
 	}
 	if first && err == nil && c.forgot == forgot { // else a den was removed from Knoll meanwhile: it can come back
 		c.reconciled[key] = true

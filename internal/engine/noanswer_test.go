@@ -120,3 +120,34 @@ func TestStopOfAnEngineThatHangs(t *testing.T) {
 		t.Errorf("calls of the platform: %v", calls)
 	}
 }
+
+// "Stopped" and "an action of Knoll runs" are two reasons: only after the first one, the engine does not come back soon.
+func TestWhyTheEngineDoesNotRun(t *testing.T) {
+	ctx := context.Background()
+	b, _ := pingEngine(t, nil)
+	if _, err := b.DockerHost(ctx); !errors.Is(err, ErrNotRunning) || errors.Is(err, ErrBusy) {
+		t.Errorf("stopped: %v", err)
+	}
+	for name, busy := range map[string]*bool{"a configuration update": &b.upgrading, "a gVisor update": &b.gvisorBusy} {
+		b.mu.Lock()
+		*busy = true
+		b.mu.Unlock()
+		if _, err := b.DockerHost(ctx); !errors.Is(err, ErrBusy) || !errors.Is(err, ErrNotRunning) { // also right after a probe
+			t.Errorf("%s: %v", name, err)
+		}
+		b.mu.Lock()
+		*busy = false
+		b.invalidateLocked()
+		b.mu.Unlock()
+	}
+	gate := make(chan struct{})
+	b.p.(pingPlatform).gate = gate
+	if err := b.Do(ctx, model.EngineActionRequest{Action: model.EngineActionStart}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DockerHost(ctx); !errors.Is(err, ErrBusy) || !errors.Is(err, ErrNotRunning) {
+		t.Errorf("a start: %v", err)
+	}
+	close(gate)
+	b.wait()
+}

@@ -60,8 +60,8 @@ func gvisorAction(action string) bool {
 	return false
 }
 
-// gvisorDriver detects the gVisor driver of the Docker engine e and reads its config. For a slow engine it gives only
-// what is known.
+// gvisorDriver is the gVisor driver of the Docker engine e and its config. One read runs at a time, because it can start
+// a process: the callers wait for it with their own context. For a slow engine it gives only what is known.
 func (r *Runner) gvisorDriver(ctx context.Context, e liveEngine) gvisorCache {
 	if r.deps.gvisorEnv == nil || r.deps.detectGVisor == nil {
 		return gvisorCache{}
@@ -72,27 +72,51 @@ func (r *Runner) gvisorDriver(ctx context.Context, e liveEngine) gvisorCache {
 		Labels: info.Labels, Rootless: info.Rootless, Arch: info.Arch,
 	}
 	key := fmt.Sprintf("%s|%s|%s|%s|%t|%s", f.Host, f.OperatingSystem, f.Name, f.KernelVersion, f.Rootless, f.Arch)
-	r.engineMu.Lock()
-	known, drops := r.gv, r.gvDrops
-	r.engineMu.Unlock()
-	if known.key == key && (e.slow || time.Since(known.at) < gvisorTTL) {
-		return known
+	for {
+		r.engineMu.Lock()
+		known, read := r.gv, r.gvRead
+		if known.key == key && (e.slow || time.Since(known.at) < gvisorTTL) {
+			r.engineMu.Unlock()
+			return known
+		}
+		if read == nil && !e.slow {
+			if done, ok := r.track(); ok {
+				read = make(chan struct{})
+				r.gvRead = read
+				go func(drops int) {
+					defer done()
+					r.readGVisor(key, f, drops)
+				}(r.gvDrops)
+			}
+		}
+		r.engineMu.Unlock()
+		if e.slow || read == nil {
+			return gvisorCache{}
+		}
+		select {
+		case <-read: // it can be of another engine, or from before a change: look again
+		case <-ctx.Done():
+			return gvisorCache{}
+		}
 	}
-	if e.slow {
-		return gvisorCache{}
-	}
-	dctx, cancel := context.WithTimeout(ctx, gvisorReadLimit) // the config can be in a VM that hangs
+}
+
+// readGVisor is the read of gvisorDriver.
+func (r *Runner) readGVisor(key string, f engine.DockerFacts, drops int) {
+	ctx, cancel := context.WithTimeout(r.ctx, gvisorReadLimit) // the config can be in a VM that hangs
 	defer cancel()
-	c := gvisorCache{key: key, host: f.Host, at: time.Now(), d: r.deps.detectGVisor(dctx, r.deps.gvisorEnv, f)}
+	c := gvisorCache{key: key, host: f.Host, d: r.deps.detectGVisor(ctx, r.deps.gvisorEnv, f)}
 	if c.d != nil {
-		c.cfg, c.err = engine.ReadGVisorConfig(dctx, c.d)
+		c.cfg, c.err = engine.ReadGVisorConfig(ctx, c.d)
 	}
+	c.at = time.Now()
 	r.engineMu.Lock()
 	defer r.engineMu.Unlock()
-	if ctx.Err() == nil && r.gvDrops == drops {
+	if r.gvDrops == drops {
 		r.gv = c
 	}
-	return c
+	close(r.gvRead)
+	r.gvRead = nil
 }
 
 func (r *Runner) dropGVisorCache() {

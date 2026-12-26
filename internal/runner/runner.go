@@ -137,6 +137,7 @@ type Runner struct {
 	isolation      map[string]string // persisted default isolation per engine (runc, runsc)
 	gv             gvisorCache       // gVisor driver of the Docker engine
 	gvDrops        int               // counts dropGVisorCache: a read that started before does not go in gv
+	gvRead         chan struct{}     // closed at the end of the read of gv that runs now, nil: none
 
 	recMu   sync.Mutex
 	recs    map[string]*liveRec      // node recordings that run, by id

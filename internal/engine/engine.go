@@ -34,6 +34,9 @@ var (
 	ErrConflict   = errors.New("not allowed now")
 	ErrBadRequest = errors.New("bad request")
 	ErrNotRunning = errors.New("the built-in engine is not running")
+	// ErrBusy: the engine does not run, because an action of Knoll starts, stops or updates it now. It is an
+	// ErrNotRunning that ends soon.
+	ErrBusy = fmt.Errorf("%w, because Knoll starts or stops it now", ErrNotRunning)
 	// ErrNoAnswer: the engine does not answer, and nothing proves that it is stopped (backend.Proof).
 	ErrNoAnswer = errors.New("the built-in engine does not answer")
 )

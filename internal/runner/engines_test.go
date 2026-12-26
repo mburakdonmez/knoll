@@ -144,10 +144,13 @@ func (e *fakeEngine) setArgsSince(t time.Time) {
 func (e *fakeEngine) DockerHost(context.Context) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.status != model.EngineRunning {
-		return "", engine.ErrNotRunning
+	switch e.status {
+	case model.EngineRunning:
+		return fakeBuiltinHost, nil
+	case model.EngineInstalling, model.EngineStarting, model.EngineStopping:
+		return "", engine.ErrBusy
 	}
-	return fakeBuiltinHost, nil
+	return "", engine.ErrNotRunning
 }
 
 func engineByID(t *testing.T, es []model.Engine, id string) model.Engine {

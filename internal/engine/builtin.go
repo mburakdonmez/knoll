@@ -102,7 +102,8 @@ func (b *builtin) TLSDir() string {
 
 // probeLocked returns a cached probe, refreshed after probeTTL.
 func (b *builtin) probeLocked(ctx context.Context) probeResult {
-	if !b.probedAt.IsZero() && time.Since(b.probedAt) < probeTTL {
+	updates := b.upgrading || b.gvisorBusy // they can restart the engine: an old probe is wrong soon
+	if !updates && !b.probedAt.IsZero() && time.Since(b.probedAt) < probeTTL {
 		return b.probed
 	}
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -237,13 +238,16 @@ func (b *builtin) DockerHost(ctx context.Context) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.op != "" {
-		return "", fmt.Errorf("%w: %s", ErrNotRunning, opStatus(b.op))
+		return "", fmt.Errorf("%w (%s)", ErrBusy, opStatus(b.op))
 	}
 	pr := b.probeLocked(ctx)
 	if pr.noAnswer() {
 		return "", ErrNoAnswer
 	}
 	if pr.Status != model.EngineRunning || pr.Endpoint == "" {
+		if b.upgrading || b.gvisorBusy {
+			return "", fmt.Errorf("%w (updating)", ErrBusy)
+		}
 		return "", backend.WithProof(fmt.Errorf("%w (%s)", ErrNotRunning, pr.Status), backend.Proof(pr.Ping))
 	}
 	b.checkLocked(pr)

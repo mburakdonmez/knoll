@@ -11,7 +11,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/backend"
 )
 
-// dialTrace keeps the errors of the connections of one call. The Docker client replaces most of them with the text
+// dialTrace keeps the result of each connection of one call, nil for one that worked. The Docker client replaces most of them with the text
 // "Cannot connect to the Docker daemon", also a time limit and too many open files.
 type dialTrace struct {
 	mu   sync.Mutex
@@ -21,16 +21,14 @@ type dialTrace struct {
 func traceDials(ctx context.Context) (context.Context, *dialTrace) {
 	t := &dialTrace{}
 	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{ConnectDone: func(_, _ string, err error) {
-		if err != nil {
-			t.mu.Lock()
-			t.errs = append(t.errs, err)
-			t.mu.Unlock()
-		}
+		t.mu.Lock()
+		t.errs = append(t.errs, err)
+		t.mu.Unlock()
 	}}), t
 }
 
-// proof is backend.Proof for the error of a call of the client. One connection that failed in another way (a name can
-// have several addresses) proves nothing.
+// proof is backend.Proof for the error of a call of the client. A name can have several
+// addresses: when one connection worked or failed in another way, the refusal of the others proves nothing.
 func (t *dialTrace) proof(err error) error {
 	if !client.IsErrConnectionFailed(err) {
 		return nil

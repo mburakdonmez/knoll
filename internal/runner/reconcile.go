@@ -134,12 +134,13 @@ func (r *Runner) nodeLabels() map[string]string {
 
 // reconcile runs once per engine (engineKey), when it first answers. Only
 // dens of that engine take part, and dens elsewhere wait for their own. Only the look of the engine calls it. limit is
-// for the container list.
-func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine string, be backend.Backend, identity string) error {
+// for the container list. missed: a container that Knoll does not know did not answer, and the engine did. It waits for
+// a later look (adoptRetry), and holds up no other den.
+func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine string, be backend.Backend, identity string) (missed bool, err error) {
 	creating := r.creatingDens() // as in list
 	all, err := r.store.List(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	creating = stillCreating(all, creating)
 	var recs []store.Record
@@ -154,10 +155,10 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 		return provenList(ctx, be, identity, r.nodeLabels())
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := r.saveHomes(ctx, recs, engineView{identity: identity, conts: conts}); err != nil {
-		return err
+		return false, err
 	}
 	recs, _ = splitElsewhere(recs, conts, identity, creating)
 	// Stopped dens with DeleteOnStop keep their record until the sweep
@@ -177,7 +178,7 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 	for _, u := range updates {
 		r.log.Info("reconcile", "den", u.ID, "name", u.Name, "state", u.State, "error", u.Error)
 		if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {
-			return err
+			return false, err
 		}
 		r.logStateChange(old[u.ID], u)
 	}
@@ -190,14 +191,18 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 			continue // a den of another engine with the same id
 		}
 		if err := r.adopt(ctx, be, c, engine, identity); isSilent(err) {
-			return err // the next try of the look adopts the others
+			if _, err := ask(ctx, limit, be.Info); err != nil {
+				return false, err // the next try of the look adopts the others
+			}
+			missed = true
+			r.log.Warn("a container does not answer; Knoll asks it again later", "container", c.ID[:min(12, len(c.ID))], "name", c.Name)
 		} else if err != nil {
 			r.log.Warn("ignoring labeled container", "container", c.ID[:min(12, len(c.ID))], "name", c.Name, "reason", err)
 		}
 	}
 	r.kickEntrances("")
 	r.recoverClonesSoon()
-	return nil
+	return missed, nil
 }
 
 // adopt adds a container of this node that the store does not know, for
@@ -212,7 +217,7 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 	if kind != model.KindDesktop && kind != model.KindShell {
 		return badRequest("invalid %s label %q", backend.LabelKind, kind)
 	}
-	full, err := inspect(ctx, be, c.ID)
+	full, err := ask(ctx, probeTimeout, func(ctx context.Context) (backend.Container, error) { return be.Inspect(ctx, c.ID) })
 	if err != nil {
 		return err
 	}
@@ -396,9 +401,11 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 			continue
 		}
 		if isSilent(err) { // slow: the saved states are the last known ones
-			r.engineMu.Lock()
-			maps.Copy(s.other, r.conns[engine].other)
-			r.engineMu.Unlock()
+			for _, rec := range mine {
+				if home := homeIdentity(rec); home != "" && v.identity != "" && home != v.identity {
+					s.other[rec.ID] = true
+				}
+			}
 			continue
 		}
 		if err != nil {

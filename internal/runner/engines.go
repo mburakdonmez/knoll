@@ -110,12 +110,12 @@ type engineConn struct {
 	listLate   bool            // the engine did not answer a container list in time: the next look asks for it too
 	slowList   bool            // the last list needed longer than callWait: the looks sync the dens (lookLists)
 	listAt     time.Time       // the end of the last list of a look
-	other      map[string]bool // with slowList: the dens elsewhere
 	forgot     int             // counts the dens that a user removed from Knoll only (forgetRecord)
 	err        error           // why the engine is not ready; nil for a time limit
 	identity   string          // of the engine that answered last; "": it has none
 	saved      [2]string       // the identity and endpoint in the store (engine_endpoints)
 	reconciled map[string]bool // engines already reconciled, by key
+	adoptAt    time.Time       // when to reconcile again for a container that gave no answer to an inspect; zero: not
 }
 
 // use replaces the connection (nil: none) and closes the one before. A call that holds that one ends in its engine.
@@ -239,7 +239,7 @@ func (r *Runner) mayGoBackLocked(c *engineConn) bool {
 }
 
 // hasDensLocked reports whether the engine in use is the home engine of a den, or can be it, or whether a creation
-// runs there. Callers hold engineMu.
+// runs there. Until the first look at a connection ends (no info), it can be the home of each den. Callers hold engineMu.
 func (r *Runner) hasDensLocked(c *engineConn) bool {
 	creating := r.creatingDens() // before the read, see busyOf
 	recs, err := r.store.List(r.ctx)
@@ -248,12 +248,12 @@ func (r *Runner) hasDensLocked(c *engineConn) bool {
 	}
 	return slices.ContainsFunc(recs, func(rec store.Record) bool {
 		switch home := homeIdentity(rec); {
-		case home != "":
+		case home != "" && c.info != nil:
 			return home == c.identity
 		case rec.Engine != c.id:
 			return false
 		}
-		return creating[rec.ID] || c.identity == "" && !neverCreated(rec)
+		return creating[rec.ID] || (c.identity == "" || c.info == nil) && !neverCreated(rec)
 	})
 }
 
@@ -347,7 +347,7 @@ func (r *Runner) connectedLocked(c *engineConn, host string, be backend.Backend)
 		c.isNew = true
 	}
 	c.host, c.info, c.listLate, c.answeredAt = host, nil, false, time.Time{}
-	c.slowList, c.other = false, nil
+	c.slowList = false
 	if c.id == model.EngineDocker {
 		c.answeredAt = time.Now() // it answered the probe
 	}
@@ -891,7 +891,7 @@ func (r *Runner) useDockerEndpoint(ctx context.Context, req model.EngineActionRe
 	r.wanted = wantedEndpoint{} // the user selected an endpoint
 	c := r.conns[model.EngineDocker]
 	r.attachLocked(c, req.Endpoint, be)
-	clear(c.quiet)
+	delete(c.quiet, req.Endpoint) // the others can still hang
 	return nil
 }
 
@@ -1011,17 +1011,32 @@ func (r *Runner) builtinAction(ctx context.Context, req model.EngineActionReques
 		return "", engineErr(m.Do(ctx, req))
 	case model.EngineActionStop, model.EngineActionRemove:
 		r.cancelRuntimeJobs(ctx, model.EngineBuiltin)
+		if err := m.Do(ctx, req); err != nil {
+			return "", engineErr(err)
+		}
 		r.engineMu.Lock()
+		defer r.engineMu.Unlock()
 		r.detachLocked(c)
 		clear(c.quiet) // the user stops it: then a refused connection is a proof again
-		r.engineMu.Unlock()
-		return "", engineErr(m.Do(ctx, req))
+		return "", nil
 	case model.EngineActionUpdateGVisor:
 		return r.enqueueBuiltinGVisor(ctx, false)
 	case model.EngineActionSetAutoUpdate:
 		return "", r.setEngineAutoUpdate(req.AutoUpdate)
 	}
 	return "", badRequest("unknown runtime action %q", req.Action)
+}
+
+// actsOn reports whether Knoll installs, starts, stops, restarts or updates engine id now. An engine that is away then
+// comes back soon.
+func (r *Runner) actsOn(id string) bool {
+	if _, busy := r.runtimeJob(id); busy {
+		return true
+	}
+	r.engineMu.Lock()
+	defer r.engineMu.Unlock()
+	c := r.conns[id]
+	return c != nil && errors.Is(c.err, engine.ErrBusy) || id == model.EngineDocker && r.dockerPin != ""
 }
 
 // cancelRuntimeJobs cancels the queued and running runtime jobs of engine id.

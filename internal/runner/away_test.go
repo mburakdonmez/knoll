@@ -246,8 +246,21 @@ func TestRefusedAfterASilenceIsNoProof(t *testing.T) {
 		if e, err := r.EngineAction(ctx, model.EngineDocker, model.EngineActionRequest{Action: model.EngineActionRefresh, Endpoint: hostB}); err != nil || e.Endpoint != hostB {
 			t.Fatalf("card %+v, %v", e, err)
 		}
+		// The engine that has the den can still hang.
+		before := stored(t, r, b.ID)
 		hs[hostB].fail(r, awayErr("connection refused"))
-		if err := r.Delete(ctx, b.ID); err != nil || !isGone(r, b.ID) { // no engine is there, as before
+		for range 3 {
+			wantSilent(t, "delete", inTime(t, "delete", func(ctx context.Context) error { return r.Delete(ctx, b.ID) }))
+			expireInfo(r)
+		}
+		sameRecord(t, r, before)
+		// The user selects this one: from now a refused connection is a proof.
+		hs[hostA].fail(r, nil)
+		if e, err := r.EngineAction(ctx, model.EngineDocker, model.EngineActionRequest{Action: model.EngineActionRefresh, Endpoint: hostA}); err != nil || e.Endpoint != hostA {
+			t.Fatalf("card %+v, %v", e, err)
+		}
+		hs[hostA].fail(r, awayErr("connection refused"))
+		if err := r.Delete(ctx, b.ID); err != nil || !isGone(r, b.ID) {
 			t.Fatalf("delete = %v", err)
 		}
 	})

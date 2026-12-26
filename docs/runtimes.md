@@ -161,9 +161,13 @@ What to do:
 2. If it stays so, restart Docker, or connect the tunnel again. For the built-in runtime, stop it and start it again.
 3. If Docker is at another endpoint now, select the gear icon on the Docker card, or run `knoll runtime refresh docker --endpoint <endpoint>`.
 
+While Knoll installs, starts, stops or updates a runtime, a delete of its dens answers "The runtime starts or stops now." and changes nothing. Wait until this ends, then delete the den again.
+
 Knoll does not delete a den while its runtime does not answer, also not a temporary den or a den of a removed link. Knoll deletes these two kinds itself when the runtime answers. For other dens, try the delete again then. If the runtime does not come back, run `knoll den rm --forget <den>`. This removes the den from Knoll only.
 
-A runtime that did not answer can look like a runtime that is off, because the system then refuses new connections. So Knoll continues to say "does not answer" until the runtime gives an answer, you select an endpoint, or its socket is gone.
+A runtime that did not answer can look like a runtime that is off, because the system then refuses new connections. So Knoll continues to say "does not answer" until the runtime gives an answer, you select its endpoint, you stop or start the built-in runtime in Knoll, or its socket is gone.
+
+CAUTION: A restart of Knoll forgets that a runtime did not answer. After a restart of Knoll, do not delete a den before its runtime answers again. If you do, Knoll can remove the den from Knoll only, and the den comes back later as a den of this computer, without its team and ports.
 
 Knoll stays in a Docker engine that has dens and does not answer. If that engine has no dens, Knoll looks for another one. If the engine does not answer when Knoll starts and another engine answers, Knoll uses the other one. It goes back by the rules in [Dens in another engine](#dens-in-another-engine).
 

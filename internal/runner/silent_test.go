@@ -498,7 +498,11 @@ func TestDeleteInASilentEngine(t *testing.T) {
 			go func() { done <- r.Delete(ctx, b.ID) }()
 			waitFor(t, "the delete in the engine", func() bool { return h.hanging(step) > 0 })
 			h.hang()
-			wantSilent(t, "delete", inTime(t, "the delete", func(context.Context) error { return <-done }))
+			err := inTime(t, "the delete", func(context.Context) error { return <-done })
+			wantSilent(t, "delete", err)
+			if err != nil && !strings.Contains(err.Error(), "Knoll does not know if the runtime deleted the den") {
+				t.Errorf("the text says that nothing changed: %v", err)
+			}
 			stored(t, r, b.ID)
 			h.answer()
 			waitFor(t, "the delete", func() bool { return r.Delete(ctx, b.ID) == nil })

@@ -235,17 +235,17 @@ func (r *Runner) syncConts(ctx context.Context, be backend.Backend, identity str
 }
 
 // view is what engine tells about recs (dens of that engine). down: the engine is away or silent. A slow engine gives
-// errNoAnswer, and so does one whose dens the looks sync (lookLists): its dens keep the state that is known.
+// errNoAnswer and its identity, and so does one whose dens the looks sync (lookLists): its dens keep the state that is known.
 func (r *Runner) view(ctx context.Context, engine string, recs []store.Record) (v engineView, down bool, err error) {
 	for try := 1; ; try++ {
 		e, err := r.readyEngine(ctx, engine)
 		if err != nil {
 			return v, true, err
 		}
+		v = engineView{be: e.be, identity: e.info.Identity}
 		if e.slow || r.lookLists(e) {
 			return v, false, errNoAnswer
 		}
-		v = engineView{be: e.be, identity: e.info.Identity}
 		v.conts, err = ask(ctx, callWait, func(ctx context.Context) ([]backend.Container, error) {
 			return r.syncConts(ctx, e.be, v.identity, recs)
 		})
@@ -383,7 +383,7 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 		return r.forgetRecord(ctx, rec) // nothing is known about its container: the user decides
 	}
 	if err != nil {
-		return r.forgetUnreachable(ctx, rec, err)
+		return r.forgetUnreachable(ctx, rec, err, false)
 	}
 	conts, home, err := r.locate(ctx, be, rec)
 	if err != nil {
@@ -401,8 +401,9 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 }
 
 // forgetUnreachable forgets a den when its engine is away (err is from engineBackendNow). An engine that answers, or
-// that is silent, can have the container: then nothing changes.
-func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error) error {
+// that is silent, can have the container: then nothing changes. acts: Knoll starts or stops the engine now (actsOn), and
+// the user did not ask to remove the den from Knoll only.
+func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error, acts bool) error {
 	var e *Error
 	switch {
 	case ctx.Err() != nil:
@@ -413,6 +414,9 @@ func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err er
 		return deleteRefused(rec)
 	case errors.As(err, &e) && e.answers:
 		return err
+	case acts:
+		return engineNotReady(rec.Engine, "den %s runs on the %s runtime. The runtime starts or stops now. Wait until it ends, then delete the den again. "+
+			"To remove the den from Knoll only, without its files, run knoll den rm --forget.", rec.Name, engineName(rec.Engine))
 	}
 	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", err)
 	return r.forgetRecord(ctx, rec)

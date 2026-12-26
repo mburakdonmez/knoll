@@ -15,7 +15,7 @@ import (
 const preparePoll = 300 * time.Millisecond
 
 // engineWait is how long a runtime job waits for a started engine to answer.
-const engineWait = time.Minute
+var engineWait = time.Minute // tests make it shorter
 
 // Prepare queues the jobs of POST /api/v1/prepare: a runtime job when needed,
 // then download + load or build per image that is not ready, after it.
@@ -257,7 +257,11 @@ func (r *Runner) waitEngine(ctx context.Context, id string) error {
 			return ctx.Err()
 		}
 		if time.Now().After(deadline) {
-			return err
+			r.log.Warn("the runtime did not answer after its start", "engine", id, "err", err)
+			if _, err := r.readyEngine(ctx, id); err != nil {
+				return err // teams see the error of a job: no endpoint
+			}
+			return engineSilent(id)
 		}
 		select {
 		case <-ctx.Done():
