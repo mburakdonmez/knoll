@@ -1089,7 +1089,7 @@ export interface Job {
   engine?: string
   /** The image kind, the version, the recording id of a recording job, or the clone id of a den_clone job. */
   target: string
-  /** Recording jobs: the den that is recorded. den_clone jobs: the source den. */
+  /** Recording jobs: the den that is recorded. den_clone jobs: the source den, or the clone on the node that receives it. */
   den_id?: string
   state: JobState
   /** While running; the last one after the end. */

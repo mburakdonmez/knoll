@@ -164,7 +164,10 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 			}
 		case store.CloneOut:
 			if slices.Contains([]string{phasePrepared, phaseSent}, row.Phase) && r.cfg.Clones != nil {
-				if err := r.cfg.Clones.Abort(ctx, d.LinkID, row.ID); err != nil {
+				actx, cancel := context.WithTimeout(ctx, cloneAbortLimit)
+				err := r.cfg.Clones.Abort(actx, d.LinkID, row.ID)
+				cancel()
+				if err != nil { // the target node removes the clone by itself
 					r.log.Warn("abort a clone on the target node", "clone", row.ID, "node", d.TargetNode, "err", err)
 				}
 			}

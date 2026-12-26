@@ -87,9 +87,7 @@ func TestAutoImageUpdate(t *testing.T) {
 			t.Fatalf("row %+v", row)
 		}
 	}
-	if got := recorded(t, r)[model.EngineDocker]; got != testRelease {
-		t.Fatalf("recorded %q", got)
-	}
+	waitRecorded(t, r, model.EngineDocker)
 	if f.loads != 2 {
 		t.Fatalf("loads %d", f.loads)
 	}
@@ -121,7 +119,7 @@ func TestAutoImageUpdateWithoutRelease(t *testing.T) {
 	}
 }
 
-// Close cancels the jobs of the runner on a shared queue and forgets an
+// Close cancels the jobs of the runner on a shared queue and records no
 // unfinished auto update, so the next runner queues it again.
 func TestCloseCancelsRunnerJobs(t *testing.T) {
 	fx := newReleaseFixture(t)
@@ -130,7 +128,7 @@ func TestCloseCancelsRunnerJobs(t *testing.T) {
 	t.Cleanup(q.Close)
 	r, _ := outdatedRunnerCfg(t, fx, imageUpdateAuto, Config{Version: testRelease, Jobs: q})
 	deadline := time.Now().Add(10 * time.Second)
-	for len(q.List()) < 4 || recorded(t, r)[model.EngineDocker] == "" {
+	for len(q.List()) < 4 {
 		if time.Now().After(deadline) {
 			t.Fatalf("jobs %+v", q.List())
 		}

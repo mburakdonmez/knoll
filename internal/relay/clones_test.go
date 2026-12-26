@@ -168,9 +168,13 @@ func (f *fakeNode) cloneRoutes(mux *http.ServeMux) {
 			return
 		}
 		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.keepClones {
+			fail(w, 409, model.ErrConflict, "", "this node still removes the clone")
+			return
+		}
 		delete(f.clones, cid)
 		delete(f.dens, cid)
-		f.mu.Unlock()
 		w.WriteHeader(204)
 	})
 }
@@ -367,6 +371,31 @@ func TestCloneQuotaReserved(t *testing.T) {
 	create(201, "")
 	if code, _ := c.nodeCall("GET", "/api/v1/nodes/n1/clones/"+cid, c.tok1, nil, nil); code != 404 {
 		t.Fatalf("state after abort = %d", code)
+	}
+}
+
+// A target node that still removes the clone refuses the abort: the clone keeps its creator and its tags until the node does
+// not list it any more.
+func TestCloneAbortThatTheNodeRefuses(t *testing.T) {
+	c := newCloneTeam(t, Config{})
+	var out model.CloneResponse
+	if code := c.clone(c.owner, model.CloneRequest{Node: "n2"}, &out); code != 202 {
+		t.Fatalf("clone = %d", code)
+	}
+	cid := out.Clone.ID
+	base := "/api/v1/nodes/n1/clones/" + cid
+	if code, eb := c.nodeCall("POST", base+"/prepare", c.tok1, model.CloneManifest{Den: model.Den{Name: "src-copy"}}, nil); code != 201 {
+		t.Fatalf("prepare = %d %+v", code, eb)
+	}
+	c.n2.mu.Lock()
+	c.n2.keepClones = true
+	c.n2.mu.Unlock()
+	if code, eb := c.nodeCall("POST", base+"/abort", c.tok1, nil, nil); code != 409 || eb.Error.Message != "this node still removes the clone" {
+		t.Fatalf("abort = %d %+v", code, eb)
+	}
+	m, err := c.tr.rl.store.denMeta(context.Background(), c.team.ID, "n2", cid)
+	if err != nil || m.CreatorID == "" || !slices.Equal(m.Tags, []string{"blue"}) {
+		t.Fatalf("the clone has %+v %v", m, err)
 	}
 }
 

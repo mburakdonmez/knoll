@@ -25,25 +25,13 @@ import (
 	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
-func validNodeID(id string) bool {
-	if id == "" || len(id) > 64 {
-		return false
-	}
-	for _, c := range id {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return true
-}
-
 func (rl *Relay) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req model.RegisterNodeRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 	req.NodeID = strings.TrimSpace(req.NodeID)
-	if !validNodeID(req.NodeID) {
+	if !model.ValidNodeID(req.NodeID) {
 		writeError(w, http.StatusBadRequest, model.ErrBadRequest, "node_id must be 1-64 characters of [a-zA-Z0-9_-]")
 		return
 	}

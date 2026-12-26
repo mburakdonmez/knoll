@@ -24,7 +24,7 @@ func (rl *Relay) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &rq) {
 		return
 	}
-	if rq.TeamID == "" || len(rq.TeamID) > 64 || !validNodeID(rq.NodeID) || len(rq.Nonce) < 16 || len(rq.Nonce) > 64 ||
+	if rq.TeamID == "" || len(rq.TeamID) > 64 || !model.ValidNodeID(rq.NodeID) || len(rq.Nonce) < 16 || len(rq.Nonce) > 64 ||
 		len(rq.MAC) != sha256.Size || rq.URL == "" || len(rq.URL) > 2048 {
 		writeError(w, http.StatusBadRequest, model.ErrBadRequest, "team_id, node_id, nonce, url or mac is not valid")
 		return

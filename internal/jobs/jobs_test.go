@@ -501,3 +501,47 @@ func TestEndProgress(t *testing.T) {
 		t.Fatal("endProgress changed its input")
 	}
 }
+
+// Wait sees each end of a job, also of one that never ran, and a retry starts a new wait.
+func TestWait(t *testing.T) {
+	q := New("n1")
+	defer q.Close()
+	ctx := context.Background()
+	soon := func(id string) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return q.Wait(ctx, id)
+	}
+	first := newGate()
+	a := q.mustEnqueue(Spec{Kind: "k", Run: first.run})
+	b := q.mustEnqueue(Spec{Kind: "k", After: []string{a.ID}, Run: newGate().run})
+	first.waitStarted(t)
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if err := q.Wait(short, b.ID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a job that waits: %v", err)
+	}
+	first.release <- errors.New("no space")
+	for _, id := range []string{a.ID, b.ID, "job_unknown"} {
+		if err := soon(id); err != nil {
+			t.Fatalf("job %s: %v", id, err)
+		}
+	}
+	if _, err := q.Retry(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	first.waitStarted(t)
+	waited := make(chan error, 1)
+	go func() { waited <- soon(b.ID) }()
+	select {
+	case err := <-waited:
+		t.Fatalf("a wait for the retry ends before the retry: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	if _, err := q.Cancel(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-waited; err != nil {
+		t.Fatal(err)
+	}
+}

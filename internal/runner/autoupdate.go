@@ -38,6 +38,7 @@ func (r *Runner) background(fn func()) {
 
 // checkImageUpdates queues the update of each outdated image of engine id once per
 // app version (mode auto). Without release images it queues and records nothing.
+// The record comes when the jobs ended (recordWhenEnded), so an interrupted update starts again at the next start.
 func (r *Runner) checkImageUpdates(ctx context.Context, id string) ([]model.Job, error) {
 	if r.imageUpdateMode() != imageUpdateAuto {
 		return nil, nil
@@ -45,7 +46,7 @@ func (r *Runner) checkImageUpdates(ctx context.Context, id string) ([]model.Job,
 	m := r.img
 	m.autoMu.Lock()
 	defer m.autoMu.Unlock()
-	if m.imageUpdates()[id] == r.cfg.Version {
+	if m.autoQueued[id] || m.imageUpdates()[id] == r.cfg.Version {
 		return nil, nil
 	}
 	_, be, info, err := r.engineBackend(ctx, id)
@@ -53,6 +54,7 @@ func (r *Runner) checkImageUpdates(ctx context.Context, id string) ([]model.Job,
 		return nil, nil // not ready: the next connect checks again
 	}
 	var outdated []model.DenKind
+	others := false // jobs of someone else prepare an outdated image: their end is not known here
 	if info.OS == "" || info.OS == "linux" {
 		for _, k := range images.Kinds() {
 			kind := model.DenKind(k)
@@ -60,7 +62,11 @@ func (r *Runner) checkImageUpdates(ctx context.Context, id string) ([]model.Job,
 			if err != nil {
 				return nil, err
 			}
-			if st == model.ImageOutdated && len(m.activeJobs(id, kind)) == 0 {
+			switch {
+			case st != model.ImageOutdated:
+			case len(m.activeJobs(id, kind)) > 0:
+				others = true
+			default:
 				outdated = append(outdated, kind)
 			}
 		}
@@ -93,8 +99,32 @@ func (r *Runner) checkImageUpdates(ctx context.Context, id string) ([]model.Job,
 		out = append(out, js...)
 	}
 	if len(outdated) > 0 {
-		r.markAuto(out, id)
+		m.autoQueued[id] = true
 		r.log.Info("auto image update queued", "engine", id, "images", outdated, "source", source, "version", r.cfg.Version)
 	}
-	return out, m.recordImageUpdate(id, r.cfg.Version)
+	switch {
+	case others:
+		return out, nil // the next start looks again
+	case len(out) == 0:
+		return nil, m.recordImageUpdate(id, r.cfg.Version)
+	}
+	r.background(func() { m.recordWhenEnded(id, out) })
+	return out, nil
+}
+
+// recordWhenEnded records the auto image update of engine id when all its jobs js ended by themselves. A failed job and a
+// job that the user canceled count: Knoll does not try them again at each start. When Knoll or the runner stops, it
+// records nothing.
+func (m *imageManager) recordWhenEnded(id string, js []model.Job) {
+	for _, j := range js {
+		if m.r.jobs.Wait(m.r.ctx, j.ID) != nil {
+			return
+		}
+	}
+	if m.r.shuttingDown() { // the stop can be the end of the jobs
+		return
+	}
+	if err := m.recordImageUpdate(id, m.r.cfg.Version); err != nil {
+		m.r.log.Warn("record the auto image update", "engine", id, "err", err)
+	}
 }

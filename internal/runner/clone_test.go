@@ -3,6 +3,7 @@ package runner
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	crand "crypto/rand"
@@ -727,6 +728,7 @@ func (s *relayStub) ctx(ctx context.Context, id string) context.Context {
 }
 
 func (s *relayStub) Prepare(ctx context.Context, _, id string, m model.CloneManifest) (model.Den, error) {
+	m.Source, m.SourceNode = cmp.Or(m.Source, "0123456789ab"), cmp.Or(m.SourceNode, "node-a") // the relay sets them
 	return s.b.PrepareCloneIn(s.ctx(ctx, id), m)
 }
 
@@ -1038,7 +1040,8 @@ func TestCloneInPhaseAfterEnd(t *testing.T) {
 	b.mu.Lock()
 	in := b.clonesIn[cid]
 	b.mu.Unlock()
-	b.endCloneIn(cid, "no call and no byte")
+	b.stopCloneIn(in, conflict("no call and no byte"))
+	<-in.op.done
 	if err := b.putPhaseIn(ctx, cid, in, phaseReceived); Code(err) != model.ErrConflict {
 		t.Fatalf("phase write after the end: %v", err)
 	}
