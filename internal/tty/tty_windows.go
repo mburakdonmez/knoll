@@ -15,6 +15,9 @@ type State struct {
 	mode    uint32
 }
 
+// WaitForeground does nothing: Windows has no background jobs that stop.
+func WaitForeground(io.Reader) error { return nil }
+
 // Save takes the state of the console in. Another input is an error.
 func Save(in io.Reader) (*State, error) {
 	f, ok := in.(*os.File)
@@ -36,6 +39,13 @@ func (s *State) HideInput() error {
 	// No line input, as in x/term: the length of the value has no limit then.
 	hidden := s.mode&^(windows.ENABLE_ECHO_INPUT|windows.ENABLE_LINE_INPUT) | windows.ENABLE_PROCESSED_INPUT
 	return windows.SetConsoleMode(s.console, hidden)
+}
+
+// DropInput deletes the input that waits in the console in. It does not change the state.
+func DropInput(in io.Reader) {
+	if f, ok := in.(*os.File); ok {
+		_ = windows.FlushConsoleInputBuffer(windows.Handle(f.Fd()))
+	}
 }
 
 // Restore puts the state back. With drop, it first deletes the input that waits in the console, so that it does not

@@ -131,8 +131,8 @@ func readLine(cmd *cobra.Command) (string, error) {
 //
 // Ctrl-C or SIGTERM ends the question at once, with the exit code in the error. A signal that ended ctx before the
 // question counts too, and an answer never wins against a signal. The terminal is then as before the question, without
-// the input that waits there. The read cannot stop, so it goes on in the background until the process ends. It never
-// changes the terminal.
+// the input that waits there. Only a hidden question changes the state of the terminal. The read cannot stop, so it goes
+// on in the background until the process ends. It never changes the terminal.
 func readAnswer(ctx context.Context, cmd *cobra.Command, hidden bool) ([]byte, error) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -146,23 +146,26 @@ func readAnswer(ctx context.Context, cmd *cobra.Command, hidden bool) ([]byte, e
 		}
 	})()
 
-	terminal, err := tty.Save(cmd.InOrStdin())
+	in := cmd.InOrStdin()
+	var terminal *tty.State // only a hidden question changes it
 	resumed := make(chan os.Signal, 1)
 	if hidden {
 		notifyResume(resumed) // before the input is hidden, so that no resume is lost
 		defer signal.Stop(resumed)
-		if err == nil {
-			err = terminal.HideInput()
-		}
-		for err != nil {
-			// On macOS, a signal ends HideInput of a background job. After fg or bg, take the state again: the first one
-			// can have the settings of the line editor of the shell.
+		for {
+			err := tty.WaitForeground(in)
+			if err == nil {
+				terminal, err = tty.Save(in)
+			}
+			if err == nil {
+				err = terminal.HideInput()
+			}
+			if err == nil {
+				break
+			}
 			s := signalWith(sig, nil)
 			if s == nil && errors.Is(err, syscall.EINTR) {
-				if terminal, err = tty.Save(cmd.InOrStdin()); err == nil {
-					err = terminal.HideInput()
-				}
-				continue
+				continue // on macOS, fg and bg give this error to a background job
 			}
 			sayln(cmd.ErrOrStderr())
 			if s != nil {
@@ -176,7 +179,6 @@ func readAnswer(ctx context.Context, cmd *cobra.Command, hidden bool) ([]byte, e
 	if s == nil {
 		got := make(chan typed, 1)
 		if hidden {
-			in := cmd.InOrStdin()
 			go func() { got <- readHidden(in) }()
 		} else {
 			r := lineReader(cmd)
@@ -194,8 +196,12 @@ func readAnswer(ctx context.Context, cmd *cobra.Command, hidden bool) ([]byte, e
 			}
 		}
 	}
-	if hidden || s != nil {
+	if hidden {
 		terminal.Restore(s != nil)
+	} else if s != nil {
+		tty.DropInput(in)
+	}
+	if hidden || s != nil {
 		sayln(cmd.ErrOrStderr()) // the cursor is still in the line of the question
 	}
 	if s == nil {

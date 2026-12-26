@@ -212,7 +212,10 @@ func (k *knollRun) shows(text string) {
 // hidden waits until the terminal does not show what the user types.
 func (k *knollRun) hidden() {
 	k.t.Helper()
-	k.until("hidden input", func() bool { return !reflect.DeepEqual(k.state(), k.before) })
+	k.until("hidden input", func() bool {
+		s, err := unix.IoctlGetTermios(int(k.user.Fd()), readTermios)
+		return err == nil && s.Lflag&(unix.ECHO|unix.ICANON) == unix.ICANON
+	})
 }
 
 func (k *knollRun) types(text string) {
@@ -487,73 +490,126 @@ func TestSignalAtTheCancelQuestion(t *testing.T) {
 	}
 }
 
-// The shell shows the input after Ctrl-Z, and while a command runs in the background. A hidden question hides it after fg.
-func TestHiddenQuestionAfterFg(t *testing.T) {
+// bashRun is a bash with job control and without its line editor.
+type bashRun struct {
+	*knollRun
+	prompts int
+}
+
+const bashPrompt = "ready> "
+
+func startBash(t *testing.T, path string, env ...string) *bashRun {
+	t.Helper()
+	b := &bashRun{knollRun: startOnTerminal(t, env, path, "--norc", "--noprofile", "--noediting", "-i")}
+	b.runs("PS1='rea''dy> '") // not the text of the prompt, because the terminal shows it
+	return b
+}
+
+// prompt waits for the next prompt.
+func (b *bashRun) prompt() {
+	b.t.Helper()
+	b.prompts++
+	b.until("prompt of the shell", func() bool { return strings.Count(b.output(), bashPrompt) >= b.prompts })
+}
+
+func (b *bashRun) runs(command string) {
+	b.t.Helper()
+	b.types(command + "\n")
+	b.prompt()
+}
+
+// stopped waits until the background job is stopped. It ends with false when other is true first.
+func (b *bashRun) stopped(other func() bool) bool {
+	b.t.Helper()
+	isStopped := false
+	b.until("stop of the background job", func() bool {
+		b.runs("jobs")
+		isStopped = strings.Contains(b.output(), "Stopped")
+		return isStopped || other()
+	})
+	return isStopped
+}
+
+// The shell shows the input after Ctrl-Z, and while a command runs in the background. A hidden question hides it after
+// fg. At the end, the terminal is as fg gave it to the command, and not as it was before fg.
+func TestQuestionAfterFg(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("this test needs bash for Ctrl-Z and fg")
 	}
-	const ready = "ready> "
+	probe := startBash(t, bash)
+	probe.runs("stty -echo &")
+	stopsJobs := probe.stopped(func() bool { return !reflect.DeepEqual(probe.state(), probe.before) })
+
+	hidden, visible := []string{"set", "db"}, []string{"rm", "db"}
 	for name, tc := range map[string]struct {
-		start string
-		types string
-		code  int
-		value string
+		ask        []string
+		background bool
+		types      string
+		code       int
+		value      string
 	}{
-		"Ctrl-Z, value":      {"", "hunter2\n", 0, "hunter2"},
-		"Ctrl-Z, Ctrl-C":     {"", "hunter2" + ctrlC, 130, ""},
-		"background, value":  {" &", "hunter2\n", 0, "hunter2"},
-		"background, Ctrl-C": {" &", "hunter2" + ctrlC, 130, ""},
+		"Ctrl-Z, value":               {hidden, false, "hunter2\n", 0, "hunter2"},
+		"Ctrl-Z, Ctrl-C":              {hidden, false, "hunter2" + ctrlC, 130, ""},
+		"background, value":           {hidden, true, "hunter2\n", 0, "hunter2"},
+		"background, Ctrl-C":          {hidden, true, "hunter2" + ctrlC, 130, ""},
+		"visible, background, Ctrl-C": {visible, true, "hunter2" + ctrlC, 130, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if tc.background && !stopsJobs {
+				t.Skip("this kernel lets a background job change and read the terminal (gVisor), so fg has nothing to continue")
+			}
 			hub := relay(t)
 			team := hub.AddTeam("ops", "ann@example.com")
 			script := filepath.Join(tempDir(t), "ask")
-			line := "exec '" + strings.Join([]string{os.Args[0], "secret", "--url", hub.URL(), "--token",
-				hub.Session("ann@example.com"), "--team", team, "set", "db"}, "' '") + "'\n"
-			if err := os.WriteFile(script, []byte(line), 0o600); err != nil {
+			// The script shows the state that knoll left. After fg, bash puts back its own.
+			text := "trap : INT\n'" + strings.Join(append([]string{os.Args[0], "secret", "--url", hub.URL(), "--token",
+				hub.Session("ann@example.com"), "--team", team}, tc.ask...), "' '") +
+				"'\ncode=$?\necho after knoll:\nstty -a\nexit $code\n"
+			if err := os.WriteFile(script, []byte(text), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			k := startOnTerminal(t, []string{"ASK=" + script}, bash, "--norc", "--noprofile", "--noediting", "-i")
-			prompts := 0
-			prompt := func() {
-				t.Helper()
-				prompts++
-				k.until("prompt of the shell", func() bool { return strings.Count(k.output(), ready) >= prompts })
-			}
-			k.types("PS1='rea''dy> '\n") // not the text of the prompt, because the terminal shows it
-			prompt()
-			k.types("sh \"$ASK\"" + tc.start + "\n")
-			k.shows("Value (hidden): ")
-			if tc.start != "" {
-				prompt()
-				k.until("stop of the background job", func() bool {
-					if !reflect.DeepEqual(k.state(), k.before) {
-						t.Skip("this kernel lets a background job change and read the terminal (gVisor), so fg has nothing to continue")
-					}
-					k.types("jobs\n")
-					prompt()
-					return strings.Contains(k.output(), "Stopped")
+			b := startBash(t, bash, "ASK="+script)
+			if tc.background {
+				b.runs("stty -echo -icanon") // as the line editor of a shell
+				b.runs("sh \"$ASK\" &")
+				b.stopped(func() bool { return false })
+				b.runs("stty echo icanon")
+				b.types("fg\n")
+				b.until("job in the foreground", func() bool {
+					group, err := unix.IoctlGetInt(int(b.user.Fd()), unix.TIOCGPGRP)
+					return err == nil && group != b.pid
 				})
-				k.types("fg\n")
-			}
-			k.hidden()
-			for range 2 {
-				k.types("\x1a")
-				prompt()
-				if !reflect.DeepEqual(k.state(), k.before) {
-					t.Fatal("the shell did not show the input again: this test shows nothing")
+			} else {
+				b.types("sh \"$ASK\"\n")
+				b.shows("Value (hidden): ")
+				b.hidden()
+				for range 2 {
+					b.types("\x1a")
+					b.prompt()
+					if !reflect.DeepEqual(b.state(), b.before) {
+						t.Fatal("the shell did not show the input again: this test shows nothing")
+					}
+					b.types("fg\n")
+					b.hidden()
 				}
-				k.types("fg\n")
-				k.hidden()
 			}
-			k.types(tc.types)
-			prompt()
-			k.types("exit\n") // with the exit code of knoll. After such an end, bash keeps the state that knoll left
-			k.endsWith(tc.code, "")
-			if strings.Contains(k.output(), "hunter2") {
-				t.Errorf("the terminal shows the value: %q", k.output())
+			isHidden := slices.Equal(tc.ask, hidden)
+			if isHidden {
+				b.hidden()
+			}
+			b.types(tc.types)
+			b.prompt()
+			_, after, _ := strings.Cut(b.output(), "after knoll:")
+			words := strings.FieldsFunc(after, func(r rune) bool { return !strings.ContainsRune("-abcdefghijklmnopqrstuvwxyz", r) })
+			if !slices.Contains(words, "echo") || !slices.Contains(words, "icanon") {
+				t.Errorf("knoll left the terminal without echo or line input: %q", after)
+			}
+			b.types("exit\n") // with the exit code of knoll
+			b.endsWith(tc.code, "")
+			if isHidden && strings.Contains(b.output(), "hunter2") {
+				t.Errorf("the terminal shows the value: %q", b.output())
 			}
 			if v, _ := hub.SecretValue(team, "db"); string(v) != tc.value {
 				t.Errorf("value %q, want %q", v, tc.value)
