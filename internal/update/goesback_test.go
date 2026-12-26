@@ -1,6 +1,7 @@
 package update
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -38,7 +39,8 @@ func TestGoesBack(t *testing.T) {
 		if GoesBack(home, pid, true) != nil {
 			t.Fatal("a home without a run")
 		}
-		if err := WriteRun(home, c.f); err != nil {
+		other := NewRunFile(RunRequest{ID: "job_2", From: "0.2.90", To: "0.2.91", Kind: KindCLI, PID: 7, Start: StartNone}, now.Add(time.Second))
+		if err := errors.Join(WriteRun(home, c.f), WriteRun(home, other)); err != nil { // a `knoll update` came later
 			t.Fatal(err)
 		}
 		if got := []bool{GoesBack(home, pid, false) != nil, GoesBack(home, pid, true) != nil}; !slices.Equal(got, []bool{c.stopped, c.failed}) {

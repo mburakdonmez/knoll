@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,6 +154,37 @@ func TestFollowReadsTheRunFileAgain(t *testing.T) {
 	waitFor(t, "the restart", func() bool { return f.launched() != nil })
 	f.end(model.UpdateRunSucceeded, "Updated to v0.2.91")
 	waitFor(t, "the end of the update", func() bool { return f.m.Status().State == model.UpdateIdle })
+}
+
+// A run file that nobody can read any more, and no updater: the run ends with its last good state. While the updater
+// runs, nothing ends.
+func TestFollowEndsARunThatNobodyCanRead(t *testing.T) {
+	old := updaterStartWait
+	t.Cleanup(func() { updaterStartWait = old }) // after the Close of the manager
+	updaterStartWait = 2 * followPoll
+	updater := exec.Command("/bin/sleep", "60")
+	if err := updater.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ends := sync.OnceFunc(func() { updater.Process.Kill(); updater.Wait() })
+	defer ends()
+	f := cancelWhileItRuns(t, nil)
+	f.write(func(r *RunFile) { r.UpdaterPID = updater.Process.Pid })
+	f.step("Install v0.2.91")
+	if err := configfile.WriteAtomic(RunPath(f.home, f.id), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2*updaterStartWait + followPoll)
+	f.refused()
+	ends()
+	waitFor(t, "the end of the update", func() bool { return f.m.Status().State == model.UpdateError })
+	if st := f.m.Status(); st.Error != "Update failed, still on v0.2.90: the updater stopped at “Install v0.2.91”" || st.Run.State != model.UpdateRunFailed {
+		t.Fatalf("status %+v, run %+v", st, st.Run)
+	}
+	waitFor(t, "the open queue", f.q.enqueues)
+	if r, err := ReadRun(f.home, f.id); err != nil || !r.Reported {
+		t.Fatalf("the run file: %+v %v", r, err)
+	}
 }
 
 // An updater that ends before it takes the run has its reason only in updater.log.

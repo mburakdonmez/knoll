@@ -98,11 +98,12 @@ The new process reads the run file. The **Updates** card shows the steps and the
 
 ### A stop of the server during its update
 
-When you stop a `knoll serve` in a terminal (Ctrl-C or SIGTERM) while the updater works, the update goes on, but the updater does not start Knoll. The terminal tells you this. The new version stays on the disk, and the result says "Installed v0.3.1: it starts the next time you run knoll serve". You can start `knoll serve` again at once: the result then says which version runs. If it is the old version, restart it to use the new one. A start before the install ends can make the update fail. Then the old version runs, and **Update now** tries again.
+When you stop a `knoll serve` in a terminal (Ctrl-C or SIGTERM) while the updater works, the update goes on, but the updater does not start Knoll. The terminal tells you this. The new version stays on the disk, and the result says "Installed v0.3.1: it starts the next time you run knoll serve". You can start `knoll serve` again at once: the result then says which version runs. If it is the old version, restart it to use the new one.
 
 - The server leaves the file `updates/run/<id>/stopped` for the updater. A Knoll of 0.3.2 or older does not leave it: the updater then waits for the new version, goes back, and starts the old version in the background.
 - On Windows, this works until the server restarts into the new version. After that, a stop counts as a new version that does not answer.
-- When you stop a service, its service manager decides what starts.
+- A stop in the first moment after the restart, before the new version is ready for signals, looks like a crash. The updater then goes back and starts the old version in the background.
+- This does not apply to a service. When you stop a service during its update, the updater can go back to the old version and start the service again. Stop the service again after the end of the update.
 - The updater then does not check that the new version answers, and it keeps no copy of the old version. If the new version does not start, install the old one again, for example with `knoll update --version 0.3.0`.
 
 ### The old version in the background
@@ -117,7 +118,7 @@ The updater has no terminal. So when the update of a `knoll serve` in a terminal
   taskkill /F /PID 4744      # Windows
   ```
 
-- **If you start `knoll serve` while a Knoll of the same home runs**, the port is in use. The error names the process id of that Knoll and the command that stops it, when that Knoll is newer than 0.3.2. For an older one, look at the result of the update.
+- **If you start `knoll serve` while the old version runs in the background**, the error says that the port is in use. Look at the result of the update for the process id.
 
 Dens keep running in each case.
 

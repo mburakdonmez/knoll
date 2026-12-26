@@ -440,8 +440,8 @@ type Me struct {
 	// the hub restarted and lost its ephemeral forwards. Empty on a relay and
 	// on a hub of Knoll 0.3.1 and older.
 	Instance string `json:"instance,omitempty"`
-	// PID is the process id of the local hub, for the user of this machine.
-	// 0 on a relay and on a hub of Knoll 0.3.2 and older.
+	// PID is the process id of the local hub: the updater names it in its
+	// result. 0 on a relay and on a hub of Knoll 0.3.2 and older.
 	PID int `json:"pid,omitempty"`
 	// Operator: the user is the operator of this relay (--owner-email).
 	Operator bool `json:"operator,omitempty"`

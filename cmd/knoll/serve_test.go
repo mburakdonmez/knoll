@@ -5,8 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -94,46 +93,54 @@ func TestServeTellsTheUpdateThatTheUserStops(t *testing.T) {
 	}
 }
 
-// `knoll serve` that finds its port in use names the process id that the Knoll at this port tells, and no other one.
-func TestServeNamesTheKnollAtItsPort(t *testing.T) {
+// An updater can start until the job queue is closed. A stop that found no update looks again after that.
+func TestServeStopFindsAnUpdateThatStartsDuringTheClose(t *testing.T) {
 	home := tempDir(t)
-	if err := os.WriteFile(filepath.Join(home, "local-token"), []byte("tok"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pid, code := 4744, http.StatusOK
-	knoll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/me" || r.Header.Get("Authorization") != "Bearer tok" {
-			t.Errorf("request %s", r.URL)
+	var out bytes.Buffer
+	closed := errors.New("close")
+	err := stopServe(&out, home, func() error {
+		if out.Len() != 0 {
+			t.Errorf("before the update: %q", out.String())
 		}
-		w.WriteHeader(code)
-		json.NewEncoder(w).Encode(model.Me{Version: "v0.2.90", PID: pid})
+		writeServerRun(t, home, func(f *update.RunFile) { f.RestartAt = nil })
+		return closed
+	})
+	if _, merr := os.Stat(filepath.Join(update.UpdaterDir(home, "job_1"), "stopped")); err != closed || merr != nil {
+		t.Errorf("error %v, the mark: %v", err, merr)
+	}
+	if !strings.HasPrefix(out.String(), "The update to v0.2.91 goes on, but it does not start Knoll.") {
+		t.Errorf("notice %q", out.String())
+	}
+
+	home = tempDir(t)
+	writeServerRun(t, home, func(*update.RunFile) {})
+	out.Reset()
+	if err := stopServe(&out, home, func() error { return nil }); err != nil || strings.Count(out.String(), "goes on") != 1 {
+		t.Errorf("%v, the notice comes one time: %q", err, out.String())
+	}
+}
+
+// Another program can hold the port of `knoll serve`: it must not get a request, because that would carry the local token.
+func TestServeSendsNothingToTheProgramAtItsPort(t *testing.T) {
+	home := tempDir(t)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request %s %s, Authorization %q", r.Method, r.URL, r.Header.Get("Authorization"))
+		json.NewEncoder(w).Encode(model.Me{Version: "v0.2.90", PID: 4744})
 	}))
-	defer knoll.Close()
-	addr := knoll.Listener.Addr().String()
-	_, inUse := net.Listen("tcp", addr)
-	if inUse == nil {
-		t.Fatal("the port is free")
+	defer other.Close()
+	for k, v := range map[string]string{
+		"HOME": home, "KNOLL_HOME": home, "KNOLL_LISTEN": other.Listener.Addr().String(), "KNOLL_SECRETS_STORE": "file:plain",
+		"DOCKER_HOST": "tcp://127.0.0.1:1", "KNOLL_BUILTIN_ENGINE": "off",
+	} {
+		t.Setenv(k, v)
 	}
-	hint := func(home string, err error) string {
-		return strings.TrimPrefix(portHint(context.Background(), home, addr, err).Error(), err.Error())
-	}
-	want := ". Knoll v0.2.90 runs there with the process id 4744. If it runs in the background, stop it with: " + update.StopCommand(4744)
-	if got := hint(home, fmt.Errorf("local listener: %w", inUse)); got != want {
-		t.Errorf("got %q", got)
-	}
-	if got := hint(home, errors.New("no space left on device")); got != "" {
-		t.Errorf("another error: %q", got)
-	}
-	if got := hint(tempDir(t), inUse); got != "" {
-		t.Errorf("a home that never ran: %q", got)
-	}
-	if pid = 0; hint(home, inUse) != "" {
-		t.Error("a Knoll that does not tell its process id")
-	}
-	if pid, code = 4744, http.StatusUnauthorized; hint(home, inUse) != "" {
-		t.Error("the Knoll of another home")
-	}
-	if knoll.Close(); hint(home, inUse) != "" {
-		t.Error("no Knoll answers")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rootCmd.SetArgs([]string{"serve"})
+	rootCmd.SetOut(io.Discard)
+	rootCmd.SetErr(io.Discard)
+	err := rootCmd.ExecuteContext(ctx)
+	if err == nil || !strings.Contains(err.Error(), "is in use by another program") || strings.Contains(err.Error(), "4744") {
+		t.Errorf("error %v", err)
 	}
 }

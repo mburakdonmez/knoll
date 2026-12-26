@@ -196,7 +196,7 @@ func New(cfg Config) *Manager {
 	m.current, m.release = CurrentVersion(cfg.Version)
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	if m.release {
-		Cleanup(cfg.Plan)
+		Cleanup(cfg.Plan, cfg.Home)
 		RemoveInstalledDownloads(cfg.Home, m.current)
 	}
 	m.adopt()

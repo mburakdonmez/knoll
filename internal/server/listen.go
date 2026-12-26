@@ -14,7 +14,7 @@ func listen(what, addr, flag, env, key string) (net.Listener, error) {
 	if err == nil {
 		return ln, nil
 	}
-	if AddrInUse(err) {
+	if addrInUse(err) {
 		return nil, fmt.Errorf("%s: the address %s is in use by another program (for example a second Knoll server). "+
 			"Stop that program, or choose another address with --%s, the environment variable %s or the key %q in config.json: %w",
 			what, addr, flag, env, key, err)
@@ -25,7 +25,6 @@ func listen(what, addr, flag, env, key string) (net.Listener, error) {
 // wsaeAddrInUse is WSAEADDRINUSE of Windows, which syscall.EADDRINUSE does not match.
 const wsaeAddrInUse = syscall.Errno(10048)
 
-// AddrInUse reports whether err is a listener whose address another program holds.
-func AddrInUse(err error) bool {
+func addrInUse(err error) bool {
 	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, wsaeAddrInUse)
 }

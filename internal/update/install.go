@@ -273,17 +273,22 @@ func (s *Staged) Discard() {
 
 // Cleanup removes what earlier updates left next to the target: files moved
 // aside on Windows and unpacked copies of interrupted updates. Only Knoll's own names match.
-func Cleanup(p Plan) {
+// While an updater of home runs, the unpacked copy stays: the updater installs it and then removes it.
+func Cleanup(p Plan, home string) {
 	var patterns []string
+	unpacked := ""
 	switch t, base := p.Target, filepath.Base(p.Target); p.Kind {
 	case KindCLI:
-		patterns = []string{t + ".old", t + ".old-*", filepath.Join(filepath.Dir(t), "."+base+".new")}
+		patterns, unpacked = []string{t + ".old", t + ".old-*"}, filepath.Join(filepath.Dir(t), "."+base+".new")
 	case KindAppImage:
-		patterns = []string{filepath.Join(filepath.Dir(t), "."+base+".new")}
+		unpacked = filepath.Join(filepath.Dir(t), "."+base+".new")
 	case KindMacApp:
-		patterns = []string{filepath.Join(filepath.Dir(t), ".Knoll-update-*")}
+		unpacked = filepath.Join(filepath.Dir(t), ".Knoll-update-*")
 	case KindWindowsPortable, KindWindowsSetup:
-		patterns = []string{filepath.Join(t, "*.exe.old"), filepath.Join(t, "*.exe.old-*"), filepath.Join(t, ".update-*")}
+		patterns, unpacked = []string{filepath.Join(t, "*.exe.old"), filepath.Join(t, "*.exe.old-*")}, filepath.Join(t, ".update-*")
+	}
+	if !UpdaterRunning(home) {
+		patterns = append(patterns, unpacked)
 	}
 	for _, pattern := range patterns {
 		matches, _ := filepath.Glob(pattern)

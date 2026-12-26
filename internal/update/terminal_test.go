@@ -26,6 +26,7 @@ type terminal struct {
 	alive  bool                     // the server runs
 	answer func() (model.Me, error) // the Knoll that answers now
 	did    []string                 // the stops, the kills and the starts of the updater
+	print  func(string)             // gets the steps
 }
 
 var nobody = errors.New("connection refused")
@@ -56,7 +57,7 @@ func (x *terminal) stops() {
 // run runs the updater and checks the result, what the updater did, and the version on the disk.
 func (x *terminal) run(state, result, installed string, did ...string) *RunFile {
 	x.t.Helper()
-	u := &Updater{Home: x.home, Req: x.r, Sys: x.sys}
+	u := &Updater{Home: x.home, Req: x.r, Sys: x.sys, Print: x.print}
 	u.Run(context.Background())
 	f, err := ReadRun(x.home, x.r.ID)
 	if err != nil {
@@ -135,8 +136,50 @@ func TestUserStopsTheServerDuringTheUpdate(t *testing.T) {
 // The user stops the server while the updater goes back: the old version is in place again, and nothing starts.
 func TestUserStopsTheServerDuringTheWayBack(t *testing.T) {
 	x := newTerminal(t)
+	x.print = func(line string) {
+		if line == "==> Restore v0.2.90" {
+			x.stops()
+		}
+	}
+	x.run(model.UpdateRunRolledBack, noAnswer+". No Knoll answers: start it again", "v0.2.90")
+}
+
+// A mark that comes after the stop by the updater is not the one of the user: the server did not see in the run file that
+// the updater stops it. The old version starts.
+func TestStopByTheUpdaterIsNotOneByTheUser(t *testing.T) {
+	x := newTerminal(t)
 	x.sys.Stop = func(int) error { x.did = append(x.did, "stop"); x.stops(); return nil }
-	x.run(model.UpdateRunRolledBack, noAnswer+". No Knoll answers: start it again", "v0.2.90", "stop")
+	x.sys.Start = func(Launch) (int, error) {
+		x.did = append(x.did, "start")
+		x.answer = answers("v0.2.90", oldPID)
+		return oldPID, nil
+	}
+	x.run(model.UpdateRunRolledBack, noAnswer+". v0.2.90 now runs in the background (process 5151)", "v0.2.90", "stop", "start")
+}
+
+// The old version answers when the updater goes back: it stays, and no second one starts.
+func TestOldVersionThatAnswersStays(t *testing.T) {
+	const noRestart = "Update failed, back on v0.2.90: v0.2.91 did not answer within 0s (it reports v0.2.90). Knoll still runs v0.2.90"
+	for _, c := range []struct {
+		name  string
+		pid   int  // the process id in the answer: 0 for Knoll 0.3.2 and older
+		ended bool // the server that the updater asked ended
+		did   []string
+	}{
+		{"the server never restarted", serverPID, false, nil},
+		{"the server never restarted, Knoll 0.3.2", 0, false, nil},
+		{"the user started it again after a crash", 7, true, nil},
+		{"the user started it next to a new version that hangs", 7, false, []string{"stop"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newTerminal(t)
+			x.answer, x.alive = answers("v0.2.90", c.pid), !c.ended
+			f := x.run(model.UpdateRunRolledBack, noRestart, "v0.2.90", c.did...)
+			if _, ok := stepStates(*f)[StepStartOld]; ok {
+				t.Error("a step that starts the old version")
+			}
+		})
+	}
 }
 
 // A new version that ended without the user (a crash) leaves no mark: the old version starts.
@@ -168,7 +211,8 @@ func TestUserStops(t *testing.T) {
 		home := t.TempDir()
 		f := NewRunFile(RunRequest{ID: "job_1", From: "0.2.90", To: "0.2.91", Kind: KindCLI, PID: serverPID, Start: StartServer}, time.Now())
 		c.change(f)
-		if err := WriteRun(home, f); err != nil {
+		other := NewRunFile(RunRequest{ID: "job_2", From: "0.2.90", To: "0.2.91", Kind: KindCLI, PID: 7, Start: StartNone}, time.Now().Add(time.Second))
+		if err := errors.Join(WriteRun(home, f), WriteRun(home, other)); err != nil { // a `knoll update` came later
 			t.Fatal(err)
 		}
 		got, err := UserStops(home, serverPID)
@@ -301,12 +345,4 @@ func TestResultNamesOnlyTheServerThatAnswers(t *testing.T) {
 			}
 		})
 	}
-
-	// The user started the old version again before the updater could: no second one starts.
-	x := newTerminal(t)
-	x.sys.Stop = func(int) error {
-		x.did, x.alive, x.answer = append(x.did, "stop"), false, answers("v0.2.90", 7)
-		return nil
-	}
-	x.run(model.UpdateRunRolledBack, noAnswer, "v0.2.90", "stop")
 }

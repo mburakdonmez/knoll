@@ -111,7 +111,7 @@ type Updater struct {
 	unitsRestarted bool
 	// restartAsked: the server was asked to restart into the new version (StartServer).
 	restartAsked bool
-	// left: the user stopped the server, so the updater started none.
+	// left: the updater started no server, because the user stopped the server or the old version already answered.
 	left bool
 	// background is the process of the old server that runs in the background after a way back; 0 when none.
 	background int
@@ -754,7 +754,7 @@ func (u *Updater) waitHealthy(ctx context.Context, v Version) (model.Me, error) 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	last := ""
-	for !u.userStopped() {
+	for v == u.from || !u.userStopped() { // on the way back, only startOld looks at the mark
 		me, err := u.health(ctx)
 		if err == nil {
 			if gv, ok := ParseVersion(me.Version); ok && gv == v {
@@ -953,8 +953,18 @@ func (u *Updater) startOld(ctx context.Context) error {
 			}
 			break
 		}
-		// The server ran in a terminal and became the new version in place (exec): stop it, start the old one.
-		if r.PID > 0 && u.Sys.Alive(r.PID) {
+		// Look before the stop: when the updater cannot write the run file, a server that the updater stops leaves the
+		// mark of the user too.
+		if u.userStopped() {
+			u.dropStep(StepStartOld)
+			return nil
+		}
+		me, err := u.health(ctx)
+		v, ok := ParseVersion(me.Version)
+		old := err == nil && ok && v == u.from
+		// The server ran in a terminal and became the new version in place (exec): stop it, start the old one. When the old
+		// version answers, the server never restarted, or the user started another one next to a new version that hangs.
+		if r.PID > 0 && u.Sys.Alive(r.PID) && !(old && (me.PID == 0 || me.PID == r.PID)) {
 			u.note("Stopping the new server (process %d)", r.PID)
 			u.Sys.Stop(r.PID)
 			if !u.Sys.WaitPID(r.PID, serverStop) { // it can hold the port, and then no Knoll answers
@@ -965,15 +975,10 @@ func (u *Updater) startOld(ctx context.Context) error {
 				}
 			}
 		}
-		if u.userStopped() { // the server ended, so its mark is there now
+		if old {
+			u.left = true
 			u.dropStep(StepStartOld)
 			return nil
-		}
-		if me, err := u.health(ctx); err == nil {
-			if v, ok := ParseVersion(me.Version); ok && v == u.from {
-				u.note("v%s answers: the user started it again", r.From)
-				return nil
-			}
 		}
 		// A formula starts from its opt link: brew removed the keg of the old version, and the
 		// restore put the old binary into the keg of the new one.
@@ -989,7 +994,7 @@ func (u *Updater) startOld(ctx context.Context) error {
 		if pid > 0 {
 			u.note("Started v%s as process %d", r.From, pid)
 		}
-		me, err := u.waitHealthy(ctx, u.from)
+		me, err = u.waitHealthy(ctx, u.from)
 		if err != nil {
 			return err
 		}

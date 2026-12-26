@@ -385,19 +385,27 @@ func (m *Manager) serverLaunch() Launch {
 // (StartApp) once the updater runs, and restarts the server (StartServer) when the updater asks for it.
 func (m *Manager) follow(f *RunFile, mode runMode, report func(*model.Progress)) error {
 	id, begun := f.Run.ID, time.Now()
+	read := begun // the last time that the run file was good or its updater ran
+	lost := func(err error) bool { return errors.Is(err, fs.ErrNotExist) || time.Since(read) > updaterStartWait }
 	quit, restarted := false, false
 	t := time.NewTicker(followPoll)
 	defer t.Stop()
 	for {
 		g, err := ReadRun(m.cfg.Home, id)
-		if errors.Is(err, fs.ErrNotExist) && !UpdaterRunning(m.cfg.Home) {
-			if g, err = ReadRun(m.cfg.Home, id); errors.Is(err, fs.ErrNotExist) { // no updater writes the file again
-				m.finishDead(f)
-				return m.runEnded(f)
+		if err != nil {
+			running := UpdaterRunning(m.cfg.Home)
+			if running || f.UpdaterPID > 0 && ProcessAlive(f.UpdaterPID) {
+				read = time.Now()
+			}
+			if !running && lost(err) {
+				if g, err = ReadRun(m.cfg.Home, id); err != nil && lost(err) { // no updater writes the file again
+					m.finishDead(f)
+					return m.runEnded(f)
+				}
 			}
 		}
 		if err == nil {
-			f = g
+			f, read = g, time.Now()
 			m.mu.Lock()
 			m.run = f
 			m.progress = copyProgress(&f.Run.Progress)

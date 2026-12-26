@@ -212,16 +212,13 @@ func StopCommand(pid int) string {
 // terminalRun is the run that updates the `knoll serve` of process pid now; else nil. A service has no such run: its
 // service manager stops it and starts it again.
 func terminalRun(home string, pid int) *RunFile {
-	runs := ListRuns(home)
-	if len(runs) == 0 {
-		return nil
+	for _, f := range ListRuns(home) { // a `knoll update` next to it has a newer run file
+		r := f.Request
+		if f.Run.State == model.UpdateRunRunning && r.Start == StartServer && r.PID == pid && len(r.Service) == 0 {
+			return f
+		}
 	}
-	f := runs[0]
-	r := f.Request
-	if f.Run.State != model.UpdateRunRunning || r.Start != StartServer || r.PID != pid || len(r.Service) > 0 {
-		return nil
-	}
-	return f
+	return nil
 }
 
 // stopMark is the file that a `knoll serve` leaves for the updater of run id when the user stops it.
