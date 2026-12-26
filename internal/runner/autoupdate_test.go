@@ -261,6 +261,7 @@ func TestCloseCancelsARetry(t *testing.T) {
 		return j
 	}
 	fail := func(context.Context) error { return errors.New("no space") }
+	done := load("done", func(context.Context) error { return nil })
 	gone, a := load("gone", fail), load("a", fail)
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
 		if got, _ := q.Get(a.ID); got.State == model.JobFailed {
@@ -273,10 +274,11 @@ func TestCloseCancelsARetry(t *testing.T) {
 	q.Dismiss(func(j model.Job) bool { return j.ID == gone.ID })
 	b := load("b", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
 	r.mu.Lock()
-	_, stays := r.jobIDs[gone.ID]
+	_, goneStays := r.jobIDs[gone.ID]
+	_, doneStays := r.jobIDs[done.ID]
 	r.mu.Unlock()
-	if stays {
-		t.Fatal("the runner keeps the id of a job that the queue forgot")
+	if goneStays || doneStays {
+		t.Fatalf("the runner keeps the id of a job that cannot start again: forgotten %v, done %v", goneStays, doneStays)
 	}
 	if got, err := q.Retry(a.ID); err != nil || got.State != model.JobQueued {
 		t.Fatalf("a retry behind a heavy job: %+v %v", got, err)

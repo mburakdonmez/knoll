@@ -772,7 +772,9 @@ func (r *Runner) startCloneJob(ctx context.Context, clone store.Record, ports []
 		if !started {
 			// Canceled while queued: nothing was copied.
 			cctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cleanupTimeout)
-			r.recoverCloneID(cctx, clone.ID)
+			if err := r.recoverCloneID(cctx, clone.ID); err != nil { // the row stays: the next recovery removes the clone
+				r.log.Warn("clean up a canceled clone", "clone", clone.ID, "err", err)
+			}
 			cancel()
 			r.mu.Lock()
 			delete(r.creating, clone.ID)

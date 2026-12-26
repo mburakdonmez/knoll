@@ -86,10 +86,7 @@ func newRecordingID() string {
 
 // shuttingDown reports whether jobs end because the process or the runner stops.
 func (r *Runner) shuttingDown() bool {
-	r.mu.Lock()
-	closed := r.closed
-	r.mu.Unlock()
-	return closed || r.jobs.Closed()
+	return r.Closed() || r.jobs.Closed()
 }
 
 // recordRoot is the default folder of recordings: $KNOLL_HOME/recordings.
@@ -413,15 +410,11 @@ func (r *Runner) StartRecording(ctx context.Context, id string, req model.Record
 		Parts:     []model.RecordingPart{{Path: path, StartedAt: now}},
 		StartedAt: now, CreatedBy: user,
 	}
-	out, err := r.launchRecording(rc, rec, sess, f)
-	if err != nil { // the caller has no recording: no file stays, and the next start continues nothing
-		_ = os.Remove(path)
-		_ = r.store.DeleteRecording(context.Background(), recID)
-	}
-	return out, err
+	return r.launchRecording(rc, rec, sess, f)
 }
 
-// launchRecording queues the job that records into f.
+// launchRecording queues the job that records into f, the last part of rc. When the queue refuses the job, nothing of
+// this part stays, and the store does not change.
 func (r *Runner) launchRecording(rc model.Recording, rec store.Record, sess *encoderSession, f *os.File) (model.Recording, error) {
 	l := &liveRec{rec: rc, writer: recording.NewWriter(f, rc.Format == model.RecordFormatMP4), partStart: r.now(),
 		stop: make(chan struct{}), done: make(chan struct{})}
@@ -450,7 +443,13 @@ func (r *Runner) launchRecording(rc model.Recording, rec store.Record, sess *enc
 		},
 	})
 	if err != nil {
-		cleanup()
+		sess.close()
+		l.writer.Close()
+		_ = os.Remove(rc.Parts[len(rc.Parts)-1].Path)
+		r.recMu.Lock()
+		delete(r.recs, rc.ID)
+		r.recMu.Unlock()
+		close(l.done)
 		return model.Recording{}, err
 	}
 	l.mu.Lock()
@@ -881,7 +880,7 @@ func (r *Runner) resumeRecording(rc model.Recording) {
 	deadline := time.Now().Add(resumeTimeout)
 	for {
 		err := r.resumePart(&rc)
-		if err == nil {
+		if err == nil || r.shuttingDown() { // after a stop, the next start continues the recording
 			return
 		}
 		code := Code(err)
@@ -923,6 +922,8 @@ func (r *Runner) resumePart(rc *model.Recording) error {
 	}
 	rc.Parts = append(rc.Parts, model.RecordingPart{Path: path, StartedAt: r.now()})
 	r.log.Info("recording continues after the restart", "recording", rc.ID, "den", rec.Name, "part", len(rc.Parts))
-	_, err = r.launchRecording(*rc, rec, sess, f)
+	if _, err = r.launchRecording(*rc, rec, sess, f); err != nil {
+		rc.Parts = rc.Parts[:len(rc.Parts)-1]
+	}
 	return err
 }

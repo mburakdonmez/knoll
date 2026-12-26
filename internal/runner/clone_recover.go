@@ -65,8 +65,10 @@ func (r *Runner) recoverClones(ctx context.Context) {
 
 // recoverUnowned ends the row of clone id when no one owns it at the decision: a clone can finish or start after the scan.
 func (r *Runner) recoverUnowned(ctx context.Context, id string) error {
-	r.cloneMu.Lock()
-	defer r.cloneMu.Unlock()
+	if err := r.lockClones(ctx); err != nil {
+		return err
+	}
+	defer r.unlockClones()
 	if r.cloneActive(id) {
 		return nil
 	}
@@ -78,6 +80,18 @@ func (r *Runner) recoverUnowned(ctx context.Context, id string) error {
 	}
 	return r.recoverCloneLocked(ctx, row)
 }
+
+// lockClones takes cloneMu. The wait ends with ctx.
+func (r *Runner) lockClones(ctx context.Context) error {
+	select {
+	case r.cloneMu <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Runner) unlockClones() { <-r.cloneMu }
 
 // cloneActive reports whether a job or an incoming transfer of this process owns clone id.
 func (r *Runner) cloneActive(id string) bool {
@@ -102,8 +116,10 @@ func (r *Runner) recoverCloneID(ctx context.Context, id string) error {
 // recoverClone ends one journal row: the source runs again when the job
 // stopped it, a partial clone and the leftovers are removed, the row goes.
 func (r *Runner) recoverClone(ctx context.Context, row store.Clone) error {
-	r.cloneMu.Lock()
-	defer r.cloneMu.Unlock()
+	if err := r.lockClones(ctx); err != nil {
+		return err
+	}
+	defer r.unlockClones()
 	return r.recoverCloneLocked(ctx, row)
 }
 

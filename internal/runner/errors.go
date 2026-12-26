@@ -23,6 +23,9 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
+// ErrClosed is the answer to a call that a closed runner cannot do.
+var ErrClosed = errorf(model.ErrUnavailable, "The node changes its settings or stops. Try again.")
+
 // ErrorDetail is the JSON error body of err.
 func ErrorDetail(err error) model.ErrorDetail {
 	d := model.ErrorDetail{Code: Code(err), Message: err.Error()}

@@ -201,6 +201,27 @@ func TestNoRuntimeIs503(t *testing.T) {
 	}
 }
 
+// A call that comes after the close of the runner gets the reason, not the error of the closed store.
+func TestCallAfterClose(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DOCKER_CONFIG", home)
+	t.Setenv("DOCKER_CONTEXT", "")
+	t.Setenv("XDG_RUNTIME_DIR", home)
+	t.Setenv("DOCKER_HOST", "unix://"+home+"/no-docker.sock")
+	r, err := runner.New(context.Background(), runner.Config{Home: home, BuiltinOff: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(r)
+	r.Close()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/dens/aaaaaaaaaaaa/clone", strings.NewReader(`{"live":true}`)))
+	if e := errorBody(t, rec); rec.Code != http.StatusServiceUnavailable || e.Code != model.ErrUnavailable || e.Message != runner.ErrClosed.Error() {
+		t.Fatalf("status %d, error %+v", rec.Code, e)
+	}
+}
+
 // The job routes list, cancel and retry the jobs of the runner's queue.
 func TestJobRoutes(t *testing.T) {
 	home, err := os.MkdirTemp("", "knoll-test-*")

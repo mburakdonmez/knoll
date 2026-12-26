@@ -155,6 +155,9 @@ func (a *api) fail(w http.ResponseWriter, req *http.Request, err error) {
 	d := runner.ErrorDetail(err)
 	if d.Code == model.ErrInternal {
 		a.log.Error("request failed", "method", req.Method, "path", req.URL.Path, "err", err)
+		if a.r.Closed() { // the store of the runner is closed: the error is only the effect
+			d = runner.ErrorDetail(runner.ErrClosed)
+		}
 	}
 	status := Status(d.Code)
 	if d.Detail == model.DetailModified {
