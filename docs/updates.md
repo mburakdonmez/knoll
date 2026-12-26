@@ -42,7 +42,7 @@ Knoll does not see these jobs:
 - **A den clone from another node.** Only the node of the source den has the job. An update of the target node does not wait, and the clone fails. Start the clone again.
 - **The jobs of other Knoll services on the machine.** A system install restarts each service that runs its binary. The update looks only at the jobs of the Knoll that runs it.
 
-The download of an update is a node job (`Download Knoll 0.3.0`). It shows in the **Jobs** panel and in `knoll job ls`. A cancel of the job stops the download, and the update shows as available again. The job has no **Retry**: select **Update now** or **Upgrade** to start the update again.
+The download of an update is a node job (`Download Knoll 0.3.0`). It shows in the **Jobs** panel and in `knoll job ls`. A cancel of the job stops the download, and the update shows as available again. When the updater runs already, a cancel does not stop it: the job shows as canceled, but the update goes on to its end. The **Updates** card shows its steps and its result, and **Update now** works again after that. The job has no **Retry**: select **Update now** or **Upgrade** to start the update again.
 
 **Den images.** A new version can need new den images. The images of the older version show as **Outdated** and stay usable. The setting **Image updates** (`image_update_mode`: `auto`, `ask` default, `off`) decides if Knoll queues the new images after the update. See [Runtimes](runtimes.md#image-updates).
 
@@ -86,13 +86,40 @@ Every installation installs through the same updater: the `knoll` binary of the 
 4. The desktop app quits. The updater waits until it has quit. A server keeps running while the updater installs.
 5. The updater keeps a copy of the old version (`~/.knoll/updates/backup/`, or `.Knoll.app.previous` next to the app), installs the new version and checks its files.
 6. It starts the new version (a server restarts itself) and waits until the local API answers with the new version (2 minutes).
-7. When the new version does not answer, it puts the copy back and starts the old version. A `.deb` and the Windows setup cannot go back.
+7. When the new version does not answer, it stops it, puts the copy back and starts the old version. On macOS and Linux, it kills a new version that does not stop in 15 seconds. A `.deb` and the Windows setup cannot go back. After a failed update of `knoll serve` in a terminal, the old version runs in the background (see [The old version in the background](#the-old-version-in-the-background)).
 
-The updater writes each step, the last output lines and the result to the run file. One updater runs at a time (`updates/run/updater.lock` with its pid. The lock of a process that ended does not count). It logs to `~/.knoll/logs/updater.log`.
+When the install of a server fails before step 6, the updater puts the old files back and does not touch the server: it still runs the old version, in its terminal or its service. When that server ended, the updater starts nothing. The result tells you to start it again.
+
+The updater writes each step, the last output lines and the result to the run file. One updater runs at a time. It holds a lock of the operating system on `updates/run/updater.flock`, and the lock ends with its process. Do not remove this file while an update runs. The home folder must be on a disk that has file locks, else the update does not start. `knoll update` then shows the error with the name of the file. **Update now** says that the updater did not start and names `updater.log`, which has the error. `updates/run/updater.lock` has the pid of the updater. Knoll 0.3.2 and older know only this file, so the updater also looks at it. It logs to `~/.knoll/logs/updater.log`.
 
 On macOS a small window shows the steps while the app is closed, and closes 4 seconds after the end. The active step has a spinner. A download step shows its sizes, its speed and the time left, for example "Download v0.3.1 — 23.4 of 52.2 MB · 6.1 MB/s · 0:05 left", and the bar shows the percent. While a step has no percent (`brew update`, the install), a part of the bar slides from end to end. The text uses the label colors of macOS, in light and dark mode. The window asks for the focus when it opens, and one more time when Knoll has quit. It stays above the windows of other apps until it closes. The window comes from the updater of the new version.
 
 The new process reads the run file. The **Updates** card shows the steps and the result ("Updated to v0.3.1", or "Update failed, back on v0.3.0: <reason>"), a toast shows the result once, and the **Jobs** panel shows the finished job with the same id. When the updater exits, the new process removes the updater binaries (`updates/run/<id>/`). A UI that is open during the restart connects again and shows the steps it missed. When the updater stopped before its end, the next start ends the run: the version that runs tells the result. Auto mode does not try a version again after it failed. **Update now** does. A remote upgrade of a node uses the same updater on the node, and the node shows the result as the job result.
+
+### A stop of the server during its update
+
+When you stop a `knoll serve` in a terminal (Ctrl-C or SIGTERM) while the updater works, the update goes on, but the updater does not start Knoll. The terminal tells you this. The new version stays on the disk, and the result says "Installed v0.3.1: it starts the next time you run knoll serve". You can start `knoll serve` again at once: the result then says which version runs. If it is the old version, restart it to use the new one. A start before the install ends can make the update fail. Then the old version runs, and **Update now** tries again.
+
+- The server leaves the file `updates/run/<id>/stopped` for the updater. A Knoll of 0.3.2 or older does not leave it: the updater then waits for the new version, goes back, and starts the old version in the background.
+- On Windows, this works until the server restarts into the new version. After that, a stop counts as a new version that does not answer.
+- When you stop a service, its service manager decides what starts.
+- The updater then does not check that the new version answers, and it keeps no copy of the old version. If the new version does not start, install the old one again, for example with `knoll update --version 0.3.0`.
+
+### The old version in the background
+
+The updater has no terminal. So when the update of a `knoll serve` in a terminal fails, it cannot start the old version in that terminal again. The old version then runs in the background: Ctrl-C does not stop it, and it stays after you close the terminal. This does not apply to a service or to the desktop app. They start again as before.
+
+- **Where you see it.** The result of the update in **Settings**, **Updates** and in the job ends with "v0.3.1 now runs in the background (process 4744)". The log of the run and `~/.knoll/logs/updater.log` have the command that stops it. The updater names a process only when it is the Knoll that answers. On macOS and Linux, the `knoll serve` in the terminal tells it before it ends, but not when the new version crashed or hangs. On Windows, the terminal does not tell it.
+- **To go back to the terminal**, stop the background process, then start `knoll serve` again:
+
+  ```sh
+  kill 4744                  # macOS and Linux: the process id from the result
+  taskkill /F /PID 4744      # Windows
+  ```
+
+- **If you start `knoll serve` while a Knoll of the same home runs**, the port is in use. The error names the process id of that Knoll and the command that stops it, when that Knoll is newer than 0.3.2. For an older one, look at the result of the update.
+
+Dens keep running in each case.
 
 ### Who runs the updater
 

@@ -195,7 +195,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	s, err := server.Start(cmd.Context(), cfg)
 	if err != nil {
-		return err
+		goesBackNotice(cmd.ErrOrStderr(), cfg.Home, true)
+		return portHint(cmd.Context(), cfg.Home, cfg.Listen, err)
 	}
 	out := cmd.OutOrStdout()
 	say(out, "Knoll %s is running at %s\n", buildinfo.Version, s.LocalURL())
@@ -209,9 +210,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	sayln(out, "Open the UI: knoll ui --open")
 	select {
 	case <-cmd.Context().Done():
-		sayln(out, "Stopping")
-		return s.Close()
 	case l := <-restart:
+		if cmd.Context().Err() != nil {
+			break // both came: the stop wins
+		}
 		sayln(out, "Restarting into the new version")
 		if err := s.Close(); err != nil {
 			sayln(cmd.ErrOrStderr(), "knoll: close:", err)
@@ -219,15 +221,66 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if service != "" {
 			return restartService(svcRestart)
 		}
-		return execLaunch(l)
+		if cmd.Context().Err() == nil {
+			return execLaunch(l)
+		}
 	}
+	sayln(out, "Stopping")
+	stopNotice(cmd.ErrOrStderr(), cfg.Home)
+	return s.Close() // a second Close does nothing
+}
+
+// stopNotice tells the user of a `knoll serve` in a terminal what its update does after this stop, and tells the updater
+// when the user stops the server.
+func stopNotice(w io.Writer, home string) {
+	if goesBackNotice(w, home, false) {
+		return
+	}
+	switch f, err := update.UserStops(home, os.Getpid()); {
+	case f == nil:
+	case err != nil:
+		say(w, "The update to v%s goes on, and it can start Knoll in the background: the updater does not know of this stop (%v)\n", f.Run.To, err)
+	default:
+		say(w, "The update to v%s goes on, but it does not start Knoll. To use Knoll again, run knoll serve.\n", f.Run.To)
+		say(w, "The log of the update is %s\n", update.UpdaterLog(home))
+	}
+}
+
+// goesBackNotice tells the user of a `knoll serve` in a terminal that it ends because its update failed, and that the
+// old version goes on in the background. failed: this server did not start. It reports whether that is so.
+func goesBackNotice(w io.Writer, home string, failed bool) bool {
+	f := update.GoesBack(home, os.Getpid(), failed)
+	if f == nil {
+		return false
+	}
+	say(w, "The update to v%s failed. Knoll goes back to v%s, which then runs in the background, not in this terminal.\n", f.Run.To, f.Run.From)
+	say(w, "To find its process id, run knoll ui --open and select Settings, Updates, or read %s\n", update.UpdaterLog(home))
+	return true
+}
+
+// portHint adds the process id of the Knoll of home that answers at listen to err, when err is about a port in use: it
+// can run in the background after a failed update. The id comes from that Knoll. One of 0.3.2 or older does not tell it.
+func portHint(ctx context.Context, home, listen string, err error) error {
+	if !server.AddrInUse(err) {
+		return err
+	}
+	token, terr := server.ReadLocalToken(home)
+	if terr != nil {
+		return err
+	}
+	api := &localAPI{url: server.LocalURLFor(listen), token: token, http: &http.Client{Timeout: 2 * time.Second}}
+	var me model.Me
+	if api.do(ctx, http.MethodGet, "/api/v1/me", nil, &me) != nil || me.PID <= 0 {
+		return err
+	}
+	return fmt.Errorf("%w. Knoll %s runs there with the process id %d. If it runs in the background, stop it with: %s", err, me.Version, me.PID, update.StopCommand(me.PID))
 }
 
 // restartService ends `knoll serve` under a service manager, which then
 // starts the new binary.
 func restartService(r update.ServiceRestart) error {
 	if len(r.Command) > 0 {
-		if err := update.StartDetached(update.Launch{Path: r.Command[0], Args: r.Command[1:]}); err != nil {
+		if _, err := update.StartDetached(update.Launch{Path: r.Command[0], Args: r.Command[1:]}); err != nil {
 			return fmt.Errorf("restart the service: %w", err)
 		}
 		time.Sleep(30 * time.Second) // the command stops this process

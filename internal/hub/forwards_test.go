@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,7 +73,7 @@ func TestHubInstanceAndStop(t *testing.T) {
 		e := &env{t: t, hub: testServer(t, h), h: h}
 		for range 2 {
 			var me model.Me
-			if code, body := e.do("GET", "/api/v1/me", nil, &me); code != 200 || me.Instance == "" {
+			if code, body := e.do("GET", "/api/v1/me", nil, &me); code != 200 || me.Instance == "" || me.PID != os.Getpid() {
 				t.Fatalf("me: %d %s", code, body)
 			}
 			seen[me.Instance] = true

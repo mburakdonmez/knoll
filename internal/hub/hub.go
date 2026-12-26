@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -565,7 +566,7 @@ func serveLocal(w http.ResponseWriter, r *http.Request, h http.Handler, rest str
 }
 
 func (h *Hub) handleMe(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, model.Me{Context: "local", Version: buildinfo.Version, APIFeatures: model.HubFeatures(), Instance: h.instance})
+	writeJSON(w, http.StatusOK, model.Me{Context: "local", Version: buildinfo.Version, APIFeatures: model.HubFeatures(), Instance: h.instance, PID: os.Getpid()})
 }
 
 func nonNilLinks(l []model.NodeLink) []model.NodeLink {

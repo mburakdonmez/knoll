@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
@@ -200,43 +201,156 @@ func PruneRuns(home string) {
 	}
 }
 
+// StopCommand is the command that stops the background process pid on this system.
+func StopCommand(pid int) string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("taskkill /F /PID %d", pid) // a process without a window or a console ends only with /F
+	}
+	return fmt.Sprintf("kill %d", pid)
+}
+
+// terminalRun is the run that updates the `knoll serve` of process pid now; else nil. A service has no such run: its
+// service manager stops it and starts it again.
+func terminalRun(home string, pid int) *RunFile {
+	runs := ListRuns(home)
+	if len(runs) == 0 {
+		return nil
+	}
+	f := runs[0]
+	r := f.Request
+	if f.Run.State != model.UpdateRunRunning || r.Start != StartServer || r.PID != pid || len(r.Service) > 0 {
+		return nil
+	}
+	return f
+}
+
+// stopMark is the file that a `knoll serve` leaves for the updater of run id when the user stops it.
+func stopMark(home, id string) string { return filepath.Join(UpdaterDir(home, id), "stopped") }
+
+// UserStops tells the updater of the `knoll serve` of process pid that the user stops this server: the updater then
+// starts no Knoll. It returns the run, or nil when no update of this server runs. Call GoesBack before it: an updater
+// that goes back stops the server too.
+func UserStops(home string, pid int) (*RunFile, error) {
+	f := terminalRun(home, pid)
+	if f == nil {
+		return nil, nil
+	}
+	p := stopMark(home, f.Run.ID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return f, err
+	}
+	return f, os.WriteFile(p, nil, 0o600)
+}
+
+// GoesBack is the run whose updater puts the old version back in place of the `knoll serve` of process pid, and starts
+// it in the background; else nil. failed: this server is the new version and did not start. Else something stops it.
+func GoesBack(home string, pid int, failed bool) *RunFile {
+	f := terminalRun(home, pid)
+	if f == nil {
+		return nil
+	}
+	if failed && f.RestartAt != nil && hasBackup(f.Request) {
+		return f
+	}
+	for _, s := range f.Run.Progress.Steps {
+		if s.ID == StepStartOld && s.State == model.StepActive {
+			return f
+		}
+	}
+	return nil
+}
+
 // ErrUpdaterRuns is a second updater while one runs.
 var ErrUpdaterRuns = errors.New("an update of Knoll runs already")
 
+// lockPath is the pid file of the updater that holds the lock. The managers read it, and it is the only lock that Knoll
+// 0.3.2 and older know.
 func lockPath(home string) string { return filepath.Join(RunDir(home), "updater.lock") }
 
-// LockUpdater takes the updater lock of home for pid: one updater at a time. A lock
-// whose process no longer runs is stale and taken over. It returns the release func.
+// osLockPath is the file whose lock of the operating system decides which updater runs. Nothing removes it.
+func osLockPath(home string) string { return filepath.Join(RunDir(home), "updater.flock") }
+
+// LockUpdater takes the updater lock of home for pid: one updater at a time. The lock is the one of the operating
+// system on osLockPath, so it ends with its process. The holder writes pid to lockPath. It returns the release func.
 func LockUpdater(home string, pid int) (func(), error) {
 	if err := os.MkdirAll(RunDir(home), 0o700); err != nil {
 		return nil, err
 	}
-	p := lockPath(home)
-	for range 3 {
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, werr := f.WriteString(strconv.Itoa(pid))
-			cerr := f.Close()
-			if werr != nil || cerr != nil {
-				os.Remove(p)
-				return nil, errors.Join(werr, cerr)
-			}
-			return func() {
-				if holder, _ := LockHolder(home); holder == pid {
-					os.Remove(p)
-				}
-			}, nil
+	unlock, err := configfile.TryLock(osLockPath(home))
+	if errors.Is(err, configfile.ErrLocked) {
+		if holder, err := LockHolder(home); err == nil && holder > 0 {
+			return nil, updaterRuns(holder)
 		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		holder, err := LockHolder(home)
-		if err == nil && holder > 0 && ProcessAlive(holder) {
-			return nil, fmt.Errorf("%w (process %d)", ErrUpdaterRuns, holder)
-		}
-		os.Remove(p) // stale: its process is gone, or the file is empty or bad
+		return nil, ErrUpdaterRuns
 	}
-	return nil, ErrUpdaterRuns
+	if err != nil {
+		return nil, fmt.Errorf("the update does not run, because Knoll cannot lock %s: %w", osLockPath(home), err)
+	}
+	if err := writeHolder(home, pid); err != nil {
+		unlock()
+		return nil, err
+	}
+	return func() {
+		if holder, _ := LockHolder(home); holder == pid {
+			whenNotRead(func() error { return os.Remove(lockPath(home)) })
+		}
+		unlock()
+	}, nil
+}
+
+func updaterRuns(pid int) error { return fmt.Errorf("%w (process %d)", ErrUpdaterRuns, pid) }
+
+// writeHolder writes pid to lockPath, in one step, or returns ErrUpdaterRuns when an updater of Knoll 0.3.2 or older
+// runs. The caller holds the lock of the operating system.
+func writeHolder(home string, pid int) error {
+	tmp, err := os.CreateTemp(RunDir(home), ".updater.lock.*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // after an error
+	tmp.Chmod(0o644)            // the file of an updater that ran as root stays readable for the user
+	_, err = tmp.WriteString(strconv.Itoa(pid))
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	if err := olderUpdater(home, pid); err != nil { // directly before the rename
+		return err
+	}
+	return whenNotRead(func() error { return os.Rename(tmp.Name(), lockPath(home)) })
+}
+
+// newLockFile is how long an empty lockPath can be the one of an older updater, which writes its pid after it makes the
+// file. It is shorter than lockWait.
+const newLockFile = 2 * time.Second
+
+// olderUpdater is ErrUpdaterRuns when lockPath is the one of an updater of Knoll 0.3.2 or older that runs. The caller
+// holds the lock of the operating system, so no newer updater runs.
+func olderUpdater(home string, pid int) error {
+	holder, err := LockHolder(home)
+	if _, bad := errors.AsType[*strconv.NumError](err); bad {
+		fi, err := os.Stat(lockPath(home))
+		if err == nil && time.Since(fi.ModTime()).Abs() < newLockFile {
+			return ErrUpdaterRuns
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if holder != pid && ProcessAlive(holder) {
+		return updaterRuns(holder)
+	}
+	return nil
+}
+
+// whenNotRead runs op on lockPath. On Windows, op fails while another process reads the file: then it tries again.
+func whenNotRead(op func() error) error {
+	err := op()
+	for i := 0; err != nil && runtime.GOOS == "windows" && i < 10; i++ {
+		time.Sleep(20 * time.Millisecond)
+		err = op()
+	}
+	return err
 }
 
 // LockHolder is the pid in the updater lock of home; 0 without a lock.

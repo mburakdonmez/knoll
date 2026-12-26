@@ -501,7 +501,7 @@ func (s *pkgSetup) config() Config {
 		Root:      s.root,
 		StartUpdater: inProcess(s.home, func() UpdaterSys {
 			sys := fakeSys(s.run.run, s.health)
-			sys.Start = func(l Launch) error { s.launch(l); return nil }
+			sys.Start = func(l Launch) (int, error) { s.launch(l); return 0, nil }
 			sys.DebSystem = s.debSys
 			sys.Root = s.root
 			return sys
@@ -605,7 +605,7 @@ func TestHomebrewFormulaRollbackStartsTheOptLink(t *testing.T) {
 		}
 		return "", errors.New("connection refused")
 	})
-	sys.Start = func(l Launch) error { s.launch(l); return nil }
+	sys.Start = func(l Launch) (int, error) { s.launch(l); return 0, nil }
 	u := &Updater{Home: s.home, Req: r, Sys: sys}
 	u.Run(context.Background())
 	f, _ := ReadRun(s.home, r.ID)

@@ -2,8 +2,10 @@ package configfile
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -76,4 +78,28 @@ func TestNullFile(t *testing.T) {
 	if ok, err := Get(home, "a", &a); !ok || err != nil || a != 1 {
 		t.Fatalf("a = %d, %v, %v", a, ok, err)
 	}
+}
+
+// Two open files of one process exclude each other too, and the lock needs no write access to the file.
+func TestTryLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.flock")
+	unlock, err := TryLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TryLock(path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("a second lock: %v", err)
+	}
+	unlock()
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err = TryLock(path)
+	if err != nil {
+		t.Fatalf("a file without write access: %v", err)
+	}
+	if _, err := TryLock(path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("a second lock without write access: %v", err)
+	}
+	unlock()
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,12 +20,13 @@ import (
 type UpdaterSys struct {
 	Run     Runner   // brew, codesign, ditto, xattr, open, systemctl, launchctl, dpkg
 	Environ []string // nil: os.Environ()
-	Start   func(Launch) error
+	Start   func(Launch) (pid int, err error)
 	WaitPID func(pid int, timeout time.Duration) bool
 	Alive   func(pid int) bool
 	Stop    func(pid int) error
-	// Health is the version the local API of the new process reports (GET /api/v1/me).
-	Health func(ctx context.Context) (string, error)
+	Kill    func(pid int) error
+	// Health is what the local API of the Knoll that runs answers (GET /api/v1/me): its version, and after 0.3.2 its process id.
+	Health func(ctx context.Context) (model.Me, error)
 	Now    func() time.Time
 	Poll   time.Duration // health poll interval (default 500ms)
 	// DebSystem finds the root helper and the legacy ways to install a .deb (default: through Root).
@@ -53,6 +55,9 @@ func (s *UpdaterSys) defaults() {
 	}
 	if s.Stop == nil {
 		s.Stop = StopProcess
+	}
+	if s.Kill == nil {
+		s.Kill = KillProcess
 	}
 	if s.Now == nil {
 		s.Now = time.Now
@@ -106,6 +111,12 @@ type Updater struct {
 	unitsRestarted bool
 	// restartAsked: the server was asked to restart into the new version (StartServer).
 	restartAsked bool
+	// left: the user stopped the server, so the updater started none.
+	left bool
+	// background is the process of the old server that runs in the background after a way back; 0 when none.
+	background int
+	// stuck is a server that did not end; 0 when none.
+	stuck int
 }
 
 // NewRunFile is the first state of a run: every step pending.
@@ -350,6 +361,13 @@ func (u *Updater) end(id, state string) {
 	}
 	u.mu.Unlock()
 	u.write(true)
+}
+
+// dropStep removes step id: it has nothing to do.
+func (u *Updater) dropStep(id string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.f.Run.Progress.Steps = slices.DeleteFunc(u.f.Run.Progress.Steps, func(s model.ProgressStep) bool { return s.ID == id })
 }
 
 // addSteps appends the rollback steps.
@@ -634,6 +652,9 @@ func (u *Updater) startNew(ctx context.Context) error {
 			return fmt.Errorf("start v%s: %w", r.To, err)
 		}
 	case StartServer:
+		if u.userStopped() {
+			return nil
+		}
 		now := u.Sys.Now().UTC()
 		u.mu.Lock()
 		u.f.RestartAt = &now
@@ -642,7 +663,62 @@ func (u *Updater) startNew(ctx context.Context) error {
 		u.note("Asking the server (process %d) to restart into v%s", r.PID, r.To)
 		u.write(true)
 	}
-	return u.waitHealthy(ctx, u.to)
+	_, err := u.waitHealthy(ctx, u.to)
+	return err
+}
+
+// userStopped reports whether the user stopped the `knoll serve` that this run updates. Then the user wants no Knoll now,
+// and the updater starts none.
+func (u *Updater) userStopped() bool {
+	if _, err := os.Stat(stopMark(u.Home, u.Req.ID)); err != nil {
+		return false
+	}
+	if !u.left {
+		u.left = true
+		u.note("The user stopped knoll serve: the updater does not start Knoll")
+	}
+	return true
+}
+
+// serverStop is how long a server has to end.
+const serverStop = 15 * time.Second
+
+// answering is the version of the Knoll that answers after the server of this run ended; the zero value when none does.
+// The user can start a new one at once, so it looks some times.
+func (u *Updater) answering(ctx context.Context) (v Version, ok bool) {
+	if !u.Sys.WaitPID(u.Req.PID, serverStop) {
+		u.stuck = u.Req.PID
+	}
+	for i := range 6 {
+		if i > 0 {
+			time.Sleep(u.Sys.Poll)
+		}
+		if me, err := u.health(ctx); err == nil {
+			return ParseVersion(me.Version)
+		}
+	}
+	return Version{}, false
+}
+
+// serverLeft says what runs after a failed update whose updater left the server alone: it did not ask for a restart, or
+// the user stopped the server.
+func (u *Updater) serverLeft(ctx context.Context) string {
+	r := u.Req
+	if !u.userStopped() && u.Sys.Alive(r.PID) {
+		if !u.changed {
+			return ""
+		}
+		u.note("The server (process %d) did not restart: it still runs v%s", r.PID, r.From)
+		return ". Knoll still runs v" + r.From
+	}
+	switch v, ok := u.answering(ctx); {
+	case !ok:
+		return ". No Knoll answers: start it again"
+	case v == u.from:
+		return ". Knoll still runs v" + r.From
+	default:
+		return ". Knoll still runs v" + v.String() + ": restart it"
+	}
 }
 
 func (u *Updater) startApp(ctx context.Context) error {
@@ -652,13 +728,24 @@ func (u *Updater) startApp(ctx context.Context) error {
 		// open returns when Launch Services started the app.
 		return runTail(ctx, u.Sys.Run, Command{Path: l.Path, Args: l.Args, Env: l.Env}, u.line)
 	}
-	return u.Sys.Start(l)
+	_, err := u.Sys.Start(l)
+	return err
 }
 
-// waitHealthy waits until the local API answers with version v.
-func (u *Updater) waitHealthy(ctx context.Context, v Version) error {
+// health is one look at the local API.
+func (u *Updater) health(ctx context.Context) (model.Me, error) {
 	if u.Sys.Health == nil {
-		return errors.New("no health check")
+		return model.Me{}, errors.New("no health check")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return u.Sys.Health(ctx)
+}
+
+// waitHealthy waits until the local API answers with version v, or until the user stops the server.
+func (u *Updater) waitHealthy(ctx context.Context, v Version) (model.Me, error) {
+	if u.Sys.Health == nil {
+		return u.health(ctx)
 	}
 	timeout := u.Req.HealthTimeout
 	if timeout <= 0 {
@@ -667,25 +754,24 @@ func (u *Updater) waitHealthy(ctx context.Context, v Version) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	last := ""
-	for {
-		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
-		got, err := u.Sys.Health(hctx)
-		hcancel()
+	for !u.userStopped() {
+		me, err := u.health(ctx)
 		if err == nil {
-			if gv, ok := ParseVersion(got); ok && gv == v {
+			if gv, ok := ParseVersion(me.Version); ok && gv == v {
 				u.note("v%s answers", v)
-				return nil
+				return me, nil
 			}
-			last = fmt.Sprintf("it reports %s", got)
+			last = fmt.Sprintf("it reports %s", me.Version)
 		} else {
 			last = err.Error()
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("v%s did not answer within %s (%s)", v, timeout.Round(time.Second), last)
+			return model.Me{}, fmt.Errorf("v%s did not answer within %s (%s)", v, timeout.Round(time.Second), last)
 		case <-time.After(u.Sys.Poll):
 		}
 	}
+	return model.Me{}, nil
 }
 
 // finish writes the result: success, a rollback, or a failure.
@@ -699,6 +785,15 @@ func (u *Updater) finish(err error) {
 		result = "Installed v" + r.To + ": it starts the next time you open Knoll"
 	case err == nil && r.Start == StartNone && r.PID > 0:
 		result = "Installed v" + r.To + ": restart Knoll to use it"
+	case err == nil && u.left:
+		if v, ok := u.answering(ctx); ok && v == u.to {
+			break // the user started it again
+		} else if ok {
+			result = "Installed v" + r.To + ": restart Knoll to use it"
+		} else {
+			result = "Installed v" + r.To + ": it starts the next time you run knoll serve"
+		}
+		u.dropStep(StepStart)
 	case err != nil:
 		u.failStep()
 		errText = err.Error()
@@ -711,6 +806,9 @@ func (u *Updater) finish(err error) {
 				errText += "\nrollback: " + rerr.Error()
 			} else {
 				state, result = model.UpdateRunRolledBack, "Update failed, back on v"+r.From+": "+reason
+				if u.background > 0 {
+					result += fmt.Sprintf(". v%s now runs in the background (process %d)", r.From, u.background)
+				}
 			}
 			if r.Method == model.UpdateMethodHomebrew {
 				command = u.plan().Command("")
@@ -727,6 +825,12 @@ func (u *Updater) finish(err error) {
 				}
 			}
 		}
+		if r.Start == StartServer && (!u.restartAsked || u.left) {
+			result += u.serverLeft(ctx)
+		}
+	}
+	if u.stuck > 0 {
+		result += fmt.Sprintf(". The server (process %d) did not end", u.stuck)
 	}
 	if state == model.UpdateRunSucceeded || state == model.UpdateRunRolledBack || (isSystem(r) && !u.changed) {
 		u.removeBackup()
@@ -788,14 +892,15 @@ func brewNote(listed, from, to string, back bool) string {
 	return "Homebrew lists v" + listed + ". To try again"
 }
 
-// rollback puts the kept copy back and starts the old version again.
+// rollback puts the kept copy back and starts the old version again. A server that was not asked to restart stays as it is.
 func (u *Updater) rollback(ctx context.Context) error {
 	r := u.Req
+	start := starts(r) && (r.Start != StartServer || u.restartAsked)
 	steps := []model.ProgressStep{{ID: StepRestore, Label: "Restore v" + r.From, State: model.StepPending}}
 	if u.unitsRestarted {
 		steps = append(steps, model.ProgressStep{ID: StepServicesOld, Label: "Restart " + unitNames(r.Root.Units) + " on v" + r.From, State: model.StepPending})
 	}
-	if starts(r) {
+	if start {
 		steps = append(steps, model.ProgressStep{ID: StepStartOld, Label: "Start v" + r.From, State: model.StepPending})
 	}
 	u.addSteps(steps...)
@@ -820,7 +925,7 @@ func (u *Updater) rollback(ctx context.Context) error {
 		}
 		u.end(StepServicesOld, model.StepDone)
 	}
-	if !starts(r) {
+	if !start {
 		return nil
 	}
 	u.begin(StepStartOld, -1)
@@ -841,10 +946,6 @@ func (u *Updater) startOld(ctx context.Context) error {
 			return fmt.Errorf("start v%s: %w", r.From, err)
 		}
 	case StartServer:
-		if isSystem(r) && !u.restartAsked {
-			u.note("The server still runs v%s: it did not restart", r.From)
-			break
-		}
 		if len(r.Service) > 0 {
 			u.note("Restarting the service: %s", strings.Join(r.Service, " "))
 			if err := runTail(ctx, u.Sys.Run, Command{Path: r.Service[0], Args: r.Service[1:]}, u.line); err != nil {
@@ -856,7 +957,23 @@ func (u *Updater) startOld(ctx context.Context) error {
 		if r.PID > 0 && u.Sys.Alive(r.PID) {
 			u.note("Stopping the new server (process %d)", r.PID)
 			u.Sys.Stop(r.PID)
-			u.Sys.WaitPID(r.PID, 15*time.Second)
+			if !u.Sys.WaitPID(r.PID, serverStop) { // it can hold the port, and then no Knoll answers
+				u.note("The new server did not end in %s: killing it", serverStop)
+				u.Sys.Kill(r.PID)
+				if !u.Sys.WaitPID(r.PID, serverStop) {
+					u.stuck = r.PID
+				}
+			}
+		}
+		if u.userStopped() { // the server ended, so its mark is there now
+			u.dropStep(StepStartOld)
+			return nil
+		}
+		if me, err := u.health(ctx); err == nil {
+			if v, ok := ParseVersion(me.Version); ok && v == u.from {
+				u.note("v%s answers: the user started it again", r.From)
+				return nil
+			}
 		}
 		// A formula starts from its opt link: brew removed the keg of the old version, and the
 		// restore put the old binary into the keg of the new one.
@@ -865,9 +982,24 @@ func (u *Updater) startOld(ctx context.Context) error {
 			path = r.Brew.FormulaBin()
 		}
 		u.note("Starting v%s in the background: %s", r.From, path)
-		if err := u.Sys.Start(Launch{Path: path, Args: r.Args}); err != nil {
+		pid, err := u.Sys.Start(Launch{Path: path, Args: r.Args})
+		if err != nil {
 			return fmt.Errorf("start v%s: %w", r.From, err)
 		}
+		if pid > 0 {
+			u.note("Started v%s as process %d", r.From, pid)
+		}
+		me, err := u.waitHealthy(ctx, u.from)
+		if err != nil {
+			return err
+		}
+		// Another Knoll can have the port: then this process ends. Knoll 0.3.2 and older do not tell their process id.
+		if pid > 0 && (me.PID == pid || me.PID == 0 && !u.Sys.WaitPID(pid, 3*time.Second)) {
+			u.background = pid
+			u.note("v%s runs in the background with the process id %d. To stop it, run: %s", r.From, pid, StopCommand(pid))
+		}
+		return nil
 	}
-	return u.waitHealthy(ctx, u.from)
+	_, err := u.waitHealthy(ctx, u.from)
+	return err
 }
