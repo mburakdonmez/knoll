@@ -81,6 +81,8 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
       - run: go test ./desktop/internal/...
+      # The updater lock is a lock of the operating system (LockFileEx on Windows).
+      - run: go test -run Lock ./internal/configfile ./internal/update
 
   # install.sh and install.ps1 as a user runs them: curl | sh and irm | iex, without admin rights,
   # from the newest release on GitHub without a token (docs/releasing.md, Installer tests). While

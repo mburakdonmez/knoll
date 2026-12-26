@@ -61,7 +61,7 @@ flowchart LR
 | `deploy/` , `docs/self-hosting.md` | deploy | Server image, compose files (relay only, all-in-one with Docker-in-Docker + gVisor) |
 | `desktop/`, `.github/workflows/`, `Makefile` packaging targets | desktop | Desktop app for macOS, Windows, Linux, CI and releases |
 | `internal/engine/...` | engine | The builtin engine per OS (Lima VM on macOS, static Docker + runsc service on Linux, WSL2 distro on Windows) |
-| `internal/configfile` | relay | The only writer of `config.json`: `Update`, `Get`, `Set`, `Read`, `WriteAtomic` (process mutex + file lock, atomic 0600 writes, unknown keys kept) |
+| `internal/configfile` | relay | The only writer of `config.json`: `Update`, `Get`, `Set`, `Read`, `WriteAtomic` (process mutex + file lock, atomic 0600 writes, unknown keys kept). `TryLock`: a file lock that does not wait (the updater lock) |
 | `internal/authz` | authz | The pure permission engine (no I/O) |
 | `internal/secrets` | relay | Envelope encryption of team secrets, the master key stores (`file`, `keychain`, `dpapi`, `secret-service`, `systemd-creds`) and the `Manager` (see [Secrets](#secrets)) |
 | `internal/billing` | billing | Stripe checkout, portal, webhooks behind the `Provider` interface |
