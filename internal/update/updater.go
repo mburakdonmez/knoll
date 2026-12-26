@@ -19,7 +19,7 @@ import (
 type UpdaterSys struct {
 	Run     Runner   // brew, codesign, ditto, xattr, open, systemctl, launchctl, dpkg
 	Environ []string // nil: os.Environ()
-	Start   func(Launch) error
+	Start   func(Launch) (pid int, err error)
 	WaitPID func(pid int, timeout time.Duration) bool
 	Alive   func(pid int) bool
 	Stop    func(pid int) error
@@ -652,7 +652,8 @@ func (u *Updater) startApp(ctx context.Context) error {
 		// open returns when Launch Services started the app.
 		return runTail(ctx, u.Sys.Run, Command{Path: l.Path, Args: l.Args, Env: l.Env}, u.line)
 	}
-	return u.Sys.Start(l)
+	_, err := u.Sys.Start(l)
+	return err
 }
 
 // waitHealthy waits until the local API answers with version v.
@@ -711,6 +712,9 @@ func (u *Updater) finish(err error) {
 				errText += "\nrollback: " + rerr.Error()
 			} else {
 				state, result = model.UpdateRunRolledBack, "Update failed, back on v"+r.From+": "+reason
+				if pid := u.f.ServerPID; pid > 0 && u.Sys.Alive(pid) {
+					result += fmt.Sprintf(". v%s now runs in the background (process %d)", r.From, pid)
+				}
 			}
 			if r.Method == model.UpdateMethodHomebrew {
 				command = u.plan().Command("")
@@ -865,8 +869,15 @@ func (u *Updater) startOld(ctx context.Context) error {
 			path = r.Brew.FormulaBin()
 		}
 		u.note("Starting v%s in the background: %s", r.From, path)
-		if err := u.Sys.Start(Launch{Path: path, Args: r.Args}); err != nil {
+		pid, err := u.Sys.Start(Launch{Path: path, Args: r.Args})
+		if err != nil {
 			return fmt.Errorf("start v%s: %w", r.From, err)
+		}
+		if pid > 0 {
+			u.mu.Lock()
+			u.f.ServerPID = pid
+			u.mu.Unlock()
+			u.note("v%s has the process id %d. To stop it, run: %s", r.From, pid, StopCommand(pid))
 		}
 	}
 	return u.waitHealthy(ctx, u.from)

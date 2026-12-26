@@ -18,7 +18,8 @@ import (
 // its process group or its terminal does not stop it, and it never stays a zombie of this process.
 func TestStartDetachedNewSession(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	if err := StartDetached(Launch{Path: "/bin/sh", Args: []string{"-c", "echo $$ > " + pidFile + "; sleep 5"}}); err != nil {
+	got, err := StartDetached(Launch{Path: "/bin/sh", Args: []string{"-c", "echo $$ > " + pidFile + "; sleep 5"}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	var pid int
@@ -27,6 +28,9 @@ func TestStartDetachedNewSession(t *testing.T) {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 		return pid > 0
 	})
+	if got != pid {
+		t.Fatalf("StartDetached gives process %d, the program is %d", got, pid)
+	}
 	sid, err := unix.Getsid(pid)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +45,7 @@ func TestStartDetachedNewSession(t *testing.T) {
 	if !WaitPID(pid, 5*time.Second) {
 		t.Fatal("the process stays after the kill (a zombie of this process?)")
 	}
-	if err := StartDetached(Launch{Path: "/no/such/program"}); err == nil {
+	if _, err := StartDetached(Launch{Path: "/no/such/program"}); err == nil {
 		t.Fatal("no error for a missing program")
 	}
 }

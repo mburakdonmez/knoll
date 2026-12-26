@@ -38,6 +38,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - When you delete the target den of a stopped den entrance after a restart of Knoll, the entrance shows the id of that den. Before, it showed "Den  is gone" without a name.
 - Two updaters that start at the same time cannot run together any more. The updater holds a lock of the operating system. Before, a second updater could remove the new lock of the first one. The updater of the new version does this, so it works from the update to this version on (#55).
 - When you cancel the update job after the updater started, the update state follows the updater to its end. After a failure, **Settings**, **Updates** shows the reason, and **Update now** works again. A successful update restarts Knoll also after the cancel. Before, the state stayed `installing` until a restart of Knoll, and the updater put the old version back, because nothing answered its restart request. This works from the first update after this version (#38).
+- After a failed update of `knoll serve` in a terminal, the result says that the old version runs in the background, with its process id. The log of the update has the command that stops it. This works from the update to this version on. The terminal also tells it before the server ends. When you start `knoll serve` again and its port is in use, the error names this process, from the first update after this version. See `docs/updates.md`, "The old version in the background" (#87).
 
 ## [0.3.2] - 2026-12-25
 
