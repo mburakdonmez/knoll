@@ -25,7 +25,7 @@ import (
 const reportEvery = 500 * time.Millisecond
 
 // cleanupTimeout bounds the removal of what a canceled or failed job made.
-const cleanupTimeout = 2 * time.Minute
+var cleanupTimeout = 2 * time.Minute
 
 // jobRun wraps the Run of a runner job: it ends when the runner closes, and
 // Close waits for it. A job that meets Close before fn starts ends as canceled, as a job that runs.

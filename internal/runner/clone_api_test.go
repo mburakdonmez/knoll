@@ -14,7 +14,7 @@ import (
 func TestCloneAPIGrant(t *testing.T) {
 	a := newActHarness(t)
 	cid := "0123456789ab"
-	m := model.CloneManifest{CloneID: cid, RootFS: model.RootFSDrop, HomeVolume: true,
+	m := model.CloneManifest{CloneID: cid, Source: "0123456789ab", SourceNode: "node-a", RootFS: model.RootFSDrop, HomeVolume: true,
 		Den: model.Den{Name: "x", Kind: model.KindShell, Image: images.Tag(string(model.KindShell))}}
 
 	a.hdr = http.Header{model.CloneGrantHeader: {cid}}

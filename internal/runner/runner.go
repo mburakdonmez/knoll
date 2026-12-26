@@ -120,6 +120,7 @@ type Runner struct {
 	snapshotting      map[string]cloneSnap
 	cloneRuns         map[string]*cloneRun
 	clonesIn          map[string]*cloneIn
+	cloneWhys         map[string]cloneWhy // incoming clones that ended without success
 	cloneRecovering   bool
 	cloneRecoverAgain bool
 	cloneMu           chan struct{} // one journal recovery at a time; also the phase writes of incoming clones (see lockClones)
@@ -203,7 +204,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		ctx:    rctx,
 		cancel: cancel, closeCtx: closing, stopClosing: stopClosing,
 		locks: map[string]*denLock{}, creating: map[string]*createOp{}, jobIDs: map[string]string{},
-		snapshotting: map[string]cloneSnap{}, cloneRuns: map[string]*cloneRun{}, clonesIn: map[string]*cloneIn{},
+		snapshotting: map[string]cloneSnap{}, cloneRuns: map[string]*cloneRun{}, clonesIn: map[string]*cloneIn{}, cloneWhys: map[string]cloneWhy{},
 		cloneMu: make(chan struct{}, 1),
 		conns:   map[string]*engineConn{},
 		jobs:    cfg.Jobs,

@@ -441,7 +441,7 @@ A clone is a new den with a new id. It gets the files inside and outside `/home/
 - The clone does not get **Delete when stopped** from the source. `--rm` gives it to the clone.
 - `--dry-run` prints the plan: the size of the copy, how long the source stops, the steps, and what blocks the clone with the next step. It exits with code 1 when something blocks the clone.
 
-The command follows the clone job, as `knoll job ls` shows it. Ctrl-C stops the follow, not the job. `--no-wait` returns at once. To stop the clone, cancel its job: `knoll job cancel <id> --node <source node>`. A clone that fails or is canceled leaves nothing on the target, and the source runs as before.
+The command follows the clone job, as `knoll job ls` shows it. Ctrl-C stops the follow, not the job. `--no-wait` returns at once. To stop the clone, cancel its job: `knoll job cancel <id> --node <source node>`. For a clone to another node, the target node has a job too (after 0.3.2). A cancel of one of the two jobs ends the clone. After a cancel on the target node, the job on the source node ends in about 30 seconds. When the runtime of the source den hangs, it ends after 11 minutes without data. After a cancel on the source node, the job on the target node ends when the partial clone is gone. A clone that fails or is canceled leaves nothing on the target, and the source runs as before.
 
 ### Export and import a den
 

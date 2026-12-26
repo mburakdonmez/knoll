@@ -21,7 +21,7 @@ func TestLinkGateOnEachPath(t *testing.T) {
 	archive := exportArchive(t, r, src.ID, true)
 	l1 := WithLink(ctx, "l1")
 	manifest := func(id string) model.CloneManifest {
-		return model.CloneManifest{CloneID: id, RootFS: model.RootFSDrop, HomeVolume: true,
+		return model.CloneManifest{CloneID: id, Source: "0123456789ab", SourceNode: "node-a", RootFS: model.RootFSDrop, HomeVolume: true,
 			Den: model.Den{Name: "in-" + id[10:], Kind: model.KindShell, Image: images.Tag(string(model.KindShell))}}
 	}
 	clone := func(ctx context.Context) error {

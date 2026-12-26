@@ -54,6 +54,15 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - When a new version hangs and ignores its stop, the updater on macOS and Linux kills it before it starts the old version. Before, the new version could keep the port, and no Knoll answered. This works from the update to this version on (#87).
 - Releases: a job that gets no runner, or that is skipped, stops the release before the approval request. Before, the job `dry-run` started although an installer test did not run. **Re-run failed jobs** starts the job again (#85).
 - Releases: the tags and the Homebrew tap commit have the tagger of the last release tag as their identity. Before, they had the author of the last commit, so a release from a Dependabot commit had the wrong tagger, and the next release stopped. A release that is not published also stops when its tag exists already without the release email (#86).
+- An update of a node waits for a den clone that the node receives, with the same limit of 6 hours as for its other jobs. Before, the restart ended the clone. The target node now shows the clone as a job, and you can cancel it there. While an update installs, the node refuses a new clone, and the source den runs as before. The target node needs this version: its next update after this one is the first that waits (#37).
+- A clone to another node tells why it ended when the target node canceled it, changed its settings, or got no data for 10 minutes. Before, the error could be "io: read/write on closed pipe" (#37).
+- An incoming clone that ends while the runtime makes its container leaves no container on the target node (#37).
+- A clone to another node that ends while the runtime of the target node is slow leaves no copy of the home on the source node. Before, the copy could stay until the next start of Knoll (#37).
+- When the runtime of the source den gives no data for 11 minutes while Knoll sends a clone to another node, the clone fails with this reason. Before, the job ran until you canceled it, and an update of the source node waited for it. When a runtime hangs at another step, cancel the clone (#37).
+- After a cancel on the target node, the job on the source node ends in about 30 seconds. When the runtime of the source den hangs, it ends after 11 minutes without data (#37).
+- A clone to another node does not fail with "no call and no byte for 10m0s" when the target node needs longer than 10 minutes to load or pull the image (#37).
+- A clone that finishes while the target node changes its settings stays. Before, both nodes could show it as done, and the target node then removed it (#37).
+- The calls of an incoming clone use the link of its prepare, and the target node checks the source den id and the source node id. An abort of a clone that runs already gets an error, and the clone keeps its tags (#37).
 
 ## [0.3.2] - 2026-12-25
 

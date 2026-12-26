@@ -86,7 +86,7 @@ func newRecordingID() string {
 
 // shuttingDown reports whether jobs end because the process or the runner stops.
 func (r *Runner) shuttingDown() bool {
-	return r.Closed() || r.jobs.Closed()
+	return r.closeCtx.Err() != nil || r.jobs.Closed()
 }
 
 // recordRoot is the default folder of recordings: $KNOLL_HOME/recordings.

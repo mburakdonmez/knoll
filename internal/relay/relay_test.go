@@ -292,6 +292,8 @@ type fakeNode struct {
 	app     string                          // TCP address the port tunnels reach; "": echo
 	tunnels []string                        // request URI and user of each tunnel
 	clones  map[string][]model.CloneSection // sections received per incoming clone
+
+	keepClones bool // an abort answers 409: the removal still runs
 }
 
 func newFakeNode(id string) *fakeNode {
