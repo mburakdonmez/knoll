@@ -195,7 +195,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	s, err := server.Start(cmd.Context(), cfg)
 	if err != nil {
-		return err
+		goesBackNotice(cmd.ErrOrStderr(), cfg.Home, true)
+		return backgroundHint(cmd.Context(), cfg.Home, err)
 	}
 	out := cmd.OutOrStdout()
 	say(out, "Knoll %s is running at %s\n", buildinfo.Version, s.LocalURL())
@@ -225,14 +226,39 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	sayln(out, "Stopping")
+	goesBackNotice(cmd.ErrOrStderr(), cfg.Home, false)
 	return s.Close() // a second Close does nothing
+}
+
+// goesBackNotice tells the user of a `knoll serve` in a terminal that it ends because its update failed, and that the
+// old version goes on in the background. failed: this server did not start.
+func goesBackNotice(w io.Writer, home string, failed bool) {
+	f := update.GoesBack(home, os.Getpid(), failed)
+	if f == nil {
+		return
+	}
+	say(w, "The update to v%s failed. Knoll goes back to v%s, which then runs in the background, not in this terminal.\n", f.Run.To, f.Run.From)
+	say(w, "To find its process id, run knoll ui --open and select Settings, Updates, or read %s\n", update.UpdaterLog(home))
+}
+
+// backgroundHint adds the process id of the Knoll that a failed update left in the background to err, when err is about
+// its port. The old id can belong to another program now, so the Knoll of home must answer too.
+func backgroundHint(ctx context.Context, home string, err error) error {
+	pid := update.BackgroundServer(home)
+	if pid == 0 || !server.AddrInUse(err) {
+		return err
+	}
+	if api, _ := runningServer(ctx, home); api == nil {
+		return err
+	}
+	return fmt.Errorf("%w. After a failed update, Knoll runs in the background (process %d). To stop it, run: %s", err, pid, update.StopCommand(pid))
 }
 
 // restartService ends `knoll serve` under a service manager, which then
 // starts the new binary.
 func restartService(r update.ServiceRestart) error {
 	if len(r.Command) > 0 {
-		if err := update.StartDetached(update.Launch{Path: r.Command[0], Args: r.Command[1:]}); err != nil {
+		if _, err := update.StartDetached(update.Launch{Path: r.Command[0], Args: r.Command[1:]}); err != nil {
 			return fmt.Errorf("restart the service: %w", err)
 		}
 		time.Sleep(30 * time.Second) // the command stops this process

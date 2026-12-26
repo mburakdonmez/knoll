@@ -98,7 +98,8 @@ func InstalledUpdater(exe, home, id, goos string) (string, error) {
 func LaunchUpdater(h UpdaterHost, exe, home, id, unit string) error {
 	l, systemd := UpdaterLaunch(h, exe, home, id, unit, os.Environ())
 	if !systemd {
-		return StartDetached(l)
+		_, err := StartDetached(l)
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -107,7 +108,7 @@ func LaunchUpdater(h UpdaterHost, exe, home, id, unit string) error {
 		return nil
 	}
 	// No user manager or bus after all: a child in its own session works until the service restarts.
-	if err2 := StartDetached(Launch{Path: exe, Args: UpdaterArgs(home, id)}); err2 != nil {
+	if _, err2 := StartDetached(Launch{Path: exe, Args: UpdaterArgs(home, id)}); err2 != nil {
 		return fmt.Errorf("systemd-run: %v: %s; start: %w", err, strings.TrimSpace(string(out)), err2)
 	}
 	return nil

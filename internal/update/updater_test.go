@@ -27,7 +27,7 @@ import (
 func fakeSys(run Runner, health func(context.Context) (string, error)) UpdaterSys {
 	return UpdaterSys{
 		Run: run, Environ: []string{"PATH=/usr/bin"},
-		Start:   func(Launch) error { return nil },
+		Start:   func(Launch) (int, error) { return 0, nil },
 		WaitPID: func(int, time.Duration) bool { return true },
 		Alive:   func(int) bool { return false },
 		Stop:    func(int) error { return nil },
@@ -140,13 +140,13 @@ func TestUpdaterRollsBackAnUnhealthyServer(t *testing.T) {
 		}
 		return "", errors.New("connection refused")
 	})
-	sys.Start = func(l Launch) error {
+	sys.Start = func(l Launch) (int, error) {
 		mu.Lock()
 		started = append(started, l)
 		mu.Unlock()
-		return nil
+		return 5151, nil
 	}
-	sys.Alive = func(pid int) bool { return pid == 4242 }
+	sys.Alive = func(pid int) bool { return pid == 4242 || pid == 5151 }
 	stopped := 0
 	sys.Stop = func(pid int) error { stopped = pid; return nil }
 	u := &Updater{Home: s.home, Req: r, Sys: sys}
@@ -166,6 +166,11 @@ func TestUpdaterRollsBackAnUnhealthyServer(t *testing.T) {
 	}
 	if stopped != 4242 || len(started) != 1 || started[0].Path != s.target || !slices.Equal(started[0].Args, []string{"serve"}) {
 		t.Fatalf("stopped %d, started %+v", stopped, started)
+	}
+	// The user learns that the old version runs in the background, and how to stop it.
+	if !strings.HasSuffix(f.Run.Result, "). v0.2.90 now runs in the background (process 5151)") || f.ServerPID != 5151 ||
+		!slices.ContainsFunc(f.Run.Log, func(l string) bool { return strings.HasSuffix(l, "To stop it, run: "+StopCommand(5151)) }) {
+		t.Fatalf("result %q, server %d, log %q", f.Run.Result, f.ServerPID, f.Run.Log)
 	}
 
 	// Under a service manager the rollback restarts the service.
@@ -190,6 +195,8 @@ func TestUpdaterRollsBackAnUnhealthyServer(t *testing.T) {
 	u.Run(context.Background())
 	if f, _ := ReadRun(s.home, r.ID); f.Run.State != model.UpdateRunRolledBack || !slices.Equal(fr.commands(), []string{"systemctl --user restart knoll.service"}) {
 		t.Fatalf("service rollback %+v, %q", f.Run, fr.commands())
+	} else if strings.Contains(f.Run.Result, "background") || f.ServerPID != 0 {
+		t.Fatalf("a service runs in the background: %q, server %d", f.Run.Result, f.ServerPID)
 	}
 }
 
@@ -515,7 +522,7 @@ func TestUpdaterCask(t *testing.T) {
 		}
 		f = u.RunFile()
 		if f.Run.State != model.UpdateRunRolledBack || f.Run.Command != "brew upgrade --cask knoll-test/knoll/knoll" ||
-			f.Run.PkgVersion != c.listed || !slices.Contains(f.Run.Log, c.note) {
+			f.Run.PkgVersion != c.listed || !slices.Contains(f.Run.Log, c.note) || strings.Contains(f.Run.Result, "background") {
 			t.Fatalf("%s: run %+v", c.name, f.Run)
 		}
 		if exists(backup) {

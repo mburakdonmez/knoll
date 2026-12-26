@@ -5,21 +5,29 @@ package update
 import (
 	"errors"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
 
 // StartDetached starts l in its own session through a short /bin/sh, so l is no child of this process
 // and never stays a zombie (alive for ProcessAlive) after an exec restart. l.Env nil keeps this environment.
-func StartDetached(l Launch) error {
+// pid is the process of l, not of the shell; 0 when the shell does not tell it.
+func StartDetached(l Launch) (pid int, err error) {
 	if _, err := exec.LookPath(l.Path); err != nil {
-		return err // the background start cannot report it
+		return 0, err // the background start cannot report it
 	}
-	args := append([]string{"-c", `"$0" "$@" </dev/null >/dev/null 2>&1 &`, l.Path}, l.Args...)
+	args := append([]string{"-c", `"$0" "$@" </dev/null >/dev/null 2>&1 & echo $!`, l.Path}, l.Args...)
 	cmd := exec.Command("/bin/sh", args...)
 	cmd.Env = l.Env
 	cmd.SysProcAttr = detachAttr()
-	return cmd.Run()
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, err
+	}
+	pid, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+	return pid, nil
 }
 
 func detachAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }

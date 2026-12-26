@@ -103,7 +103,9 @@ type RunFile struct {
 	UpdaterVersion string `json:"updater_version,omitempty"`
 	// RestartAt is set when the server must restart into the new version (StartServer).
 	RestartAt *time.Time `json:"restart_at,omitempty"`
-	Reported  bool       `json:"reported,omitempty"` // the new process showed the result (job, toast)
+	// ServerPID is the old `knoll serve` that the updater started in the background after a way back.
+	ServerPID int  `json:"server_pid,omitempty"`
+	Reported  bool `json:"reported,omitempty"` // the new process showed the result (job, toast)
 }
 
 var runID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -199,6 +201,47 @@ func PruneRuns(home string) {
 		os.Remove(RunPath(home, f.Run.ID))
 		os.RemoveAll(filepath.Join(RunDir(home), f.Run.ID))
 	}
+}
+
+// StopCommand is the command that stops the background process pid on this system.
+func StopCommand(pid int) string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("taskkill /F /PID %d", pid) // a process without a window or a console ends only with /F
+	}
+	return fmt.Sprintf("kill %d", pid)
+}
+
+// BackgroundServer is the process of the `knoll serve` that the last update of home started in the background, while it
+// runs; else 0.
+func BackgroundServer(home string) int {
+	if runs := ListRuns(home); len(runs) > 0 && ProcessAlive(runs[0].ServerPID) {
+		return runs[0].ServerPID
+	}
+	return 0
+}
+
+// GoesBack is the run whose updater puts the old version back in place of the `knoll serve` of process pid, and starts
+// it in the background; else nil. failed: this server is the new version and did not start. Else something stops it.
+// A service manager starts the old version of a service again, so a service has no such run.
+func GoesBack(home string, pid int, failed bool) *RunFile {
+	runs := ListRuns(home)
+	if len(runs) == 0 {
+		return nil
+	}
+	f := runs[0]
+	r := f.Request
+	if f.Run.State != model.UpdateRunRunning || r.Start != StartServer || r.PID != pid || len(r.Service) > 0 {
+		return nil
+	}
+	if failed && f.RestartAt != nil && hasBackup(r) {
+		return f
+	}
+	for _, s := range f.Run.Progress.Steps {
+		if s.ID == StepStartOld && s.State == model.StepActive {
+			return f
+		}
+	}
+	return nil
 }
 
 // ErrUpdaterRuns is a second updater while one runs.

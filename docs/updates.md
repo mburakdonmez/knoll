@@ -86,13 +86,29 @@ Every installation installs through the same updater: the `knoll` binary of the 
 4. The desktop app quits. The updater waits until it has quit. A server keeps running while the updater installs.
 5. The updater keeps a copy of the old version (`~/.knoll/updates/backup/`, or `.Knoll.app.previous` next to the app), installs the new version and checks its files.
 6. It starts the new version (a server restarts itself) and waits until the local API answers with the new version (2 minutes).
-7. When the new version does not answer, it puts the copy back and starts the old version. A `.deb` and the Windows setup cannot go back.
+7. When the new version does not answer, it puts the copy back and starts the old version. A `.deb` and the Windows setup cannot go back. After a failed update of `knoll serve` in a terminal, the old version runs in the background (see [The old version in the background](#the-old-version-in-the-background)).
 
 The updater writes each step, the last output lines and the result to the run file. One updater runs at a time. It holds a lock of the operating system on `updates/run/updater.flock`, and the lock ends with its process. Do not remove this file while an update runs. The home folder must be on a disk that has file locks, else the update does not start and the error names the file. `updates/run/updater.lock` has the pid of the updater. Knoll 0.3.2 and older know only this file, so the updater also looks at it. It logs to `~/.knoll/logs/updater.log`.
 
 On macOS a small window shows the steps while the app is closed, and closes 4 seconds after the end. The active step has a spinner. A download step shows its sizes, its speed and the time left, for example "Download v0.3.1 — 23.4 of 52.2 MB · 6.1 MB/s · 0:05 left", and the bar shows the percent. While a step has no percent (`brew update`, the install), a part of the bar slides from end to end. The text uses the label colors of macOS, in light and dark mode. The window asks for the focus when it opens, and one more time when Knoll has quit. It stays above the windows of other apps until it closes. The window comes from the updater of the new version.
 
 The new process reads the run file. The **Updates** card shows the steps and the result ("Updated to v0.3.1", or "Update failed, back on v0.3.0: <reason>"), a toast shows the result once, and the **Jobs** panel shows the finished job with the same id. When the updater exits, the new process removes the updater binaries (`updates/run/<id>/`). A UI that is open during the restart connects again and shows the steps it missed. When the updater stopped before its end, the next start ends the run: the version that runs tells the result. Auto mode does not try a version again after it failed. **Update now** does. A remote upgrade of a node uses the same updater on the node, and the node shows the result as the job result.
+
+### The old version in the background
+
+The updater has no terminal. So when the update of a `knoll serve` in a terminal fails, it cannot start the old version in that terminal again. The old version then runs in the background: Ctrl-C does not stop it, and it stays after you close the terminal. This does not apply to a service or to the desktop app. They start again as before.
+
+- **Where you see it.** The result of the update in **Settings**, **Updates** and in the job ends with "v0.3.1 now runs in the background (process 4744)". The log of the run and `~/.knoll/logs/updater.log` have the command that stops it. On macOS and Linux, the `knoll serve` in the terminal tells it before it ends, but not when the new version crashed or hangs. On Windows, the terminal shows nothing.
+- **To go back to the terminal**, stop the background process, then start `knoll serve` again:
+
+  ```sh
+  kill 4744                  # macOS and Linux: the process id from the result
+  taskkill /F /PID 4744      # Windows
+  ```
+
+- **If you start `knoll serve` while it runs**, the port is in use. The error names the process id and the command that stops it.
+
+Dens keep running in each case.
 
 ### Who runs the updater
 
