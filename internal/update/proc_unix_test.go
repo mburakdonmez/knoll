@@ -49,3 +49,33 @@ func TestStartDetachedNewSession(t *testing.T) {
 		t.Fatal("no error for a missing program")
 	}
 }
+
+// The lock files that an updater with a strict umask makes, for example one of root, can be read by the user. The pid
+// goes only into a new file.
+func TestLockFilesOfAnotherUser(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(RunDir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := home + "/other"
+	if err := os.WriteFile(other, []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, lockPath(home)+".tmp"); err != nil {
+		t.Skip(err)
+	}
+	defer unix.Umask(unix.Umask(0o077))
+	release, err := LockUpdater(home, os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, p := range []string{lockPath(home), osLockPath(home)} {
+		if fi, err := os.Lstat(p); err != nil || fi.Mode() != 0o644 {
+			t.Errorf("%s: %v, %v", p, fi.Mode(), err)
+		}
+	}
+	if b, err := os.ReadFile(other); err != nil || string(b) != "text" {
+		t.Errorf("another file has %q, %v", b, err)
+	}
+}

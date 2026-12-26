@@ -115,17 +115,17 @@ func openUpdaterLog(home string) (*slog.Logger, func(), error) {
 	return slog.New(slog.NewTextHandler(lf, nil)).With("component", "updater"), func() { lf.Close() }, nil
 }
 
-// localHealth is the version that the local API of home answers (GET /api/v1/me).
-func localHealth(home string) func(ctx context.Context) (string, error) {
+// localHealth is what the local API of home answers (GET /api/v1/me).
+func localHealth(home string) func(ctx context.Context) (model.Me, error) {
 	client := &http.Client{Timeout: 5 * time.Second}
-	return func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (me model.Me, err error) {
 		fc, err := server.ReadFileConfig(home)
 		if err != nil {
-			return "", err
+			return me, err
 		}
 		token, err := server.ReadLocalToken(home)
 		if err != nil {
-			return "", err
+			return me, err
 		}
 		listen := fc.Listen
 		if listen == "" {
@@ -133,24 +133,23 @@ func localHealth(home string) func(ctx context.Context) (string, error) {
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.LocalURLFor(listen)+"/api/v1/me", nil)
 		if err != nil {
-			return "", err
+			return me, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := client.Do(req)
 		if err != nil {
-			return "", err
+			return me, err
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("GET /api/v1/me: %s", resp.Status)
+			return me, fmt.Errorf("GET /api/v1/me: %s", resp.Status)
 		}
-		var me model.Me
 		if err := json.NewDecoder(resp.Body).Decode(&me); err != nil {
-			return "", err
+			return me, err
 		}
 		if me.Version == "" {
-			return "", errors.New("no version in /api/v1/me")
+			return me, errors.New("no version in /api/v1/me")
 		}
-		return me.Version, nil
+		return me, nil
 	}
 }

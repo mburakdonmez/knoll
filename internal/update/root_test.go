@@ -358,8 +358,11 @@ func TestSystemUpdaterRollsBackWhenTheRelayFails(t *testing.T) {
 		t.Error("the server was asked to restart")
 	}
 	states := stepStates(*f)
-	if states[StepServices] != model.StepFailed || states[StepRestore] != model.StepDone || states[StepStartOld] != model.StepDone {
+	if _, started := states[StepStartOld]; states[StepServices] != model.StepFailed || states[StepRestore] != model.StepDone || started {
 		t.Fatalf("steps %v", states)
+	}
+	if !strings.HasSuffix(f.Run.Result, ". Knoll still runs v0.2.90") {
+		t.Fatalf("result %q", f.Run.Result)
 	}
 	if _, ok := states[StepServicesOld]; !ok {
 		t.Fatalf("no restart of the relay on the old version: %v", states)
@@ -406,7 +409,7 @@ func TestSystemUpdaterFailsFastWhenTheRelayCrashes(t *testing.T) {
 	if v := s.installedVersion(t); v != "knoll version v0.2.90" {
 		t.Fatalf("installed %s", v)
 	}
-	if states := stepStates(*f); states[StepServicesOld] != model.StepDone || states[StepStartOld] != model.StepDone {
+	if states := stepStates(*f); states[StepServicesOld] != model.StepDone {
 		t.Fatalf("steps %v", states)
 	}
 }

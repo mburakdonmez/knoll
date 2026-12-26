@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +44,6 @@ func TestServeTellsThatItGoesBack(t *testing.T) {
 	}{
 		{"the updater stops the new version", startOld, false, true},
 		{"the new version does not start", func(*update.RunFile) {}, true, true},
-		{"Ctrl-C while the updater waits for the new version", func(*update.RunFile) {}, false, false},
 		{"a service", func(f *update.RunFile) { startOld(f); f.Request.Service = []string{"systemctl", "restart", "knoll"} }, false, false},
 	} {
 		home := tempDir(t)
@@ -61,33 +64,76 @@ func TestServeTellsThatItGoesBack(t *testing.T) {
 	}
 }
 
-// `knoll serve` that finds its port in use names the background Knoll of a failed update, when that Knoll answers.
-func TestServeNamesTheBackgroundKnoll(t *testing.T) {
-	h := newUpdateHost(t, debPlan, false) // the running Knoll of h.home
-	addr := os.Getenv("KNOLL_LISTEN")
+// A `knoll serve` in a terminal that the user stops during its update says what the update does, and tells the updater.
+func TestServeTellsTheUpdateThatTheUserStops(t *testing.T) {
+	startOld := func(f *update.RunFile) {
+		f.Run.Progress.Steps = append(f.Run.Progress.Steps, model.ProgressStep{ID: update.StepStartOld, State: model.StepActive})
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*update.RunFile)
+		mark   bool
+		want   string
+	}{
+		{"during the install", func(f *update.RunFile) { f.RestartAt = nil }, true, "The update to v0.2.91 goes on, but it does not start Knoll."},
+		{"while the updater waits for the new version", func(*update.RunFile) {}, true, "The update to v0.2.91 goes on, but it does not start Knoll."},
+		{"the updater stops it", startOld, false, "The update to v0.2.91 failed."},
+		{"a service", func(f *update.RunFile) { f.Request.Service = []string{"systemctl", "restart", "knoll"} }, false, ""},
+		{"the run ended", func(f *update.RunFile) { f.Run.State = model.UpdateRunSucceeded }, false, ""},
+	} {
+		home := tempDir(t)
+		writeServerRun(t, home, c.change)
+		var out bytes.Buffer
+		stopNotice(&out, home)
+		if got := out.String(); !strings.HasPrefix(got, c.want) || c.want == "" && got != "" {
+			t.Errorf("%s: %q", c.name, got)
+		}
+		if _, err := os.Stat(filepath.Join(update.UpdaterDir(home, "job_1"), "stopped")); (err == nil) != c.mark {
+			t.Errorf("%s: the mark: %v", c.name, err)
+		}
+	}
+}
+
+// `knoll serve` that finds its port in use names the process id that the Knoll at this port tells, and no other one.
+func TestServeNamesTheKnollAtItsPort(t *testing.T) {
+	home := tempDir(t)
+	if err := os.WriteFile(filepath.Join(home, "local-token"), []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pid, code := 4744, http.StatusOK
+	knoll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/me" || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("request %s", r.URL)
+		}
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(model.Me{Version: "v0.2.90", PID: pid})
+	}))
+	defer knoll.Close()
+	addr := knoll.Listener.Addr().String()
 	_, inUse := net.Listen("tcp", addr)
 	if inUse == nil {
 		t.Fatal("the port is free")
 	}
-	hint := func(err error) string { return backgroundHint(context.Background(), h.home, err).Error() }
-	if got := hint(inUse); got != inUse.Error() {
-		t.Fatalf("without an update: %s", got)
+	hint := func(home string, err error) string {
+		return strings.TrimPrefix(portHint(context.Background(), home, addr, err).Error(), err.Error())
 	}
-	writeServerRun(t, h.home, func(f *update.RunFile) { f.Run.State, f.ServerPID = model.UpdateRunRolledBack, os.Getpid() })
-	want := fmt.Sprintf(". After a failed update, Knoll runs in the background (process %d). To stop it, run: %s", os.Getpid(), update.StopCommand(os.Getpid()))
-	if got := hint(fmt.Errorf("local listener: %w", inUse)); !strings.HasSuffix(got, want) {
-		t.Fatalf("got %s", got)
+	want := ". Knoll v0.2.90 runs there with the process id 4744. If it runs in the background, stop it with: " + update.StopCommand(4744)
+	if got := hint(home, fmt.Errorf("local listener: %w", inUse)); got != want {
+		t.Errorf("got %q", got)
 	}
-	if got := hint(errors.New("no space left on device")); strings.Contains(got, "background") {
-		t.Fatalf("another error: %s", got)
+	if got := hint(home, errors.New("no space left on device")); got != "" {
+		t.Errorf("another error: %q", got)
 	}
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	if got := hint(tempDir(t), inUse); got != "" {
+		t.Errorf("a home that never ran: %q", got)
 	}
-	t.Setenv("KNOLL_LISTEN", free.Addr().String())
-	free.Close() // no Knoll answers: the process id belongs to another program
-	if got := hint(inUse); strings.Contains(got, "background") {
-		t.Fatalf("no Knoll answers: %s", got)
+	if pid = 0; hint(home, inUse) != "" {
+		t.Error("a Knoll that does not tell its process id")
+	}
+	if pid, code = 4744, http.StatusUnauthorized; hint(home, inUse) != "" {
+		t.Error("the Knoll of another home")
+	}
+	if knoll.Close(); hint(home, inUse) != "" {
+		t.Error("no Knoll answers")
 	}
 }
