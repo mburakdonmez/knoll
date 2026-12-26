@@ -173,7 +173,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		if root.Way == update.RootSetup {
 			sayln(errOut, "Setting up the root access of Knoll (sudo asks for your password once)")
 			if err := cliRoot.Run(cmd.Context(), []string{plan.Target}, true, stdinTerminal(cmd)); err != nil {
-				return err
+				return sudoError(cmd.Context(), err)
 			}
 			root.Way = update.RootHelper
 		}
@@ -218,7 +218,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 			if a.Way == update.DebSetup {
 				sayln(errOut, "Setting up the root access of Knoll (asks for your password once)")
 				if err := cliRoot.Run(cmd.Context(), nil, true, stdinTerminal(cmd)); err != nil {
-					return err
+					return sudoError(cmd.Context(), err)
 				}
 				a = update.DebAccess{Way: update.DebRootHelper}
 			}

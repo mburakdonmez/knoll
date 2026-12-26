@@ -5,13 +5,17 @@ package roothelper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/user"
 	"runtime"
 	"strconv"
+	"syscall"
 	"time"
+
+	"github.com/mburakdonmez/knoll/internal/tty"
 )
 
 // HostSetupSystem finds the ways to root of this machine. It runs `sudo -n true` (no prompt).
@@ -61,18 +65,63 @@ func guiLogin(ctx context.Context, uid int) bool {
 
 // runElevated runs argv; a terminal setup shares this terminal, so that sudo can ask there.
 func runElevated(ctx context.Context, way string, argv []string) error {
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	if way == SetupTerminal {
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
-		return cmd.Run()
+		return runInTerminal(ctx, argv)
 	}
-	out, err := cmd.CombinedOutput()
+	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		ee.Stderr = out
 		return &setupFailure{err: ee, out: string(out)}
 	}
 	return err
+}
+
+const (
+	sudoEnd   = time.Second            // how long sudo can take to end after ctx, before Knoll says that it waits
+	signalGap = 100 * time.Millisecond // how long after sudo the same Ctrl-C can end ctx
+)
+
+// runInTerminal runs argv with this terminal. When ctx ends first, it returns ErrQuestionEnded, or ErrEndedAfterSetup
+// when argv was successful. It always waits until argv ends: this user cannot end a sudo that runs as root, and such a
+// sudo can still ask for the password or do the root step. Then it puts back the state of the terminal, because a sudo
+// that a signal ended can leave it without echo.
+func runInTerminal(ctx context.Context, argv []string) error {
+	terminal, _ := tty.Save(os.Stdin) // nil without a terminal
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	var err error
+	select {
+	case err = <-ended:
+		if err != nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(signalGap):
+			}
+		}
+	case <-ctx.Done():
+		select {
+		case <-ended:
+		case <-time.After(sudoEnd):
+			fmt.Fprintln(os.Stderr, "\nsudo still runs. Knoll waits until it ends.")
+			<-ended
+		}
+	}
+	if ctx.Err() == nil {
+		return err
+	}
+	terminal.Restore(true)
+	fmt.Fprintln(os.Stderr)
+	if cmd.ProcessState.Success() {
+		return ErrEndedAfterSetup
+	}
+	return ErrQuestionEnded
 }
 
 type setupFailure struct {

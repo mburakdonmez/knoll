@@ -25,7 +25,7 @@ knoll runtime remove builtin           # remove it and its data: the dens on it 
 
 Add `--node <ref>` to change the runtimes of another node. You need the `manage` permission on that node.
 
-Install, start and a `default` that must install or start first are node jobs: they wait in the job queue and show in the **Jobs** panel. While `knoll runtime default` or `install` shows the progress, Ctrl-C asks whether to cancel the install. If you answer no, the install goes on in the background.
+Install, start and a `default` that must install or start first are node jobs: they wait in the job queue and show in the **Jobs** panel. While `knoll runtime default` or `install` shows the progress, Ctrl-C asks whether to cancel the install. If you answer no, the install goes on in the background. If you press Ctrl-C again, the command ends with exit code 130, and the install also goes on.
 
 ## Prepare a node
 

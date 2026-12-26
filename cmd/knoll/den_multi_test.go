@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -660,6 +662,7 @@ func TestCancelQuestionWaitsAfterCtrlC(t *testing.T) {
 		hub.SetEngines("n1", []model.Engine{
 			{ID: model.EngineBuiltin, Name: "Built-in (gVisor)", Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionCancel}},
 		})
+		hub.KeepEnginesBusy()
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		interrupts = func() (<-chan os.Signal, func()) {
@@ -701,16 +704,23 @@ func TestCancelQuestionWaitsAfterCtrlC(t *testing.T) {
 			t.Fatalf("actions %q", got)
 		}
 	})
-	for name, answer := range map[string]func(*testing.T, io.Writer){
-		"no":            func(_ *testing.T, w io.Writer) { _, _ = io.WriteString(w, "n\n") },
-		"second Ctrl-C": func(t *testing.T, _ io.Writer) { interruptSelf(t) },
+	for name, tc := range map[string]struct {
+		answer func(*testing.T, io.Writer)
+		code   int
+	}{
+		"no":            {func(_ *testing.T, w io.Writer) { _, _ = io.WriteString(w, "n\n") }, 0},
+		"second Ctrl-C": {func(t *testing.T, _ io.Writer) { interruptSelf(t) }, 130},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hub, typed, done := install(t)
-			answer(t, typed)
+			tc.answer(t, typed)
 			r := endsAfter(t, done, typed)
-			if r.err != nil || !strings.Contains(r.stderr, "still installing in the background") {
-				t.Fatalf("got %+v", r)
+			code := 0
+			if ee, ok := errors.AsType[*exitError](r.err); ok {
+				code = ee.code
+			}
+			if (r.err != nil) != (tc.code != 0) || code != tc.code || strings.Count(r.stderr, "still installing in the background") != 1 {
+				t.Fatalf("exit code %d, want %d: %+v", code, tc.code, r)
 			}
 			if got := actions(hub); !slices.Equal(got, []string{model.EngineActionInstall}) {
 				t.Fatalf("actions %q", got)
@@ -718,19 +728,21 @@ func TestCancelQuestionWaitsAfterCtrlC(t *testing.T) {
 		})
 	}
 	t.Run("an answer that is ready counts each time", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		for i := range 200 {
-			cmd := &cobra.Command{}
-			cmd.SetContext(ctx)
-			cmd.SetIn(strings.NewReader("y\ny\n")) // one answer for each question
-			cmd.SetErr(io.Discard)
-			if !askCancel(cmd, "Cancel?") {
-				t.Fatalf("try %d: the answer y did not count", i)
+		synctest.Test(t, func(t *testing.T) { // no real wait for a signal after each answer
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			for i := range 200 {
+				cmd := &cobra.Command{}
+				cmd.SetContext(ctx)
+				cmd.SetIn(strings.NewReader("y\ny\n")) // one answer for each question
+				cmd.SetErr(io.Discard)
+				if yes, err := askCancel(cmd, "Cancel?"); !yes || err != nil {
+					t.Fatalf("try %d: the answer y did not count: %v", i, err)
+				}
+				if err := confirm(cmd, false, "Continue?"); err != nil {
+					t.Fatalf("try %d: %v", i, err)
+				}
 			}
-			if err := confirm(cmd, false, "Continue?"); err != nil {
-				t.Fatalf("try %d: %v", i, err)
-			}
-		}
+		})
 	})
 }

@@ -194,7 +194,7 @@ func runRootHelperSetup(cmd *cobra.Command, _ []string) error {
 	}
 	way, err := roothelper.Setup(ctx, o)
 	if err != nil {
-		return err
+		return sudoError(ctx, err)
 	}
 	say(cmd.ErrOrStderr(), "Set up with %s.\n", way)
 	sayln(cmd.OutOrStdout(), "Root access is set up: Knoll does not ask for a password again.")

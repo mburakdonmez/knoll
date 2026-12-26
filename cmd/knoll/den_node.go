@@ -24,16 +24,16 @@ func chooseNode(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, l 
 	if err == nil || len(can) < 2 || !ask {
 		return n, err
 	}
-	return pickNode(ctx, cmd, can)
+	return pickNode(cmd, can)
 }
 
 // pickNode asks for one of nodes on stderr and reads its number.
-func pickNode(ctx context.Context, cmd *cobra.Command, nodes []model.NodeSummary) (*model.NodeSummary, error) {
+func pickNode(cmd *cobra.Command, nodes []model.NodeSummary) (*model.NodeSummary, error) {
 	lines := make([]string, 0, len(nodes))
 	for _, n := range nodes {
 		lines = append(lines, model.Quoted(n.Name, maxLabel)+"  "+nodeWhere(n)) // a name must not look like the place
 	}
-	i, err := pickLine(ctx, cmd, lines)
+	i, err := pickLine(cmd, lines)
 	if err != nil {
 		return nil, err
 	}
@@ -41,20 +41,21 @@ func pickNode(ctx context.Context, cmd *cobra.Command, nodes []model.NodeSummary
 }
 
 // pickLine shows the node choices (terminal-safe lines) on stderr and returns the index of the chosen one.
-func pickLine(ctx context.Context, cmd *cobra.Command, lines []string) (int, error) {
+func pickLine(cmd *cobra.Command, lines []string) (int, error) {
 	w := cmd.ErrOrStderr()
 	sayln(w, "Create the den on which node?")
 	for i, l := range lines {
 		say(w, "  %d) %s\n", i+1, l)
 	}
 	say(w, "Node [1-%d]: ", len(lines))
-	line, err := readLineContext(ctx, cmd)
+	line, err := readAnswer(contextOf(cmd), cmd, false)
 	if err != nil {
 		return 0, err
 	}
-	i, err := strconv.Atoi(strings.TrimSpace(line))
+	number := strings.TrimSpace(string(line))
+	i, err := strconv.Atoi(number)
 	if err != nil || i < 1 || i > len(lines) {
-		return 0, fmt.Errorf("%q is not a node number from 1 to %d", strings.TrimSpace(line), len(lines))
+		return 0, fmt.Errorf("%q is not a node number from 1 to %d", number, len(lines))
 	}
 	return i - 1, nil
 }

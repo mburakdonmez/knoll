@@ -273,9 +273,14 @@ var interrupts = func() (<-chan os.Signal, func()) {
 	return ch, func() { signal.Stop(ch) }
 }
 
-// askCancel asks whether Ctrl-C cancels the action. Tests replace it.
-var askCancel = func(cmd *cobra.Command, question string) bool {
-	return confirm(cmd, false, question) == nil
+// askCancel asks whether Ctrl-C cancels the action. An earlier Ctrl-C is the reason for the question, so it does not
+// end it. The error is that of a signal at the question. Tests replace it.
+var askCancel = func(cmd *cobra.Command, question string) (bool, error) {
+	err := askYes(context.WithoutCancel(contextOf(cmd)), cmd, question)
+	if _, ended := errors.AsType[*exitError](err); ended {
+		return false, err
+	}
+	return err == nil, nil
 }
 
 // waitInterruptible runs wait until it ends, times out or sees Ctrl-C. base outlives Ctrl-C for the cancel request;
@@ -301,7 +306,7 @@ func waitInterruptible(ctx context.Context, timeout time.Duration, wait func(con
 }
 
 // follow waits until the runtime leaves a busy status. On Ctrl-C it asks
-// to cancel an install or start; else the action goes on in the background.
+// to cancel an install or start; else, and after a signal at that question, the action goes on in the background.
 func follow(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, node string, e *model.Engine, timeout time.Duration, p *progressPrinter) (*model.Engine, error) {
 	last := e
 	p.engine(*e)
@@ -322,10 +327,14 @@ func follow(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, node s
 	if last.Status == model.EngineStarting {
 		what = "start"
 	}
-	if !slices.Contains(last.Actions, model.EngineActionCancel) ||
-		!askCancel(cmd, fmt.Sprintf("Cancel the %s of runtime %s? Downloads stay for the next try.", what, last.ID)) {
+	var yes bool
+	err = nil // the interrupted wait
+	if slices.Contains(last.Actions, model.EngineActionCancel) {
+		yes, err = askCancel(cmd, fmt.Sprintf("Cancel the %s of runtime %s? Downloads stay for the next try.", what, last.ID))
+	}
+	if !yes {
 		say(stderr, "Runtime %s is still %s in the background. Follow it with: knoll runtime ls\n", last.ID, last.Status)
-		return last, nil
+		return last, err
 	}
 	stop()
 	got, err := c.EngineAction(base, node, last.ID, model.EngineActionRequest{Action: model.EngineActionCancel})

@@ -27,6 +27,12 @@ const (
 // sets it to its bundled knoll. "" is this executable.
 var DefaultExe string
 
+// The errors of a setup whose context ended while sudo had the terminal, for example at its password question.
+var (
+	ErrQuestionEnded   = errors.New("sudo did not finish")
+	ErrEndedAfterSetup = errors.New("sudo set up the root helper, but the command did not go on")
+)
+
 // SetupSystem is what the setup can use on this machine (HostSetupSystem).
 type SetupSystem struct {
 	Root           bool

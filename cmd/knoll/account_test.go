@@ -43,7 +43,8 @@ func runCLIInput(t *testing.T, home, listen, profile string, stdin io.Reader, ar
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	if in, ok := stdin.(*interruptedInput); ok {
-		in.interrupt = cancel
+		catchInterrupts(t)
+		in.interrupt = func() { interruptSelf(t) }
 	}
 	for k, v := range map[string]string{"KNOLL_HOME": home, "KNOLL_TOKEN": "", "KNOLL_PROFILE": profile, "KNOLL_PASSWORD": "", "KNOLL_LISTEN": listen} {
 		t.Setenv(k, v)

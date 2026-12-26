@@ -164,7 +164,7 @@ func (pl *placer) askNode(ctx context.Context) (*model.NodeSummary, error) {
 	if len(can) == 0 || len(lines) < 2 {
 		return pl.choose(ctx, false)
 	}
-	i, err := pickLine(ctx, pl.cmd, lines)
+	i, err := pickLine(pl.cmd, lines)
 	if err != nil {
 		return nil, err
 	}

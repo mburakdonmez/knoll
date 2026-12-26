@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -87,18 +86,15 @@ func readPassphrase(cmd *cobra.Command, file, label string, confirm bool) ([]byt
 			return nil, errors.New("no passphrase: pipe it on stdin, or use --passphrase-file <path>")
 		}
 	} else {
-		fd := int(cmd.InOrStdin().(*os.File).Fd())
 		say(cmd.ErrOrStderr(), "%s (hidden): ", label)
 		var err error
-		p, err = term.ReadPassword(fd)
-		sayln(cmd.ErrOrStderr())
+		p, err = readAnswer(contextOf(cmd), cmd, true)
 		if err != nil {
 			return nil, fmt.Errorf("read the passphrase: %w", err)
 		}
 		if confirm {
 			fmt.Fprint(cmd.ErrOrStderr(), "Type the passphrase again: ")
-			again, err := term.ReadPassword(fd)
-			sayln(cmd.ErrOrStderr())
+			again, err := readAnswer(contextOf(cmd), cmd, true)
 			if err != nil {
 				clear(p)
 				return nil, fmt.Errorf("read the passphrase: %w", err)

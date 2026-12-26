@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/authz"
@@ -266,8 +265,7 @@ func readValue(cmd *cobra.Command, file string, required bool) (value []byte, ok
 			return nil, false, nil
 		}
 		fmt.Fprint(cmd.ErrOrStderr(), "Value (hidden): ")
-		value, err = term.ReadPassword(int(cmd.InOrStdin().(*os.File).Fd()))
-		sayln(cmd.ErrOrStderr())
+		value, err = readAnswer(contextOf(cmd), cmd, true)
 		if err != nil {
 			return nil, false, fmt.Errorf("read the value: %w", err)
 		}
@@ -488,11 +486,11 @@ Type the name of the secret to confirm, or add --yes.`,
 					return fmt.Errorf("add --yes to delete secret %s", name)
 				}
 				say(cmd.ErrOrStderr(), "This deletes secret %s and all its versions. Dens that use it cannot start.\nType the name of the secret to confirm: ", name)
-				a, err := readLine(cmd)
+				a, err := readAnswer(contextOf(cmd), cmd, false)
 				if err != nil {
 					return err
 				}
-				if strings.TrimSpace(a) != name {
+				if strings.TrimSpace(string(a)) != name {
 					return errors.New("canceled: the name does not match")
 				}
 			}
