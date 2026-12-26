@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -166,13 +167,9 @@ func TestCloseCancelsAJobThatStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-started
-	closed := make(chan struct{})
-	go func() { r.Close(); close(closed) }()
-	for !r.shuttingDown() {
-		time.Sleep(time.Millisecond)
-	}
+	closed := closeStarts(t, r)
 	close(reach)
-	<-closed
+	within(t, "the end of Close", closed)
 	if got, _ := q.Get(j.ID); got.State != model.JobCanceled || !cleaned.Load() {
 		t.Fatalf("job after Close %+v, cleaned %v", got, cleaned.Load())
 	}
@@ -217,6 +214,7 @@ func TestCloseCancelsAJobThatEnters(t *testing.T) {
 			}))
 			t.Cleanup(q.Close)
 			r = newTestRunner(t, tempHome(t), seedImages(newFake()), Config{Jobs: q})
+			t.Cleanup(r.cancel) // a Close that waits for a job ends
 			run := func(ctx context.Context, _ func(*model.Progress)) error { <-ctx.Done(); return ctx.Err() }
 			if kind != model.JobRecording {
 				run = r.jobRun(run)
@@ -226,7 +224,7 @@ func TestCloseCancelsAJobThatEnters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			<-closed
+			within(t, "the end of Close", closed)
 			if got, _ := q.Get(j.ID); got.State != model.JobCanceled || !cleaned.Load() {
 				t.Fatalf("job after Close %+v, cleaned %v", got, cleaned.Load())
 			}
@@ -244,6 +242,26 @@ func TestEnqueueAfterClose(t *testing.T) {
 	if Code(err) != model.ErrUnavailable || len(q.List()) != 0 {
 		t.Fatalf("enqueue after Close: %v, jobs %+v", err, q.List())
 	}
+}
+
+// Close comes after the start of an enqueue and copies the ids before the job enters. Nothing would cancel the job then,
+// so the queue does not get it.
+func TestEnqueueAfterTheSnapshotOfClose(t *testing.T) {
+	q := jobs.New("node")
+	t.Cleanup(q.Close)
+	r := newTestRunner(t, tempHome(t), seedImages(newFake()), Config{Jobs: q})
+	done, _ := r.track() // enqueue does this first, then it waits for enqMu
+	release := sync.OnceFunc(done)
+	t.Cleanup(release) // before the Close of the runner, which waits for it
+	closed := closeStarts(t, r)
+	within(t, "the end of r.ctx", r.ctx.Done()) // Close has its copy of the ids, and waits for the call
+	_, err := r.enqueueNoted(jobs.Spec{Kind: model.JobRecording,
+		Run: func(ctx context.Context, _ func(*model.Progress)) error { <-ctx.Done(); return ctx.Err() }})
+	if !errors.Is(err, ErrClosed) || len(q.List()) != 0 {
+		t.Fatalf("enqueue after the snapshot: %v, jobs %+v", err, q.List())
+	}
+	release()
+	within(t, "the end of Close", closed)
 }
 
 // A failed job stays known while the queue has it: the user can retry it, and Close cancels the retry.
@@ -283,7 +301,7 @@ func TestCloseCancelsARetry(t *testing.T) {
 	if got, err := q.Retry(a.ID); err != nil || got.State != model.JobQueued {
 		t.Fatalf("a retry behind a heavy job: %+v %v", got, err)
 	}
-	r.Close()
+	within(t, "the end of Close", closeStarts(t, r))
 	for _, id := range []string{a.ID, b.ID} {
 		if got, _ := q.Get(id); got.State != model.JobCanceled {
 			t.Fatalf("job after Close %+v", got)
@@ -295,13 +313,22 @@ func TestCloseCancelsARetry(t *testing.T) {
 func TestCloneOnAClosedQueue(t *testing.T) {
 	q := jobs.New("node")
 	f := cloneFake()
-	r := newTestRunner(t, tempHome(t), f, Config{Jobs: q})
-	src := cloneSourceDen(t, r, f, "dev")
-	q.Close()
-	res, err := r.Clone(context.Background(), src.ID, model.CloneRequest{Live: true})
+	r, err := newRunner(context.Background(), Config{Home: tempHome(t), MetricsOff: true, Jobs: q}, fakeDeps(f, nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
+	src := cloneSourceDen(t, r, f, "dev")
+	q.Close()
+	cloned := make(chan model.CloneResponse, 1)
+	go func() {
+		res, err := r.Clone(context.Background(), src.ID, model.CloneRequest{Live: true})
+		if err != nil {
+			t.Error(err)
+		}
+		cloned <- res
+	}()
+	res := within(t, "the answer of the clone", cloned)
+	defer r.Close() // not before: a call that keeps the lock stops Close too
 	if got, _ := q.Get(res.Job.ID); got.State != model.JobCanceled || !isGone(r, res.Clone.ID) {
 		t.Fatalf("job %+v, the clone is gone: %v", got, isGone(r, res.Clone.ID))
 	}

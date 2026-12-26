@@ -61,7 +61,7 @@ func (b *waitingBackend) recovers(t *testing.T, r *Runner, src string) string {
 	}
 	b.armed.Store(true)
 	r.recoverClonesSoon()
-	<-b.in
+	within(t, "the call of the recovery", b.in)
 	return id
 }
 
@@ -74,7 +74,7 @@ func (b *waitingBackend) ends(t *testing.T, what string, f func()) {
 	case <-end:
 	case <-time.After(10 * time.Second):
 		close(b.free)
-		<-end
+		within(t, "the end of "+what, end)
 		t.Fatal(what + " waits for the engine")
 	}
 }
@@ -84,7 +84,11 @@ func (b *waitingBackend) ends(t *testing.T, what string, f func()) {
 func TestCloseCleansACloneAfterARecovery(t *testing.T) {
 	ctx := context.Background()
 	b, q, home := newWaitingBackend(), jobs.New("node"), tempHome(t)
-	r := newEngineTestRunner(t, home, twoEngines(nil, b), Config{Jobs: q})
+	// No Close at the end of the test: a call that keeps the lock stops it too.
+	r, err := newRunner(ctx, Config{Home: home, MetricsOff: true, Jobs: q}, twoEngines(nil, b))
+	if err != nil {
+		t.Fatal(err)
+	}
 	src := cloneSourceDen(t, r, b.fakeBackend, "dev")
 	b.recovers(t, r, src.ID)
 	q.Close()
@@ -102,7 +106,7 @@ func TestCloseCleansACloneAfterARecovery(t *testing.T) {
 		}
 	}
 	b.ends(t, "Close", func() { r.Close() })
-	res := <-cloned
+	res := within(t, "the answer of the clone", cloned)
 	st, err := store.Open(filepath.Join(home, "knoll.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +135,7 @@ func TestCloseWaitsForACleanup(t *testing.T) {
 		}})
 		first <- err
 	}()
-	<-cleans
+	within(t, "the cleanup", cleans)
 	b := &waitingBackend{free: make(chan struct{})}
 	go func() { // only for a test that fails: the cleanup ends
 		<-b.free
@@ -146,7 +150,7 @@ func TestCloseWaitsForACleanup(t *testing.T) {
 	if n := cleaned.Load(); n != 1 {
 		t.Fatalf("%d cleanups at the end of Close", n)
 	}
-	if err := <-first; err != nil {
+	if err := within(t, "the answer of the first call", first); err != nil {
 		t.Fatal(err)
 	}
 	close(b.free)
@@ -182,7 +186,7 @@ func TestCloseEndsAnImageCheck(t *testing.T) {
 	b := newWaitingBackend()
 	b.armed.Store(true)
 	r := newEngineTestRunner(t, home, twoEngines(nil, b), Config{Version: testRelease})
-	<-b.in
+	within(t, "the image check", b.in)
 	b.ends(t, "Close", func() { r.Close() })
 	if got := recorded(t, r); len(got) != 0 {
 		t.Fatalf("a check that did not end is recorded: %v", got)
