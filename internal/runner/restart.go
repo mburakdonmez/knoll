@@ -55,7 +55,7 @@ func (r *Runner) startedBefore(ctx context.Context, be backend.Backend, id strin
 	if ok && !at.Before(since) {
 		return false
 	}
-	c, err := be.Inspect(ctx, id)
+	c, err := inspect(ctx, be, id)
 	if err != nil || c.StartedAt.IsZero() {
 		return false
 	}

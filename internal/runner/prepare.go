@@ -39,7 +39,9 @@ func (r *Runner) Prepare(ctx context.Context, req model.PrepareRequest) (model.P
 		id = req.Engine.ID
 	}
 	if id == "" {
-		if id = r.defaultEngine(); id == "" {
+		if id, err = r.defaultEngine(ctx); err != nil {
+			return out, err
+		} else if id == "" {
 			return out, badRequest("no default runtime yet: name the runtime to prepare")
 		}
 	}
@@ -244,12 +246,7 @@ func (r *Runner) runRuntime(ctx context.Context, id, action string, res *model.E
 func (r *Runner) waitEngine(ctx context.Context, id string) error {
 	deadline := time.Now().Add(engineWait)
 	for {
-		r.engineMu.Lock()
-		if c := r.conns[id]; c != nil {
-			c.info = nil // ask again, not the cache
-		}
-		r.engineMu.Unlock()
-		_, _, _, err := r.engineBackend(ctx, id)
+		_, err := r.engineNow(ctx, id)
 		if err == nil {
 			return nil
 		}

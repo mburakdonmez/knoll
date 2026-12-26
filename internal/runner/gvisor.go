@@ -27,7 +27,8 @@ const (
 	// gvisorWait is how long a gVisor action waits for Docker after a restart (a VM restart is slow).
 	gvisorWait = 3 * time.Minute
 	// gvisorTTL is how long the detected driver and its config read stay valid.
-	gvisorTTL = 30 * time.Second
+	gvisorTTL       = 30 * time.Second
+	gvisorReadLimit = 10 * time.Second
 )
 
 // gvisorRecord is what Knoll installed in the Docker engine, in config.json.
@@ -47,6 +48,8 @@ type gvisorCache struct {
 	d    engine.GVisorDriver
 	cfg  engine.GVisorConfig
 	err  error
+	// running is the last count of the containers that run.
+	running int
 }
 
 func gvisorAction(action string) bool {
@@ -57,41 +60,56 @@ func gvisorAction(action string) bool {
 	return false
 }
 
-// gvisorDriverLocked detects the gVisor driver of the Docker engine with info and reads its config.
-// Callers hold engineMu.
-func (r *Runner) gvisorDriverLocked(ctx context.Context, info *backend.EngineInfo) (engine.GVisorDriver, engine.GVisorConfig, error) {
-	if r.deps.gvisorEnv == nil || r.deps.detectGVisor == nil || info == nil || !r.docker.found {
-		return nil, engine.GVisorConfig{}, nil
+// gvisorDriver detects the gVisor driver of the Docker engine e and reads its config. For a slow engine it gives only
+// what is known.
+func (r *Runner) gvisorDriver(ctx context.Context, e liveEngine) gvisorCache {
+	if r.deps.gvisorEnv == nil || r.deps.detectGVisor == nil {
+		return gvisorCache{}
 	}
+	info := e.info
 	f := engine.DockerFacts{
-		Host: r.docker.host, OperatingSystem: info.OperatingSystem, Name: info.Name, KernelVersion: info.KernelVersion,
+		Host: e.endpoint, OperatingSystem: info.OperatingSystem, Name: info.Name, KernelVersion: info.KernelVersion,
 		Labels: info.Labels, Rootless: info.Rootless, Arch: info.Arch,
 	}
 	key := fmt.Sprintf("%s|%s|%s|%s|%t|%s", f.Host, f.OperatingSystem, f.Name, f.KernelVersion, f.Rootless, f.Arch)
-	if r.gv.key == key && time.Since(r.gv.at) < gvisorTTL {
-		return r.gv.d, r.gv.cfg, r.gv.err
+	r.engineMu.Lock()
+	known, drops := r.gv, r.gvDrops
+	r.engineMu.Unlock()
+	if known.key == key && (e.slow || time.Since(known.at) < gvisorTTL) {
+		return known
 	}
-	c := gvisorCache{key: key, host: f.Host, at: time.Now(), d: r.deps.detectGVisor(ctx, r.deps.gvisorEnv, f)}
+	if e.slow {
+		return gvisorCache{}
+	}
+	dctx, cancel := context.WithTimeout(ctx, gvisorReadLimit) // the config can be in a VM that hangs
+	defer cancel()
+	c := gvisorCache{key: key, host: f.Host, at: time.Now(), d: r.deps.detectGVisor(dctx, r.deps.gvisorEnv, f)}
 	if c.d != nil {
-		c.cfg, c.err = engine.ReadGVisorConfig(ctx, c.d)
+		c.cfg, c.err = engine.ReadGVisorConfig(dctx, c.d)
 	}
-	r.gv = c
-	return c.d, c.cfg, c.err
+	r.engineMu.Lock()
+	defer r.engineMu.Unlock()
+	if ctx.Err() == nil && r.gvDrops == drops {
+		r.gv = c
+	}
+	return c
 }
 
 func (r *Runner) dropGVisorCache() {
 	r.engineMu.Lock()
 	r.gv = gvisorCache{}
+	r.gvDrops++
 	r.engineMu.Unlock()
 }
 
-// gvisorLocked is the gVisor state and actions of the Docker engine. Callers hold engineMu.
-func (r *Runner) gvisorLocked(ctx context.Context, info *backend.EngineInfo) (*model.EngineGVisor, []string) {
-	d, cfg, err := r.gvisorDriverLocked(ctx, info)
+// gvisorCard is the gVisor state and actions of the Docker engine e.
+func (r *Runner) gvisorCard(ctx context.Context, e liveEngine) (*model.EngineGVisor, []string) {
+	gv := r.gvisorDriver(ctx, e)
+	d, cfg, err := gv.d, gv.cfg, gv.err
 	if d == nil {
 		return nil, nil
 	}
-	live := info.HasRuntime(model.RuntimeRunsc)
+	live := e.info.HasRuntime(model.RuntimeRunsc)
 	// Present: runsc runs and the config keeps it (a runsc without a config entry is gone at the next restart).
 	g := &model.EngineGVisor{Setup: d.Flavor(), Name: d.Name(), Config: d.ConfigPath(), Latest: engine.GVisorRelease(), Present: live && cfg.Present, Problem: d.Problem()}
 	switch {
@@ -121,13 +139,23 @@ func (r *Runner) gvisorLocked(ctx context.Context, info *backend.EngineInfo) (*m
 	if cfg.Ours {
 		actions = append(actions, model.EngineActionRemoveGVisor)
 	}
-	if cs, err := r.conns[model.EngineDocker].be.List(ctx, nil); err == nil {
-		for _, c := range cs {
-			if c.Running {
-				g.Running++
-			}
+	g.Running = gv.running
+	if e.slow {
+		return g, actions
+	}
+	cs, err := ask(ctx, callWait, func(ctx context.Context) ([]backend.Container, error) { return e.be.List(ctx, nil) })
+	if err != nil {
+		return g, actions
+	}
+	g.Running = 0
+	for _, c := range cs {
+		if c.Running {
+			g.Running++
 		}
 	}
+	r.engineMu.Lock()
+	r.gv.running = g.Running
+	r.engineMu.Unlock()
 	return g, actions
 }
 
@@ -222,14 +250,12 @@ func (r *Runner) runGVisor(ctx context.Context, d engine.GVisorDriver, host, ide
 	}
 	// Pin the Docker probe to the engine that restarts: the wait and the check must not attach
 	// to another engine that answers meanwhile.
+	e, err := r.engineNow(ctx, model.EngineDocker)
 	r.engineMu.Lock()
-	c := r.conns[model.EngineDocker]
-	c.info = nil // the engine that answers now, not the cache
-	_, err = r.infoLocked(ctx, c)
 	switch {
 	case err != nil:
 		err = fmt.Errorf("Docker does not answer: check the Docker runtime again: %w", err)
-	case c.host != host || c.identity != identity:
+	case e.endpoint != host || e.info.Identity != identity || r.conns[model.EngineDocker].conn != e.conn:
 		err = errors.New("Knoll uses another Docker engine now than the one of this job. Nothing changed. Check the Docker runtime, then start the action again")
 	default:
 		r.dockerPin = host
@@ -356,20 +382,8 @@ func (r *Runner) rollbackGVisor(ctx context.Context, d engine.GVisorDriver, rest
 func (r *Runner) waitDocker(ctx context.Context, want func(backend.EngineInfo) bool) error {
 	deadline := time.Now().Add(gvisorWait)
 	for {
-		r.engineMu.Lock()
-		c := r.conns[model.EngineDocker]
-		c.info = nil
-		info, err := r.infoLocked(ctx, c)
-		if err != nil {
-			if be, perr := r.probeDockerLocked(ctx, true); perr == nil {
-				r.attachLocked(c, r.docker.host, be)
-				info, err = r.infoLocked(ctx, c)
-			}
-		}
-		if err == nil {
-			r.docker.isolations = usableIsolations(info)
-		}
-		r.engineMu.Unlock()
+		e, err := r.engineNow(ctx, model.EngineDocker)
+		info := e.info
 		if err == nil && want(info) {
 			return nil
 		}

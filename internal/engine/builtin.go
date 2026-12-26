@@ -18,6 +18,7 @@ type probeResult struct {
 	Detail   string
 	Help     []model.HelpItem
 	Endpoint string // Docker endpoint, when running
+	NoAnswer bool   // the endpoint took the ping and did not answer it: not proven to be stopped
 }
 
 // platform is the OS-specific part of the builtin engine. probe is quick;
@@ -229,6 +230,9 @@ func (b *builtin) DockerHost(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%w: %s", ErrNotRunning, opStatus(b.op))
 	}
 	pr := b.probeLocked(ctx)
+	if pr.NoAnswer {
+		return "", ErrNoAnswer
+	}
 	if pr.Status != model.EngineRunning || pr.Endpoint == "" {
 		return "", fmt.Errorf("%w (%s)", ErrNotRunning, pr.Status)
 	}

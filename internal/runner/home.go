@@ -64,11 +64,11 @@ func isEngineOther(err error) bool {
 // stableInfo reads the info of be. known is the identity of the last read. An identity that is not known is read
 // two times: an engine that makes a new one for each call (Podman) has none.
 func stableInfo(ctx context.Context, be backend.Backend, known string) (backend.EngineInfo, error) {
-	info, err := be.Info(ctx)
+	info, err := ask(ctx, readLimit, be.Info)
 	if err != nil || info.Identity == "" || info.Identity == known {
 		return info, err
 	}
-	again, err := be.Info(ctx)
+	again, err := ask(ctx, readLimit, be.Info)
 	if err != nil {
 		return backend.EngineInfo{}, err
 	}
@@ -84,7 +84,7 @@ func stillEngine(ctx context.Context, be backend.Backend, identity string) error
 	if identity == "" {
 		return nil
 	}
-	info, err := be.Info(ctx)
+	info, err := ask(ctx, readLimit, be.Info)
 	if err == nil && info.Identity != identity {
 		return errEngineChanged
 	}
@@ -114,7 +114,7 @@ func helperLabels(own map[string]string) map[string]string {
 
 // listDens lists den containers.
 func listDens(ctx context.Context, be backend.Backend, labels map[string]string) ([]backend.Container, error) {
-	conts, err := be.List(ctx, labels)
+	conts, err := ask(ctx, readLimit, func(ctx context.Context) ([]backend.Container, error) { return be.List(ctx, labels) })
 	return slices.DeleteFunc(conts, isHelper), err
 }
 
@@ -225,26 +225,33 @@ type engineView struct {
 }
 
 // view lists the containers of this node on engine, for a sync of recs (dens of that engine). When the sync can
-// conclude something that a wrong engine makes false, the identity is proven. down: the engine does not answer.
+// conclude something that a wrong engine makes false, the identity is proven. down: the engine is away or silent. A
+// slow engine gives errNoAnswer: its dens keep the state that is known.
 func (r *Runner) view(ctx context.Context, engine string, recs []store.Record) (v engineView, down bool, err error) {
 	for try := 1; ; try++ {
-		_, be, info, err := r.engineBackend(ctx, engine)
+		e, err := r.readyEngine(ctx, engine)
 		if err != nil {
 			return v, true, err
 		}
-		v = engineView{be: be, identity: info.Identity}
-		if v.conts, err = listDens(ctx, be, r.nodeLabels()); err != nil {
-			return v, false, err
+		if e.slow {
+			return v, false, errNoAnswer
 		}
-		if !needsProof(recs, v.conts, v.identity) {
-			return v, false, nil
+		v = engineView{be: e.be, identity: e.info.Identity}
+		v.conts, err = ask(ctx, callWait, func(ctx context.Context) ([]backend.Container, error) {
+			conts, err := listDens(ctx, e.be, r.nodeLabels())
+			if err != nil || !needsProof(recs, conts, v.identity) {
+				return conts, err
+			}
+			return provenList(ctx, e.be, v.identity, r.nodeLabels())
+		})
+		if isSilent(err) {
+			r.lateList(e)
 		}
-		v.conts, err = provenList(ctx, be, v.identity, r.nodeLabels())
 		if !errors.Is(err, errEngineChanged) || try > 1 {
 			return v, false, err
 		}
 		r.engineMu.Lock()
-		r.conns[engine].info = nil // read which engine it is, then look again
+		r.conns[e.id].info = nil // read which engine it is, then look again
 		r.engineMu.Unlock()
 	}
 }
@@ -349,6 +356,14 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if r.isCreating(id) {
+		if _, err := r.engine(ctx, rec.Engine); isSilent(err) { // a delete is refused now, so the creation stops here
+			if _, err := r.stopCreation(ctx, id); err != nil {
+				return err
+			}
+			defer r.saveCanceled(ctx, id) // when the den stays after all
+		}
+	}
 	unlock := r.lock(id)
 	defer unlock()
 	creating := r.isCreating(id)
@@ -359,6 +374,9 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 		return conflict("den %s is still being created. Delete it without forget (knoll den rm): this stops the creation", rec.Name)
 	}
 	be, err := r.engineBackendNow(ctx, rec.Engine)
+	if isSilent(err) {
+		return r.forgetRecord(ctx, rec) // nothing is known about its container: the user decides
+	}
 	if err != nil {
 		return r.forgetUnreachable(ctx, rec, err)
 	}
@@ -377,13 +395,17 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	return nil
 }
 
-// forgetUnreachable forgets a den when no engine answers (err is from engineBackendNow). An engine that answers can
-// have the container, so any other error changes nothing.
+// forgetUnreachable forgets a den when its engine is away (err is from engineBackendNow). An engine that answers, or
+// that is silent, can have the container: then nothing changes.
 func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error) error {
 	var e *Error
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
+	case r.ctx.Err() != nil:
+		return errClosing
+	case isSilent(err):
+		return deleteRefused(rec)
 	case errors.As(err, &e) && e.answers:
 		return err
 	}
@@ -408,8 +430,9 @@ func (r *Runner) forgetRecord(ctx context.Context, rec store.Record) error {
 	r.engineMu.Lock()
 	defer r.engineMu.Unlock()
 	if c := r.conns[rec.Engine]; c != nil {
+		c.forgot++
 		if identity := homeIdentity(rec); identity != "" {
-			delete(c.reconciled, "identity "+identity)
+			delete(c.reconciled, engineKey(identity, ""))
 		} else {
 			clear(c.reconciled)
 		}

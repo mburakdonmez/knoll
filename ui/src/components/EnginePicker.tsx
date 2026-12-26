@@ -23,7 +23,7 @@ import {
   type ResourceInput,
 } from './engine/format'
 import { GearGlyph, RefreshGlyph } from './engine/icons'
-import { BUSY, PROBLEM_TEXT, STATUS_CLASS, STATUS_LABEL } from './engine/status'
+import { BUSY, engineProblem, STATUS_CLASS, STATUS_LABEL, statusLabel } from './engine/status'
 
 const CANCEL_QUESTION: Partial<Record<EngineStatus, string>> = {
   installing: 'Stop install?',
@@ -99,7 +99,7 @@ export function EnginePicker({ nodeId, onEngines, deniedReason, extra, gvisor = 
   const list = engines.data ?? []
   // Recommended only helps the first choice: never once a runtime is the default.
   const hasDefault = list.some((e) => e.default)
-  const dockerMissing = list.some((e) => e.id === 'docker' && e.status === 'not_found')
+  const dockerMissing = list.some((e) => e.id === 'docker' && e.status === 'not_found' && !e.no_answer_since)
 
   const update = (next: Engine) => {
     engines.mutate((prev) => prev?.map((x) => (x.id === next.id ? next : x)))
@@ -190,7 +190,7 @@ function EngineCard({ nodeId, engine: e, recommended, deniedReason, pending, err
   const limits = resourceLimits(e.resources ?? {}, e.host)
   const resValue: ResourceInput = { ...resourceInput(e.resources ?? {}), ...edits }
   const resProblem = editable ? resourceProblem(resValue, limits) : null
-  const problemText = PROBLEM_TEXT[e.status]
+  const problem = engineProblem(e)
   const isDocker = e.id === 'docker'
 
   useEffect(() => {
@@ -220,7 +220,7 @@ function EngineCard({ nodeId, engine: e, recommended, deniedReason, pending, err
         {recommended && <span className="badge accent">Recommended</span>}
         <span className={`badge ${STATUS_CLASS[e.status] ?? ''}`}>
           <span className="badge-dot" aria-hidden="true" />
-          {STATUS_LABEL[e.status] ?? e.status}
+          {statusLabel(e)}
         </span>
       </header>
       {e.description && (
@@ -229,10 +229,7 @@ function EngineCard({ nodeId, engine: e, recommended, deniedReason, pending, err
         </p>
       )}
 
-      {/* An unsupported runtime says why in a sentence for people (for example "Built-in runtime: off
-          (set by the node)"): show it, not a generic line with the reason behind a toggle. */}
-      {problemText &&
-        (e.status === 'unsupported' && e.detail ? <ProblemLine text={e.detail} /> : <ProblemLine text={problemText} detail={e.detail} />)}
+      {problem && <ProblemLine {...problem} />}
 
       {e.requirements && e.requirements.length > 0 && e.status !== 'running' && !working && (
         <RequirementChips items={e.requirements} />

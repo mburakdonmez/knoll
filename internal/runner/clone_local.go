@@ -143,6 +143,8 @@ func (r *Runner) cloneLocalSteps(ctx context.Context, clone store.Record, p clon
 	// The clone exists: a cancel from here on is ignored.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
+	cctx, end := r.whileAnswers(cctx, snap.srcBE)
+	defer end()
 	_ = steps.run("cleanup", func() error {
 		r.removeStage(cctx, snap.srcBE, clone.ID, d)
 		if !sameEngine && d.CommitRef != "" {
@@ -190,7 +192,7 @@ func (r *Runner) snapshotSource(ctx context.Context, clone store.Record, run *cl
 	if err != nil {
 		return nil, err
 	}
-	full, err := srcBE.Inspect(ctx, src.ContainerID)
+	full, err := inspect(ctx, srcBE, src.ContainerID)
 	if err != nil {
 		return nil, fmt.Errorf("inspect %s: %w", src.Name, err)
 	}
@@ -283,6 +285,8 @@ var errSourceWaits = errors.New("the source of the clone waits for its engine")
 func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec store.Record) error {
 	ctx, cancel := context.WithTimeout(ctx, readyDesktop+time.Minute)
 	defer cancel()
+	ctx, end := r.whileAnswers(ctx, be)
+	defer end()
 	err := r.startWithSecrets(ctx, be, rec, func() error { return be.Start(ctx, rec.ContainerID) })
 	var ie *injectError
 	if errors.As(err, &ie) {
@@ -295,6 +299,9 @@ func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec st
 		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
 			return errors.Join(errSourceWaits, gerr)
 		}
+	}
+	if err = silentCause(ctx, err); isSilent(err) {
+		return errors.Join(errSourceWaits, err)
 	}
 	if err != nil {
 		_ = r.store.SetState(ctx, rec.ID, model.StateError, "the start after a clone failed: "+err.Error())
@@ -428,7 +435,7 @@ func (r *Runner) copyImage(ctx context.Context, from, to backend.Backend, ref st
 			return fmt.Errorf("save %s: %w", ref, err)
 		}
 		defer rc.Close()
-		return loadStream(ctx, to, rc, ref, &out, moved)
+		return loadStream(ctx, r, to, rc, ref, &out, moved)
 	}()
 	if err != nil {
 		r.img.undo(to, before, ref, &out)
@@ -438,8 +445,10 @@ func (r *Runner) copyImage(ctx context.Context, from, to backend.Backend, ref st
 
 // loadStream loads a docker save archive and checks that ref is there. As
 // loadFile, a cancel stops the upload and the caller undoes the load.
-func loadStream(ctx context.Context, be backend.Backend, archive io.Reader, ref string, out *jobOutput, moved func(int64)) error {
-	if err := be.LoadImage(context.WithoutCancel(ctx), &countingReader{ctx: ctx, r: archive, moved: moved}, out.add); err != nil {
+func loadStream(ctx context.Context, r *Runner, be backend.Backend, archive io.Reader, ref string, out *jobOutput, moved func(int64)) error {
+	lctx, end := r.untilSilent(ctx, be)
+	defer end()
+	if err := be.LoadImage(lctx, &countingReader{ctx: ctx, r: archive, moved: moved}, out.add); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

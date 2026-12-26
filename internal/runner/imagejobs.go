@@ -159,7 +159,7 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 	t.Begin("load")
 	stop := reportLoop(ctx, report, t.Snapshot)
 	var out jobOutput
-	err = loadFile(ctx, be, dst, ref, &out, func(n int64) { t.Received("load", n) })
+	err = loadFile(ctx, m.r, be, dst, ref, &out, func(n int64) { t.Received("load", n) })
 	if err != nil {
 		t.FailActive()
 	} else {
@@ -182,13 +182,15 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 // loadFile streams a tarball into the engine and checks that ref is there. A
 // cancel stops the upload; after a full upload the engine finishes the load
 // anyway, so loadFile waits for it and then reports the cancel (the caller undoes it).
-func loadFile(ctx context.Context, be backend.Backend, path, ref string, out *jobOutput, moved func(int64)) error {
+func loadFile(ctx context.Context, r *Runner, be backend.Backend, path, ref string, out *jobOutput, moved func(int64)) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := be.LoadImage(context.WithoutCancel(ctx), &countingReader{ctx: ctx, r: f, moved: moved}, out.add); err != nil {
+	lctx, end := r.untilSilent(ctx, be)
+	defer end()
+	if err := be.LoadImage(lctx, &countingReader{ctx: ctx, r: f, moved: moved}, out.add); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -360,6 +362,8 @@ const stepsEnd = 10 * time.Second
 func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref string, out *jobOutput) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.r.ctx), cleanupTimeout)
 	defer cancel()
+	ctx, end := m.r.whileAnswers(ctx, be)
+	defer end()
 	log := m.r.log
 	ignore := func(err error) bool {
 		return err == nil || errors.Is(err, backend.ErrNotFound) || errors.Is(err, backend.ErrConflict)

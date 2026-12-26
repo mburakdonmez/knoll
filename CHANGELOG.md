@@ -19,6 +19,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Fixed
 
+- A Docker engine that takes calls and does not answer them, for example an engine that hangs or an SSH tunnel whose other end is gone, no longer blocks the node. Knoll waits only some seconds for it. The den list and the dens of the other runtime continue to work. The dens of this engine show "The Docker runtime does not answer.", and the Docker card shows **No answer**. When the engine answers again, the dens have their real state again after about 10 seconds. The same applies to the built-in runtime (#74).
+- Knoll does not delete or forget a den while its runtime does not answer. A delete then answers with an error. Before, a delete could remove the den from Knoll only, and its container came back later as a local den. `knoll den rm --forget` still removes the den from Knoll only (#74).
+- **Check again** on the Docker card, `knoll runtime refresh docker` and `knoll runtime default docker` stay in the engine in use when it has dens. Before, they went to the first engine that answered, and the dens showed **In another engine**. A custom endpoint and `DOCKER_HOST` still win, and **Use this endpoint** goes to another engine (#75).
+- The den list and the den page in the UI tell why a den shows stopped when its runtime does not run or does not answer (#74).
 - When the root helper refuses a user, Knoll always says that the helper does not allow this user yet. Before, it sometimes showed "write: broken pipe" (#64).
 - `knoll den expose` without `--persist` ends with exit code 1 when its route, relay port or connect entrance is gone: after a removal in the UI or with `knoll den forwards rm`, or together with its den, node, team or creator. Before, the command continued to run and printed nothing. The error of a lost connection to the relay has another text. The relay needs this version too: with an older relay, the command still does not see the removal (#40).
 - A route, relay port or connect entrance without `--persist` goes with its den, node, team or creator, as a persistent one does. Before, the relay kept it until its command ended (#40).

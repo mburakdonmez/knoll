@@ -103,7 +103,7 @@ func (p *linuxPlatform) probe(ctx context.Context) probeResult {
 			Help:   []model.HelpItem{actionHelp("Check again", model.EngineActionRefresh)},
 		}
 	}
-	return probeResult{Status: model.EngineStopped}
+	return probeResult{Status: model.EngineStopped, NoAnswer: noAnswer(err)}
 }
 
 func (p *linuxPlatform) artifacts() (docker, gvisor artifact, err error) {

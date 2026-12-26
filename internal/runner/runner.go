@@ -89,9 +89,11 @@ type Runner struct {
 	jobs    *jobs.Queue
 	ownJobs bool
 
-	ctx    context.Context // cancelled by Close; parent of background work
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	ctx         context.Context // cancelled by Close; parent of background work
+	cancel      context.CancelFunc
+	closeCtx    context.Context // ends at the start of Close, before ctx
+	stopClosing context.CancelFunc
+	wg          sync.WaitGroup
 
 	enqMu     sync.Mutex // an enqueue with the note of its id. Take it before mu. No cleanup of a job runs under it
 	mu        sync.Mutex
@@ -119,16 +121,19 @@ type Runner struct {
 	cloneRecoverAgain bool
 	cloneMu           chan struct{} // one journal recovery at a time; also the phase writes of incoming clones (see lockClones)
 
-	engineMu       sync.Mutex
-	conns          map[string]*engineConn // one per engine id
-	def            string                 // persisted default engine; "" picks the first that answers
-	dockerEndpoint string                 // persisted custom Docker endpoint
+	engineMu       sync.Mutex             // no call to an engine runs while it is held (look.go)
+	conns          map[string]*engineConn // one per engine id, the map never changes
+	builtin        builtinCard
+	def            string // persisted default engine; "" picks the first that answers
+	dockerEndpoint string // persisted custom Docker endpoint
 	docker         dockerProbe
 	dockerPin      string            // while a gVisor job restarts Docker: the only endpoint that the Docker probe tries
 	wanted         wantedEndpoint    // the Docker endpoint that Knoll goes back to when it answers again (wantLocked)
 	wantedAt       time.Time         // the last try of wanted
+	wantedTry      bool              // a try of wanted runs
 	isolation      map[string]string // persisted default isolation per engine (runc, runsc)
 	gv             gvisorCache       // gVisor driver of the Docker engine
+	gvDrops        int               // counts dropGVisorCache: a read that started before does not go in gv
 
 	recMu   sync.Mutex
 	recs    map[string]*liveRec      // node recordings that run, by id
@@ -186,12 +191,13 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		return nil, fmt.Errorf("runner: %w", err)
 	}
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	closing, stopClosing := context.WithCancel(rctx)
 	r := &Runner{
 		cfg: cfg, nodeID: nodeID, store: st, deps: d, act: act,
 		log:    slog.Default().With("component", "runner"),
 		ctx:    rctx,
-		cancel: cancel,
-		locks:  map[string]*denLock{}, creating: map[string]*createOp{}, jobIDs: map[string]string{},
+		cancel: cancel, closeCtx: closing, stopClosing: stopClosing,
+		locks: map[string]*denLock{}, creating: map[string]*createOp{}, jobIDs: map[string]string{},
 		snapshotting: map[string]cloneSnap{}, cloneRuns: map[string]*cloneRun{}, clonesIn: map[string]*cloneIn{},
 		cloneMu: make(chan struct{}, 1),
 		conns:   map[string]*engineConn{},
@@ -352,6 +358,7 @@ func (r *Runner) markAuto(js []model.Job, engine string) {
 // Dens keep running. Jobs of the runner are canceled: the queue may
 // outlive it.
 func (r *Runner) Close() error {
+	r.stopClosing()         // an image update check that waits for an engine ends now
 	r.img.autoJobsMu.Lock() // an auto image update queues and records all its jobs, or none
 	r.mu.Lock()
 	r.closed = true
@@ -482,18 +489,16 @@ func (r *Runner) Info(ctx context.Context) (model.NodeInfo, error) {
 	}
 	counts := engineCounts(ctx, recs)
 	ready := r.readyEngines(ctx)
-	r.engineMu.Lock()
-	ni.DefaultEngine = r.defaultEngineLocked(ctx)
-	endpoints, isoDefs := map[string]string{}, map[string]string{}
-	for id, c := range r.conns {
-		endpoints[id] = c.host
-		isoDefs[id] = r.isolationDefaultLocked(id)
+	ni.DefaultEngine, _ = r.defaultEngine(ctx)
+	isoDefs := map[string]string{}
+	for _, id := range engineIDs {
+		isoDefs[id] = r.isolationDefault(id)
 	}
-	r.engineMu.Unlock()
 	for _, id := range engineIDs {
 		ne := model.NodeEngine{ID: id, Name: engineName(id), Default: id == ni.DefaultEngine,
 			Isolations: []string{}, Kinds: []model.DenKind{}, Dens: counts[id]}
-		if info, ok := ready[id]; ok {
+		if e, ok := ready[id]; ok {
+			info := e.info
 			ne.Ready = true
 			ne.Engine, ne.OS, ne.Arch = info.Engine, info.OS, info.Arch
 			ne.Isolations = usableIsolations(info)
@@ -502,7 +507,7 @@ func (r *Runner) Info(ctx context.Context) (model.NodeInfo, error) {
 			if info.OS == "linux" {
 				ne.Kinds = []model.DenKind{model.KindDesktop, model.KindShell}
 			}
-			c := r.nodeCapacity(info, endpoints[id])
+			c := r.nodeCapacity(info, e.endpoint)
 			ne.Capacity = &c
 			ne.DefaultResources = &model.DefaultResources{
 				Desktop: defaultResources(model.KindDesktop, c),
@@ -518,13 +523,15 @@ func (r *Runner) Info(ctx context.Context) (model.NodeInfo, error) {
 		}
 	}
 	if def := ni.Engine(ni.DefaultEngine); def != nil && def.Ready {
-		if _, be, _, err := r.engineBackend(ctx, def.ID); err == nil {
-			ni.Ready = len(def.Kinds) > 0
-			for _, k := range def.Kinds {
-				st, usable := r.imageStatus(ctx, def.ID, be, k)
-				ni.Images = append(ni.Images, model.NodeImage{Kind: k, Status: st})
-				ni.Ready = ni.Ready && usable
-			}
+		ni.Ready = len(def.Kinds) > 0
+		be := ready[def.ID].be
+		if ready[def.ID].slow {
+			be = nil
+		}
+		for _, k := range def.Kinds {
+			st, usable := r.imageStatus(ctx, def.ID, be, k)
+			ni.Images = append(ni.Images, model.NodeImage{Kind: k, Status: st})
+			ni.Ready = ni.Ready && usable
 		}
 	}
 	ni.ImageUpdateMode, ni.ImageSource = r.imageUpdateMode(), r.imageSource()

@@ -70,6 +70,9 @@ func pingDocker(ctx context.Context, host, tlsDir string) error {
 	return nil
 }
 
+// noAnswer reports whether err of pingDocker is only a time limit.
+func noAnswer(err error) bool { return errors.Is(err, context.DeadlineExceeded) }
+
 // runningContainers counts the running containers of a Docker endpoint.
 func runningContainers(ctx context.Context, host, tlsDir string) (int, error) {
 	c, base, err := dockerHTTP(host, tlsDir)

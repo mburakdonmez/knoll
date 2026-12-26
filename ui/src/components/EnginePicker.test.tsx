@@ -25,6 +25,15 @@ const docker = (over: Partial<Engine> = {}): Engine => ({
   ...over,
 })
 
+const silentDocker = () =>
+  docker({
+    default: true,
+    detail: 'The Docker engine at unix:///run/docker.sock takes calls and does not answer them.',
+    no_answer_since: '2026-12-01T10:00:00Z',
+    help: undefined,
+    endpoint: 'unix:///run/docker.sock',
+  })
+
 const builtin = (over: Partial<Engine> = {}): Engine => ({
   id: 'builtin',
   name: 'Built-in (gVisor)',
@@ -112,6 +121,15 @@ describe('EnginePicker', () => {
     expect(within(b).getByText('Built-in runtime: off (set by the node)')).toBeTruthy()
     expect(within(b).queryByText('Not available on this machine')).toBeNull()
     expect(within(b).queryByRole('button', { name: 'Details' })).toBeNull()
+  })
+
+  it('shows a Docker engine that takes calls and does not answer them, and what to do', async () => {
+    renderPicker({ [`GET ${ENGINES}`]: () => json(200, [silentDocker(), builtin()]) })
+    const d = await screen.findByRole('article', { name: 'Docker' })
+    expect(within(d).getByText('No answer')).toBeTruthy()
+    expect(within(d).getByText(/takes calls and does not answer them\. No answer since .*2026/)).toBeTruthy()
+    expect(within(d).queryByText('Not running')).toBeNull()
+    expect(within(d).getByRole('button', { name: 'Check again' })).toBeTruthy()
   })
 
   it('shows the dens in another engine and connects to its last endpoint', async () => {

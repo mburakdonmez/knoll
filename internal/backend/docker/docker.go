@@ -51,6 +51,10 @@ func NewTLS(host, certDir string) (*Backend, error) {
 		filepath.Join(certDir, "ca.pem"), filepath.Join(certDir, "cert.pem"), filepath.Join(certDir, "key.pem")))
 }
 
+// dialTimeout is longer than each limit of the runner for a short read. The client reports a dial that takes too long
+// as a refused connection, and the runner must not read a time limit as "the engine is away".
+const dialTimeout = 2 * time.Minute
+
 func newClient(host string, extra ...client.Opt) (*Backend, error) {
 	source := "explicit"
 	if host == "" {
@@ -59,6 +63,9 @@ func newClient(host string, extra ...client.Opt) (*Backend, error) {
 	opts := []client.Opt{client.FromEnv}
 	if host != "" {
 		opts = append(opts, client.WithHost(host))
+	}
+	if strings.HasPrefix(host, "tcp://") {
+		opts = append(opts, client.WithDialContext((&net.Dialer{Timeout: dialTimeout}).DialContext))
 	}
 	opts = append(opts, extra...)
 	cli, err := client.New(opts...)

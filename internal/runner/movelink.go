@@ -116,7 +116,7 @@ func (r *Runner) checkStopped(ctx context.Context, ids []string) error {
 			unknown = append(unknown, rec.Name)
 			continue
 		}
-		c, err := be.Inspect(ctx, rec.ContainerID)
+		c, err := inspect(ctx, be, rec.ContainerID)
 		if errors.Is(err, backend.ErrNotFound) {
 			if r.provenGone(ctx, be, rec) != nil {
 				unknown = append(unknown, rec.Name)

@@ -38,7 +38,7 @@ func (r *Runner) startBuiltinAtBoot(ctx context.Context) {
 	if r.def != model.EngineBuiltin || r.deps.builtin == nil {
 		return
 	}
-	if r.deps.builtin.Info(ctx).Status != model.EngineStopped {
+	if r.builtinInfo(ctx, true).Status != model.EngineStopped {
 		return
 	}
 	if err := r.deps.builtin.Do(ctx, model.EngineActionRequest{Action: model.EngineActionStart}); err != nil {

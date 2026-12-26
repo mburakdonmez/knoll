@@ -143,13 +143,14 @@ func (p *darwinPlatform) probe(ctx context.Context) probeResult {
 		}
 		return r
 	}
-	if err := pingDocker(ctx, p.endpoint(), ""); err == nil {
+	err := pingDocker(ctx, p.endpoint(), "")
+	if err == nil {
 		return probeResult{Status: model.EngineRunning, Endpoint: p.endpoint()}
 	}
 	if p.hostAgentAlive() {
-		return probeResult{Status: model.EngineError, Detail: "The VM runs, but Docker Engine does not answer."}
+		return probeResult{Status: model.EngineError, Detail: "The VM runs, but Docker Engine does not answer.", NoAnswer: noAnswer(err)}
 	}
-	return probeResult{Status: model.EngineStopped}
+	return probeResult{Status: model.EngineStopped, NoAnswer: noAnswer(err)}
 }
 
 // artifacts are the downloads for this Mac: Lima, the VM image, Docker and gVisor.

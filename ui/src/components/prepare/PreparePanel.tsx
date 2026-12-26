@@ -10,7 +10,7 @@ import { HelpRow, ProblemLine } from '../engine/Help'
 import { ResourceFields } from '../engine/ResourceFields'
 import { resourceInput, resourceLimits, resourceProblem, toResources, type ResourceInput } from '../engine/format'
 import { RefreshGlyph } from '../engine/icons'
-import { BUSY, PROBLEM_TEXT, STATUS_CLASS, STATUS_LABEL } from '../engine/status'
+import { BUSY, engineProblem, STATUS_CLASS, statusLabel } from '../engine/status'
 import { ImageChecks } from './ImageChecks'
 import { PrepareProgress } from './PrepareProgress'
 import { SourceChoice } from './SourceChoice'
@@ -86,7 +86,8 @@ export function PreparePanel({ nodeId, source = 'release', deniedReason, onFinis
   const resValue: ResourceInput = { ...resourceInput(selected?.resources ?? {}), ...edits }
   const resProblem = sized ? resourceProblem(resValue, limits) : null
 
-  const unusable = !selected || selected.status === 'unsupported' || selected.status === 'not_found'
+  const unusable = !selected || selected.status === 'unsupported' || selected.status === 'not_found' || !!selected.no_answer_since
+  const problem = selected ? engineProblem(selected) : null
   const noSource = want.length > 0 && !sourceAvailable(pick, wantImgs)
   const blocked = unusable || running || prep.sending || !!deniedReason || resProblem !== null || allReady || noSource
 
@@ -152,7 +153,7 @@ export function PreparePanel({ nodeId, source = 'release', deniedReason, onFinis
                       )}
                       <span className={`badge ${STATUS_CLASS[e.status] ?? ''}`}>
                         <span className="badge-dot" aria-hidden="true" />
-                        {STATUS_LABEL[e.status] ?? e.status}
+                        {statusLabel(e)}
                       </span>
                     </span>
                     {e.description && <span className="muted small">{e.description}</span>}
@@ -164,10 +165,10 @@ export function PreparePanel({ nodeId, source = 'release', deniedReason, onFinis
         </fieldset>
       )}
 
-      {selected && !running && PROBLEM_TEXT[selected.status] && (
+      {selected && !running && problem && (
         <div className="stack tight">
           <div className="row space-between">
-            <ProblemLine text={PROBLEM_TEXT[selected.status]!} detail={selected.detail} />
+            <ProblemLine {...problem} />
             {selected.actions?.includes('refresh') && (
               <button
                 type="button"

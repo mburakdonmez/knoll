@@ -279,6 +279,8 @@ func (s *encoderSession) close() {
 	s.grab.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	ctx, end := s.r.whileAnswers(ctx, s.be)
+	defer end()
 	if err := s.be.Remove(ctx, s.cid); err != nil && !errors.Is(err, backend.ErrNotFound) {
 		s.r.log.Warn("remove encoder container", "container", s.cid, "err", err)
 	}
@@ -837,20 +839,20 @@ func (r *Runner) CheckJob(ctx context.Context, id string) error {
 
 // removeEncoders removes encoder containers of this node that no recording uses.
 func (r *Runner) removeEncoders() {
-	for id := range r.readyEngines(r.ctx) {
-		_, be, _, err := r.engineBackend(r.ctx, id)
-		if err != nil {
-			continue
-		}
-		conts, err := be.List(r.ctx, map[string]string{labelRecorder: r.nodeID})
-		if err != nil {
-			continue
-		}
-		for _, c := range conts {
-			if r.live(c.Labels[labelRecording]) == nil {
-				_ = be.Remove(r.ctx, c.ID)
+	for _, e := range r.readyEngines(r.ctx) {
+		r.background(func() { // one for each engine: a silent one does not hold up the other
+			ctx, cancel := r.whileAnswers(r.ctx, e.be)
+			defer cancel()
+			conts, err := e.be.List(ctx, map[string]string{labelRecorder: r.nodeID})
+			if err != nil {
+				return
 			}
-		}
+			for _, c := range conts {
+				if r.live(c.Labels[labelRecording]) == nil {
+					_ = e.be.Remove(ctx, c.ID)
+				}
+			}
+		})
 	}
 }
 

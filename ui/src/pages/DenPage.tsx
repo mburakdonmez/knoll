@@ -423,7 +423,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
               {b.error}
             </div>
           )}
-          {b.engine_other && b.error && (
+          {b.state === 'stopped' && b.error && (
             <div className="callout warn" role="status">
               {b.error}
             </div>

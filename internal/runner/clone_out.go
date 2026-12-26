@@ -274,6 +274,8 @@ func (r *Runner) cloneOutSteps(ctx context.Context, clone store.Record, m model.
 	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
+	cctx, end := r.whileAnswers(cctx, snap.srcBE)
+	defer end()
 	_ = steps.run("cleanup", func() error {
 		r.removeStage(cctx, snap.srcBE, clone.ID, d)
 		if d.CommitRef != "" {

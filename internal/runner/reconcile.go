@@ -132,9 +132,10 @@ func (r *Runner) nodeLabels() map[string]string {
 	return map[string]string{backend.LabelManaged: "true", backend.LabelNode: r.nodeID}
 }
 
-// reconcile runs once per engine (engineConn.key), when it first answers. Only
-// dens of that engine take part, and dens elsewhere wait for their own. Callers hold engineMu.
-func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backend, identity string) error {
+// reconcile runs once per engine (engineKey), when it first answers. Only
+// dens of that engine take part, and dens elsewhere wait for their own. Only the look of the engine calls it. limit is
+// for the container list.
+func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine string, be backend.Backend, identity string) error {
 	creating := r.creatingDens() // as in list
 	all, err := r.store.List(ctx)
 	if err != nil {
@@ -149,7 +150,9 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 			recs = append(recs, rec)
 		}
 	}
-	conts, err := provenList(ctx, be, identity, r.nodeLabels())
+	conts, err := ask(ctx, limit, func(ctx context.Context) ([]backend.Container, error) {
+		return provenList(ctx, be, identity, r.nodeLabels())
+	})
 	if err != nil {
 		return err
 	}
@@ -186,7 +189,9 @@ func (r *Runner) reconcile(ctx context.Context, engine string, be backend.Backen
 		if known[c.Labels[backend.LabelDen]] {
 			continue // a den of another engine with the same id
 		}
-		if err := r.adopt(ctx, be, c, engine, identity); err != nil {
+		if err := r.adopt(ctx, be, c, engine, identity); isSilent(err) {
+			return err // the next try of the look adopts the others
+		} else if err != nil {
 			r.log.Warn("ignoring labeled container", "container", c.ID[:min(12, len(c.ID))], "name", c.Name, "reason", err)
 		}
 	}
@@ -207,7 +212,7 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 	if kind != model.KindDesktop && kind != model.KindShell {
 		return badRequest("invalid %s label %q", backend.LabelKind, kind)
 	}
-	full, err := be.Inspect(ctx, c.ID)
+	full, err := inspect(ctx, be, c.ID)
 	if err != nil {
 		return err
 	}
@@ -310,10 +315,8 @@ func parseDisplay(s string) *model.Display {
 	return &model.Display{Width: wi, Height: hi}
 }
 
-// list returns every den. Dens of an engine that answers are synced
-// with it; dens of an engine that does not answer are shown stopped with
-// an error naming it, and dens elsewhere stopped with an error that tells what
-// to do (never stored). Creating dens carry the progress of their pull.
+// list returns every den, synced with its engine. Never stored: dens of an engine that is away or silent show stopped
+// with an error, and so do dens elsewhere. Creating dens carry the progress of their pull.
 func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 	// Before the read: a creation that ends after it has an old record here.
 	creating := r.creatingDens()
@@ -329,8 +332,10 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 	}
 	changed := map[string]store.Record{}
 	deleted := map[string]bool{} // stopped dens with DeleteOnStop
-	down := map[string]bool{}
-	other := map[string]bool{} // dens elsewhere
+	down := map[string]string{}  // engine that is away or silent -> the error of its dens
+	other := map[string]bool{}   // dens elsewhere
+	silent := map[string]bool{}  // engines
+	r.askAll(slices.DeleteFunc(slices.Collect(maps.Keys(byEngine)), func(id string) bool { return r.conns[id] == nil })...)
 	homes := map[string]string{}
 	var builtinBE backend.Backend
 	for engine, mine := range byEngine {
@@ -339,8 +344,14 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			down[engine] = true
+			down[engine] = fmt.Sprintf("The %s runtime is not running.", engineName(engine))
+			if isSilent(err) {
+				down[engine], silent[engine] = silentText(engine), true
+			}
 			continue
+		}
+		if isSilent(err) {
+			continue // slow: the saved states are the last known ones
 		}
 		if err != nil {
 			r.log.Warn("list containers", "engine", engine, "err", err)
@@ -358,7 +369,7 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 		mine, away := splitElsewhere(mine, conts, v.identity, creating)
 		maps.Copy(other, away)
 		if doomed := stoppedEphemeral(mine, conts, r.sweepBusy(ctx)); len(doomed) > 0 {
-			for id := range r.deleteStoppedAll(ctx, be, doomed) {
+			for id := range r.sweepStopped(ctx, be, doomed) {
 				deleted[id] = true
 			}
 			mine = slices.DeleteFunc(mine, func(rec store.Record) bool { return deleted[rec.ID] })
@@ -394,9 +405,8 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 		if other[rec.ID] {
 			recs[i].State, recs[i].Error, recs[i].EngineOther = model.StateStopped, engineOtherText(rec), true
 		}
-		if down[rec.Engine] {
-			recs[i].State = model.StateStopped
-			recs[i].Error = fmt.Sprintf("The %s runtime is not running.", engineName(rec.Engine))
+		if text, ok := down[rec.Engine]; ok && !(silent[rec.Engine] && creating[rec.ID]) { // a creation goes on
+			recs[i].State, recs[i].Error = model.StateStopped, text
 		}
 		if recs[i].State == model.StateCreating {
 			recs[i].Progress = r.pullProgress(rec.ID)
@@ -405,7 +415,9 @@ func (r *Runner) list(ctx context.Context) ([]store.Record, error) {
 	if err := r.fillPorts(ctx, recs); err != nil {
 		return nil, err
 	}
-	r.markRestartNeeded(ctx, builtinBE, recs)
+	mctx, cancel := context.WithTimeout(ctx, callWait)
+	r.markRestartNeeded(mctx, builtinBE, recs)
+	cancel()
 	rb := r.recordingDens()
 	for i := range recs {
 		recs[i].Recording = rb[recs[i].ID]

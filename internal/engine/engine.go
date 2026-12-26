@@ -34,6 +34,8 @@ var (
 	ErrConflict   = errors.New("not allowed now")
 	ErrBadRequest = errors.New("bad request")
 	ErrNotRunning = errors.New("the built-in engine is not running")
+	// ErrNoAnswer: the engine takes calls and does not answer them. It can still run.
+	ErrNoAnswer = errors.New("the built-in engine does not answer")
 )
 
 // Options configure a builtin engine. Zero values take the defaults. Tests

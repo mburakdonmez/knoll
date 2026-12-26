@@ -19,6 +19,7 @@ type Error struct {
 	Kind    model.DenKind // DetailImageMissing
 	Engine  string        // DetailImageMissing, DetailEngineNotReady, DetailEngineOther
 	answers bool          // DetailEngineNotReady: the engine answers, but its dens are not known
+	silent  bool          // DetailEngineNotReady: the engine takes calls and does not answer them (isSilent)
 }
 
 func (e *Error) Error() string { return e.Message }

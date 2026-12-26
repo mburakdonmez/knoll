@@ -11,7 +11,7 @@ import (
 // background, and on the built-in engine the auto gVisor update. Callers may hold engineMu.
 func (r *Runner) engineConnected(id string) {
 	r.background(func() {
-		if _, err := r.checkImageUpdates(r.ctx, id); err != nil {
+		if _, err := r.checkImageUpdates(r.closeCtx, id); err != nil {
 			r.log.Warn("auto image update", "engine", id, "err", err)
 		}
 	})

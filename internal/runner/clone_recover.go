@@ -136,8 +136,13 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 	if err != nil {
 		return err
 	}
+	if srcBE != nil {
+		var end context.CancelFunc
+		ctx, end = r.whileAnswers(ctx, srcBE)
+		defer end()
+	}
 	if srcBE != nil && d.SourceStopped && (row.Phase == phaseSourceStopped || row.Phase == phaseSnapshotted) {
-		if err := r.restartSource(ctx, srcBE, row.SourceID); errors.Is(err, errSourceWaits) {
+		if err := r.restartSource(ctx, srcBE, row.SourceID); errors.Is(err, errSourceWaits) || isSilent(err) {
 			return err
 		} else if err != nil {
 			r.log.Warn("start the source of an interrupted clone", "den", row.SourceID, "err", err)
@@ -152,6 +157,11 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 			if !sameEngine || srcBE == nil {
 				if dstBE, err = r.recoverBackend(ctx, &d, d.TargetEngine, d.TargetHome, row.ID); err != nil {
 					return err
+				}
+				if dstBE != nil {
+					var end context.CancelFunc
+					ctx, end = r.whileAnswers(ctx, dstBE)
+					defer end()
 				}
 			}
 			if dstBE != nil {
@@ -176,6 +186,9 @@ func (r *Runner) recoverCloneLocked(ctx context.Context, row store.Clone) error 
 			removeImage(ctx, r, srcBE, d.CommitRef)
 		}
 	}
+	if cause := context.Cause(ctx); isSilent(cause) {
+		return cause // the clean-up did not end: the row stays
+	}
 	r.log.Info("clone journal ended", "clone", row.ID, "direction", row.Direction, "phase", row.Phase)
 	return r.store.DeleteClone(ctx, row.ID)
 }
@@ -194,7 +207,7 @@ func (r *Runner) cloneBackend(ctx context.Context, d *cloneData, engine, home, d
 	}
 	hasHome := err == nil && rec.HomeEngine != homeNone
 	if hasHome || d.HomesKnown && home != "" { // not from the cache: what follows deletes
-		if info, err = be.Info(ctx); err != nil {
+		if info, err = ask(ctx, readLimit, be.Info); err != nil {
 			return nil, err
 		}
 	}
@@ -212,6 +225,9 @@ func (r *Runner) cloneBackend(ctx context.Context, d *cloneData, engine, home, d
 // recoverBackend is cloneBackend for the recovery. While another engine is in use, the row waits (engine_other). It
 // does not wait when the user removed den from Knoll: then the backend is nil, and that side has nothing to do.
 func (r *Runner) recoverBackend(ctx context.Context, d *cloneData, engine, home, den string) (backend.Backend, error) {
+	if e, err := r.readyEngine(ctx, engine); err == nil && e.slow {
+		return nil, engineSilent(e.id) // the rows of the other engine do not wait for it
+	}
 	be, err := r.cloneBackend(ctx, d, engine, home, den)
 	if isEngineOther(err) {
 		if _, gerr := r.store.Get(ctx, den); errors.Is(gerr, store.ErrNotFound) {
@@ -234,7 +250,7 @@ func (r *Runner) restartSource(ctx context.Context, be backend.Backend, id strin
 	if rec.ContainerID == "" {
 		return nil
 	}
-	c, err := be.Inspect(ctx, rec.ContainerID)
+	c, err := inspect(ctx, be, rec.ContainerID)
 	if errors.Is(err, backend.ErrNotFound) {
 		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
 			return errors.Join(errSourceWaits, gerr)

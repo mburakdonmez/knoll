@@ -45,6 +45,12 @@ it('tells what to do for a den whose container is in another engine', async () =
   expect(note.getAttribute('role')).toBe('status')
 })
 
+it('tells why a den shows stopped while its runtime does not answer', async () => {
+  renderPage(false, { state: 'stopped', error: 'The Docker runtime does not answer.' })
+  const note = await screen.findByText('The Docker runtime does not answer.')
+  expect(note.getAttribute('role')).toBe('status')
+})
+
 function renderPage(recording: boolean, over: Partial<Den> = {}) {
   const calls = mockFetch({
     [`GET ${B}`]: () => json(200, den({ recording, ...over })),

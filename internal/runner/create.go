@@ -291,16 +291,22 @@ func (r *Runner) provision(ctx context.Context, be backend.Backend, rec store.Re
 		// Deleted, or the runner is closing; the next start reconciles.
 		return
 	}
-	if err != nil && rec.ContainerID != "" && errors.Is(err, backend.ErrNotFound) {
-		if gerr := r.provenGone(ctx, be, rec); gerr != nil {
-			// The answer is not from the engine of the den. That engine gives the state of the container later.
-			r.log.Warn("den creation not checked to its end", "den", rec.ID, "name", rec.Name, "err", gerr)
-			if serr := r.store.SetState(r.ctx, rec.ID, model.StateStopped, ""); serr != nil {
-				r.log.Error("store den state", "den", rec.ID, "err", serr)
-			}
-			r.logProvision(rec, gerr, "")
-			return
+	var unsure error // the engine of the den did not say what happened to the container
+	switch {
+	case err == nil || rec.ContainerID == "":
+	case isSilent(err):
+		unsure = err
+	case errors.Is(err, backend.ErrNotFound):
+		unsure = r.provenGone(ctx, be, rec)
+	}
+	if unsure != nil {
+		// That engine gives the state of the container later.
+		r.log.Warn("den creation not checked to its end", "den", rec.ID, "name", rec.Name, "err", unsure)
+		if serr := r.store.SetState(r.ctx, rec.ID, model.StateStopped, ""); serr != nil {
+			r.log.Error("store den state", "den", rec.ID, "err", serr)
 		}
+		r.logProvision(rec, unsure, "")
+		return
 	}
 	if err != nil {
 		r.log.Warn("den creation failed", "den", rec.ID, "name", rec.Name, "err", err)
@@ -423,9 +429,20 @@ func (r *Runner) containerSpec(rec store.Record) backend.Spec {
 var imageLabelsCleared = []string{backend.LabelLink, backend.LabelDeleteOnStop, labelRecorder, labelRecording,
 	labelGVisorCheck, labelClone, labelCloneFromName, labelCloneAutoName}
 
-// waitReady waits until the den answers: desktop = the VNC port sends an
-// RFB banner, shell = exec "true" succeeds.
+// waitReady waits until the den answers. An error is silent when the engine does not answer: the den can be ready.
 func (r *Runner) waitReady(ctx context.Context, be backend.Backend, rec store.Record) error {
+	err := r.untilReady(ctx, be, rec)
+	if err != nil && ctx.Err() == nil {
+		if _, ierr := ask(ctx, callWait, be.Info); isSilent(ierr) {
+			return ierr
+		}
+	}
+	return err
+}
+
+// untilReady waits for the answer of the den: desktop = the VNC port sends an
+// RFB banner, shell = exec "true" succeeds.
+func (r *Runner) untilReady(ctx context.Context, be backend.Backend, rec store.Record) error {
 	timeout := readyShell
 	if rec.Kind == model.KindDesktop {
 		timeout = readyDesktop

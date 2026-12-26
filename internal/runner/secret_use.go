@@ -394,7 +394,9 @@ func (r *Runner) scheduleSecretSweep(be backend.Backend, recs []store.Record) {
 			}
 			unlock := r.lockQuiet(rec.ID)
 			defer unlock()
-			r.sweepSecretFiles(r.ctx, be, rec, false)
+			ctx, cancel := r.whileAnswers(r.ctx, be)
+			defer cancel()
+			r.sweepSecretFiles(ctx, be, rec, false)
 		}()
 	}
 }

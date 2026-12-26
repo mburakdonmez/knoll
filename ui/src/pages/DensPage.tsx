@@ -624,7 +624,7 @@ function PowerChip({
   // Clear the optimistic label as soon as the den leaves the state of the click.
   if (pending && pending.from !== b.state) setPending(null)
 
-  const error = b.state === 'error' || b.engine_other ? b.error : undefined
+  const error = b.state === 'error' || b.state === 'stopped' ? b.error : undefined // stopped: its engine is away, silent or another one
   // Nothing else in the row tells it, so this text stays also where the other states are icons.
   const iconOnly = icons && !b.engine_other
   const state = denStateLabel(b)

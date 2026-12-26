@@ -369,6 +369,8 @@ knoll den rm --forget dev desk       # their engine is gone: removes them from K
 
 When the container of a den is in another engine than the one that Knoll uses now, `rm` refuses and deletes nothing. `knoll runtime ls` shows the last endpoint of that engine, and the command that selects it. If that engine was reset or removed, use `--forget`. It removes only the entry of the den in Knoll and deletes no files. Secret values stay in the den. If its engine is used again, the den comes back as a den of this computer only, not in the team. It refuses a den that Knoll can delete, and it needs Knoll 0.3.2 or newer on the node. See [Dens in another engine](runtimes.md#dens-in-another-engine).
 
+When the runtime of a den does not answer, `rm` also refuses and deletes nothing. Try again when the runtime answers, or use `--forget`. See [A runtime that does not answer](runtimes.md#a-runtime-that-does-not-answer).
+
 A script that a person starts in a terminal has that terminal as its input. Thus `rm` asks there too, and the script waits for the answer. The question goes to stderr, so a script that hides stderr waits with no text. Add `--yes` to `rm` in such a script.
 
 `stop` asks only when it deletes a den: see [Temporary dens](#temporary-dens). If the answer is not `y` or `yes`, the command changes no den and the exit code is not zero.
