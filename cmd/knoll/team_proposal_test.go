@@ -50,7 +50,7 @@ func (h *importHub) copyProposal(t *testing.T, r result, base, args []string, re
 		}
 		return h.command(t, append(append(append([]string{}, base...), "--node", ref), args...)...)
 	}
-	if args[1] == "import" {
+	if args[1] == "import" || args[1] == "create" {
 		again, env := proposedImport(t, r, "")
 		return runCLIEnv(t, h.home, strings.TrimPrefix(h.url, "http://"), env, "", again...)
 	}
@@ -83,7 +83,7 @@ func TestProposalWithTwoRelays(t *testing.T) {
 				again := must(t, h.copyProposal(t, r, base, args, "p:"+h.acme+":g1"))
 				right, other := gotCalls(h.relay), gotCalls(far)
 				if name == "create" { // the fake relay does not count it
-					right, other = strings.Count(again.stderr, " on node gpu..."), strings.Count(again.stderr, " on node far-2...")
+					right, other = strings.Count(again.stderr, ` on node "gpu" of `), strings.Count(again.stderr, ` on node "far-2" of `)
 				}
 				if right == 0 || other != 0 {
 					t.Errorf("%d calls to the right relay, %d to the other one\nafter %v", right, other, r.err)
@@ -190,7 +190,7 @@ func TestProposalWithAGoodAccount(t *testing.T) {
 			again := must(t, h.copyProposal(t, r, nil, args, ""))
 			calls := gotCalls(h.relay)
 			if name == "create" { // the fake relay does not count it
-				calls = strings.Count(again.stderr, " on node gpu...")
+				calls = strings.Count(again.stderr, ` on node "gpu" of `)
 			}
 			if calls == 0 {
 				t.Errorf("no call to the relay\nafter %v", r.err)

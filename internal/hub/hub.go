@@ -56,6 +56,8 @@ type Backend interface {
 	// it is never a lost link. team is the one of its node when p is a profile of that relay, else "".
 	HostLink(ctx context.Context, p profiles.Entry) (link, team string)
 	Links() []model.NodeLink
+	// HostTeam is the team of this node on the relay in this process, or nil, also when ctx ends first. It is no link.
+	HostTeam(ctx context.Context) *model.HostTeam
 	CreateLink(ctx context.Context, req model.LinkRequest) (model.NodeLink, error)
 	// SetLinkURL moves a link to a new URL of its relay and keeps its dens.
 	SetLinkURL(ctx context.Context, id, relayURL string) (model.NodeLink, error)
@@ -159,6 +161,10 @@ type Hub struct {
 	waits         map[string]jobs.UpdateWait // node ref → the wait of an upgrade that the hub refuses for an old node
 }
 
+// hostTeamTimeout bounds the wait for the team of the relay in this process: its database can be slow, and the links
+// must not wait for it.
+const hostTeamTimeout = 2 * time.Second
+
 // New returns the Hub API handler.
 func New(cfg Config) (*Hub, error) {
 	if cfg.Logger == nil {
@@ -187,7 +193,14 @@ func New(cfg Config) (*Hub, error) {
 		h.respond(w, func() (any, error) { return h.b.UpdateSettings(r.Context(), s) })
 	})
 	h.mux.HandleFunc("GET /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, nonNilLinks(h.b.Links()))
+		links := nonNilLinks(h.b.Links())
+		if r.URL.Query().Get("host") == "true" {
+			ctx, cancel := context.WithTimeout(r.Context(), hostTeamTimeout)
+			defer cancel()
+			writeJSON(w, http.StatusOK, model.LinkList{Links: links, Host: h.b.HostTeam(ctx)})
+			return
+		}
+		writeJSON(w, http.StatusOK, links)
 	})
 	h.mux.HandleFunc("POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
 		var req model.LinkRequest

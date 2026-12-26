@@ -54,7 +54,7 @@ func TestImportCleansNames(t *testing.T) {
 	h = setup(t)
 	r = h.run(t, true, "2\n", h.archive)
 	h.wantTeam(t, r, h.beta, "n1")
-	if !strings.Contains(r.stderr, "into node "+clean+` of team "`+clean+`" on `+host(h.relay)+"...") {
+	if !strings.Contains(r.stderr, `into node "`+clean+`" of team "`+clean+`" on `+host(h.relay)+"...") {
 		t.Fatalf("import line: %q", r.stderr)
 	}
 	check(r.stderr)
@@ -80,7 +80,7 @@ func TestImportCleansFileAndDen(t *testing.T) {
 	}
 	r := h.run(t, false, "", file, "--name", "dev-2")
 	h.wantLocal(t, r)
-	if !strings.Contains(r.stderr, clean+" into node laptop...") || !strings.Contains(r.stdout, "Den dev-2 (") || strings.Contains(r.stderr, "\x07") {
+	if !strings.Contains(r.stderr, clean+` into node "laptop"...`) || !strings.Contains(r.stdout, "Den dev-2 (") || strings.Contains(r.stderr, "\x07") {
 		t.Fatalf("raw or missing name: %q %q", r.stderr, r.stdout)
 	}
 	// The node answers with a den name that is not valid: Knoll does not use that den.
@@ -115,7 +115,7 @@ func TestNodeQuestionNames(t *testing.T) {
 		return h
 	}
 	defer setTTY(true, true)()
-	want := `2) "gpu\x1b[2K` + strings.Repeat("b", maxLabel-10) + `…"  team Ac\u200bme (p) · `
+	want := `2) "gpu\x1b[2K` + strings.Repeat("b", maxLabel-10) + `…"  team "Ac\u200bme" (p) · `
 	for _, args := range [][]string{{"import", "FILE"}, {"create", "--kind", "shell"}} {
 		h := setup(t)
 		if args[0] == "import" {

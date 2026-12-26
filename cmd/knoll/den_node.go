@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -16,17 +17,8 @@ import (
 // inputTTY reports whether a command may ask a question; tests replace it.
 var inputTTY = inputIsTerminal
 
-// createNode is the node of `den create`: --node, else the only node that
-// can create, else a choice on a terminal.
-func createNode(ctx context.Context, cmd *cobra.Command, c *apiclient.Client) (*model.NodeSummary, error) {
-	l, err := c.NodeList(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return chooseNode(ctx, cmd, c, l, !cli.json && inputTTY(cmd))
-}
-
-// chooseNode is createNode in the list l. ask allows the question.
+// chooseNode is the node of a new den in the list l: --node, else the only node that
+// can create, else a choice on a terminal. ask allows the question.
 func chooseNode(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, l model.NodeList, ask bool) (*model.NodeSummary, error) {
 	n, can, err := c.CreateNodeIn(ctx, l, cli.node)
 	if err == nil || len(can) < 2 || !ask {
@@ -70,7 +62,8 @@ func pickLine(ctx context.Context, cmd *cobra.Command, lines []string) (int, err
 // maxRef is the longest node ref in a question. A ref has the name of its profile: at most 200 characters.
 const maxRef = 300
 
-// nodeWhere is the place of a node in a choice: "this machine" or "team Acme (profile), ref …".
+// nodeWhere is the place of a node in a choice: "this machine", or the team with the profile and the ref. The quotes
+// keep the team name apart from the words around it.
 func nodeWhere(n model.NodeSummary) string {
 	ready := "not prepared"
 	if n.Ready {
@@ -79,9 +72,12 @@ func nodeWhere(n model.NodeSummary) string {
 	if n.Local {
 		return "this machine · " + ready
 	}
-	where := "team " + dash(label(n.TeamName))
+	where := "team " + model.Quoted(cmp.Or(n.TeamName, n.TeamID), maxLabel)
 	if n.Profile != "" {
 		where += " (" + label(n.Profile) + ")"
+	}
+	if n.Via == "self" {
+		where += " · this machine"
 	}
 	return where + " · " + ready + " · " + model.Word(apiclient.NodeRef(&n), maxRef)
 }

@@ -67,6 +67,7 @@ type Hub struct {
 	ent          entranceState
 	cl           cloneState
 	imports      []ImportCall
+	creates      []CreateCall
 	allowed      map[[2]string][]string // user email, node id -> actions (SetAllowed)
 
 	profiles []model.Profile      // SetProfiles; nil: no such endpoint, as a relay
@@ -757,6 +758,20 @@ func (h *Hub) listAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+// CreateCall is a POST /api/v1/dens that made a den.
+type CreateCall struct {
+	Node string // node id
+	Team string // X-Knoll-Team of a relay call
+	model.CreateDenRequest
+}
+
+// Creates returns the calls that made a den so far.
+func (h *Hub) Creates() []CreateCall {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.creates)
+}
+
 func (h *Hub) create(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -836,6 +851,7 @@ func (h *Hub) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.dens[node] = append(h.dens[node], b)
+	h.creates = append(h.creates, CreateCall{node, r.Header.Get("X-Knoll-Team"), req})
 	h.pending[b.ID] = 1
 	writeJSON(w, 201, b)
 }

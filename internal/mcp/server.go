@@ -233,7 +233,7 @@ func register(s *sdk.Server, src ClientSource) {
 		Name: "create_den",
 		Description: "Create a new den and, by default, wait until it is running. " +
 			"kind \"desktop\" gives a graphical XFCE desktop for screenshot and input tools; kind \"shell\" gives a command line only. Returns the den, including its id and name. " +
-			"Give `node` (a ref from list_nodes) when more than one node may create dens. Also give it when the den would not be on this machine and a relay did not answer, or another node on which you may create dens is offline. " +
+			"Give `node` (a ref from list_nodes) when more than one node may create dens. Also give it when the den would not be on this machine and a relay did not answer, or another node on which you may create dens is offline. " + localDenHint + " " +
 			"With delete_on_stop the den exists only while it runs: any stop deletes it with its files. " +
 			"When the image of the kind is not ready on the runtime, it fails without creating anything and names both options: download (source release) or build on the node (source build) with prepare_node.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)},
@@ -246,7 +246,7 @@ func register(s *sdk.Server, src ClientSource) {
 			p["display_width"].Minimum = new(0.0)
 			p["display_height"].Minimum = new(0.0)
 		}),
-	}, bind(src, createDen))
+	}, bindTarget(src, createDen))
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "clone_den",
@@ -811,7 +811,8 @@ func listRuntimes(ctx context.Context, c *apiclient.Client, in nodeInput) (*sdk.
 	return listResult(out, failed)
 }
 
-func createDen(ctx context.Context, c *apiclient.Client, in createInput) (*sdk.CallToolResult, any, error) {
+func createDen(ctx context.Context, t *apiclient.Target, in createInput) (*sdk.CallToolResult, any, error) {
+	c := t.Client
 	n, _, err := c.CreateNode(ctx, in.Node)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w. Give `node` (a ref from list_nodes)", err)
@@ -848,6 +849,9 @@ func createDen(ctx context.Context, c *apiclient.Client, in createInput) (*sdk.C
 		}
 	}
 	res, err := jsonResult(viewOf(b, n))
+	if err == nil {
+		addLocalNote(ctx, t, res, "create_den", in.Node, n)
+	}
 	return res, nil, err
 }
 

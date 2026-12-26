@@ -37,7 +37,7 @@ func TestImportTeam(t *testing.T) {
 	h = setup(t)
 	r := h.run(t, true, "1\n", h.archive, "--team", "acme")
 	h.wantTeam(t, r, h.acme, "g1")
-	if !strings.Contains(r.stderr, "Create the den on which node?") || strings.Contains(r.stderr, "this machine") {
+	if !strings.Contains(r.stderr, "Create the den on which node?") || !strings.Contains(r.stderr, `2) "laptop"  team "acme" (p) · this machine · `) || strings.Count(r.stderr, "this machine") != 1 {
 		t.Fatalf("node question: %q", r.stderr)
 	}
 }
@@ -60,7 +60,7 @@ func TestImportProfile(t *testing.T) {
 	h := setup(t)
 	r := h.runLocal(t, true, "", "", "--profile", "p")
 	h.wantTeam(t, r, h.acme, "n1")
-	if strings.Contains(r.stderr, "which node") || !strings.Contains(r.stderr, "into node laptop of "+titled("acme", h.relay)+"...") {
+	if strings.Contains(r.stderr, "which node") || !strings.Contains(r.stderr, `into node "laptop" of `+titled("acme", h.relay)+"...") {
 		t.Fatalf("--profile: %q", r.stderr)
 	}
 	h = setup(t)
@@ -110,7 +110,7 @@ func TestImportTeamIsTheNamedTeam(t *testing.T) {
 		h := setup(t, true, name)
 		r := h.run(t, false, "", h.archive, "--team", h.acme)
 		h.wantTeam(t, r, h.acme, "g1")
-		if !strings.Contains(r.stderr, "into node gpu of "+titled("acme", h.relay)+"...") {
+		if !strings.Contains(r.stderr, `into node "gpu" of `+titled("acme", h.relay)+"...") {
 			t.Fatalf("the line has no team: %q", r.stderr)
 		}
 		for _, tty := range []bool{true, false} {
@@ -208,7 +208,7 @@ func TestImportOneRelayTwoURLs(t *testing.T) {
 		h := setup(t, "view", "create")
 		r := h.run(t, true, "2\n", h.archive)
 		h.wantTeam(t, r, h.acme, "n1")
-		if strings.Count(r.stderr, "team acme (p)") != 1 || strings.Contains(r.stderr, `laptop"  team "acme"`) || strings.Contains(r.stderr, "not usable now") {
+		if strings.Count(r.stderr, `team "acme" (p)`) != 1 || strings.Contains(r.stderr, `laptop"  team "acme" on`) || strings.Contains(r.stderr, "not usable now") {
 			t.Fatalf("old link %q: question: %q", oldLink, r.stderr)
 		}
 		for _, slug := range []bool{true, false} {

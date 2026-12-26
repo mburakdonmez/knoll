@@ -31,6 +31,7 @@ func (b hubBackend) UpdateSettings(context.Context, model.Settings) (model.Setti
 func (b hubBackend) LocalNode() (string, http.Handler)                         { return "n1", b.node.NodeAPI("n1") }
 func (b hubBackend) Links() []model.NodeLink                                   { return nil }
 func (b hubBackend) HostLink(context.Context, profiles.Entry) (string, string) { return "", "" }
+func (b hubBackend) HostTeam(context.Context) *model.HostTeam                  { return nil }
 func (b hubBackend) LinkOn(context.Context, profiles.Entry, string) (string, hub.LinkProof) {
 	return "", hub.NoProof
 }

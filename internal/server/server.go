@@ -773,6 +773,26 @@ func (s *Server) Links() []model.NodeLink {
 	return out
 }
 
+// HostTeam implements hub.Backend. A profile with this relay URL shows the node as this machine (isAt), except when
+// the relay has no public URL and listens on one address that is not loopback.
+func (s *Server) HostTeam(ctx context.Context) *model.HostTeam {
+	s.mu.Lock()
+	host := s.host
+	s.mu.Unlock()
+	if host == nil {
+		return nil
+	}
+	id, name, ok := host.relay.LocalTeam(ctx)
+	if !ok {
+		return nil
+	}
+	relayURL := cmp.Or(host.cfg.Relay.PublicURL, LocalURLFor(host.addr))
+	if u, err := tunnel.NormalizeRelayURL(relayURL, true); err == nil {
+		relayURL = u
+	}
+	return &model.HostTeam{RelayURL: relayURL, TeamID: id, TeamName: name, NodeID: s.nodeID}
+}
+
 // LinkOn implements hub.Backend: a saved link whose tunnel is connected now, or the node of the relay
 // in this process. A link stays saved after its relay removed the node, and then the node id is free there.
 func (s *Server) LinkOn(ctx context.Context, p profiles.Entry, team string) (string, hub.LinkProof) {

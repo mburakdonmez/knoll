@@ -19,6 +19,7 @@ knoll den start dev
 knoll den rm dev --yes
 ```
 
+- A task that needs a team secret needs a den in the team: add `--team TEAM`, or `--node` with the `ref` of a team node. Without them, `create` can make a local den on this machine, and it warns on stderr. `--local` makes a local den without the warning. MCP: give `node`. People in the team can see a team den, so ask the user before you make one.
 - `create` waits until the den runs. `--no-wait` returns at once.
 - `--prepare` gets a missing den image first. Without it, a missing image fails with `image_missing` and creates nothing.
 - `stop` ends the programs. The files stay. `rm` deletes the den and all its files. Ask the user before you remove a den that you did not create. On a terminal, `rm` asks first: `--yes` skips the question.

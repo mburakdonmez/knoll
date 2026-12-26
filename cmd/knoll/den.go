@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -232,11 +233,29 @@ func denCreateCmd() *cobra.Command {
 		prepare     bool
 		source      string
 		waitTimeout time.Duration
+		local       bool
 	)
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a den and wait until it runs",
+		Long: `Create a den and wait until it runs.
+
+A local den is in no team, and team secrets cannot attach to it. When this node is in a team and you
+give no --local, --node, --team or --profile, the command asks where to make the den. For this
+question, stdin and stderr must be terminals. Without the question, it writes a warning to stderr
+before it makes a local den.
+
+--team selects the team of the den, by the same rules as in knoll den import. When several nodes can
+create, with or without --team, the command asks for the node. This question needs only stdin as a
+terminal: when stderr is a file, the question goes to the file, and the command waits for the answer.
+With --json, or when stdin is not a terminal, the command never asks. Then --team gives the den to this
+machine if it can create in the team, else choose with --node.
+
+A team needs a signed-in profile: when there is none, the command makes no den and shows the commands to
+run.`,
 		Example: `  knoll den create --kind shell --name dev --node laptop
+  knoll den create --kind shell --name dev --team acme
+  knoll den create --kind shell --name dev --local
   knoll den create --kind desktop --cpus 2 --memory 4g --display 1440x900
   knoll den create --kind desktop --runtime builtin --prepare --source release`,
 		Args: cobra.NoArgs,
@@ -279,11 +298,14 @@ func denCreateCmd() *cobra.Command {
 			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			c, err := newClient(ctx)
+			t, err := placeTarget(ctx, local)
 			if err != nil {
 				return err
 			}
-			n, err := createNode(ctx, cmd, c)
+			c := t.Client
+			// The question for one of several nodes needs only stdin as a terminal, as in the versions before --local.
+			pl := &placer{placeWords: createWords, cmd: cmd, t: t, goos: runtime.GOOS, ask: !cli.json && inputTTY(cmd)}
+			n, err := pl.node(ctx, local)
 			if err != nil {
 				return err
 			}
@@ -318,10 +340,11 @@ func denCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !noWait && b.State == model.StateCreating {
-				if !cli.json {
-					say(cmd.ErrOrStderr(), "Creating den %s (%s) on node %s...\n", b.Name, b.ID, n.Name)
-				}
+			wait := !noWait && b.State == model.StateCreating
+			if !cli.json && (wait || n.TeamID != "") { // a team den always says its team and relay
+				say(cmd.ErrOrStderr(), "Creating den %s (%s) on %s...\n", b.Name, b.ID, pl.place(n))
+			}
+			if wait {
 				wctx, wcancel := context.WithTimeout(ctx, waitTimeout)
 				defer wcancel()
 				if b, err = c.WaitDen(wctx, apiclient.NodeRef(n), b.ID, time.Second); err != nil {
@@ -355,6 +378,7 @@ func denCreateCmd() *cobra.Command {
 	f.BoolVar(&req.DeleteOnStop, "rm", false, "delete the den when it stops: a stop, the end of its main process, a stop by the runtime or a failed start (restart keeps it)")
 	f.BoolVar(&noWait, "no-wait", false, "return at once, while the den is still creating")
 	f.DurationVar(&waitTimeout, "wait-timeout", 15*time.Minute, "how long to wait for the den to run")
+	f.BoolVar(&local, "local", false, localUsage)
 	return cmd
 }
 

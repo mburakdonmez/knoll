@@ -1,6 +1,11 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+
+	"github.com/mburakdonmez/knoll/internal/model"
+)
 
 // commandLine is cmd with flags, as a line to copy into the shell of goos. A flag is a name and a
 // value: an empty value leaves it out, and an empty name is the file argument. note is about the words
@@ -22,7 +27,9 @@ func commandLine(goos, cmd string, flags [][2]string) (line, note string) {
 			if name != "" {
 				word = strings.ToUpper(strings.TrimLeft(name, "-"))
 			}
-			missing = append(missing, word)
+			if !slices.Contains(missing, word) {
+				missing = append(missing, word)
+			}
 		}
 		if name != "" {
 			words = append(words, name)
@@ -35,13 +42,11 @@ func commandLine(goos, cmd string, flags [][2]string) (line, note string) {
 	return strings.TrimSpace(strings.Join(words, " ")), note
 }
 
-const plainChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:"
-
 // shellWord is s as one word for the shell of goos. It must be the same in each usual shell: cmd.exe and
 // PowerShell on Windows, else sh, zsh, fish and PowerShell. Some values have no such form.
 func shellWord(goos, s string) (word string, ok bool) {
 	if goos != "windows" {
-		if strings.Trim(s, plainChars+"@") == "" {
+		if strings.Trim(s, model.PlainChars+"@") == "" {
 			return s, true
 		}
 		// fish reads \' as a quote, and PowerShell reads U+2018 to U+201B as one.
@@ -50,7 +55,7 @@ func shellWord(goos, s string) (word string, ok bool) {
 		}
 		return "'" + s + "'", true
 	}
-	if strings.Trim(s, plainChars+`\`) == "" {
+	if strings.Trim(s, model.PlainChars+`\`) == "" {
 		return s, true
 	}
 	if strings.ContainsAny(s, "\"\u201c\u201d\u201e$`%!") || strings.HasSuffix(s, `\`) {

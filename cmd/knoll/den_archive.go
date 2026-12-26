@@ -134,7 +134,7 @@ name of the archive; when a den has that name, it is <name>-copy. The isolation 
 default of the runtime, or runsc when the archive has runsc: runc never comes from an archive.
 Use - to read the archive from stdin.
 
-A local den is in no team, and team secrets cannot attach to it. When this node has team links and
+A local den is in no team, and team secrets cannot attach to it. When this node is in a team and
 you give no --local, --node, --team or --profile, the command asks where to make the den. It asks
 before it sends the archive. It does not ask with --json, with -, or when stdin or stderr is not a
 terminal: it writes a warning to stderr before it makes a local den.
@@ -176,12 +176,14 @@ commands to run.`,
 				}
 				in, size = f, st.Size()
 			}
-			t, err := importTarget(ctx, local)
+			t, err := placeTarget(ctx, local)
 			if err != nil {
 				return visibleError{err}
 			}
-			im := &importer{cmd: cmd, t: t, goos: runtime.GOOS, file: args[0], req: req}
-			n, err := im.node(ctx, local)
+			// With - as the file, stdin is the archive and gives no answer.
+			ask := args[0] != "-" && !cli.json && inputTTY(cmd) && questionTTY(cmd)
+			pl := &placer{placeWords: importWords, cmd: cmd, t: t, goos: runtime.GOOS, file: args[0], ask: ask}
+			n, err := pl.node(ctx, local)
 			if _, own := err.(ownLines); err != nil && !own {
 				err = visibleError{err}
 			}
@@ -190,7 +192,7 @@ commands to run.`,
 			}
 			pr := &progressReader{r: in, total: size}
 			if !cli.json {
-				say(cmd.ErrOrStderr(), "Importing %s into %s...\n", args[0], im.into(n))
+				say(cmd.ErrOrStderr(), "Importing %s into %s...\n", args[0], pl.place(n))
 				pr.report = downloadProgress(cmd.ErrOrStderr())
 			}
 			b, err := t.Client.ImportDen(ctx, apiclient.NodeRef(n), pr, size, req)
@@ -208,6 +210,6 @@ commands to run.`,
 	f := cmd.Flags()
 	f.StringVar(&req.Name, "name", "", "name of the den (default: the name in the archive, or <name>-copy when it is taken)")
 	f.StringVar(&req.Engine, "runtime", "", "docker or builtin (default: the default runtime of the node)")
-	f.BoolVar(&local, "local", false, "make the den on this machine with no team: team secrets cannot attach to it")
+	f.BoolVar(&local, "local", false, localUsage)
 	return cmd
 }

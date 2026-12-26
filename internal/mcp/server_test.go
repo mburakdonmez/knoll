@@ -34,7 +34,12 @@ func setup(t *testing.T) (*apiclienttest.Hub, *sdk.ClientSession, context.Contex
 // connectHub runs an MCP server against hub and returns a client session.
 func connectHub(t *testing.T, ctx context.Context, hub *apiclienttest.Hub) *sdk.ClientSession {
 	t.Helper()
-	srv := knollmcp.New(knollmcp.Static(apiclient.New(hub.URL(), "tok")))
+	return connectSource(t, ctx, knollmcp.Static(apiclient.New(hub.URL(), "tok")))
+}
+
+func connectSource(t *testing.T, ctx context.Context, src knollmcp.ClientSource) *sdk.ClientSession {
+	t.Helper()
+	srv := knollmcp.New(src)
 	st, ct := sdk.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, st, nil)
 	if err != nil {

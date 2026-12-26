@@ -475,7 +475,7 @@ func TestCreateNeedsNodeWhenSeveralCan(t *testing.T) {
 
 	onTerminal(t)
 	r = run(t, hub, "2\n", "create", "--kind", "shell", "--name", "picked")
-	if r.err != nil || !strings.Contains(r.stderr, `1) "laptop"  this machine`) || !strings.Contains(r.stderr, `2) "gpu"  team Acme (p@relay)`) ||
+	if r.err != nil || !strings.Contains(r.stderr, `1) "laptop"  this machine`) || !strings.Contains(r.stderr, `2) "gpu"  team "Acme" (p@relay)`) ||
 		!strings.Contains(r.stdout, "Den picked") || !strings.Contains(r.stdout, "on node gpu") {
 		t.Fatalf("picker: %+v", r)
 	}

@@ -17,7 +17,8 @@ import (
 	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
-// TeamsTimeout bounds the wait for the teams of the profiles; tests change it.
+// TeamsTimeout bounds the wait for the teams of the profiles, for the links in ReadLinks, and for all requests of the
+// MCP note about a local den. Tests change it.
 var TeamsTimeout = 10 * time.Second
 
 // LinkedTeam is a relay team that a signed-in profile is in, or that this node has a link to. Its relay URL and
@@ -37,6 +38,9 @@ func (t *LinkedTeam) String() string {
 	return text
 }
 
+// Host reports whether this node is in the team because the relay runs in the process of the hub: no link shows it.
+func (t *LinkedTeam) Host() bool { return t.Link != nil && t.Link.ID == model.HostLinkID }
+
 // Has reports whether n is a node of the team. The local node is in no team: its copy with via "self" is.
 func (t *LinkedTeam) Has(n model.NodeSummary) bool {
 	return !n.Local && n.TeamID == t.ID && slices.Contains(t.Profiles, n.Profile)
@@ -49,6 +53,7 @@ func IsTeamID(s string) bool { return len(s) == 16 && strings.Trim(s, "012345678
 type SilentProfile struct {
 	model.Profile
 	Refused error // the error of its relay; nil when the relay did not answer or the session ended
+	NotUsed bool  // the hub sent no request: the relay uses plain HTTP, and `knoll serve` runs without --insecure-relay
 }
 
 // TeamSet has the teams that --team can mean.
@@ -61,7 +66,9 @@ type TeamSet struct {
 	Silent  []SilentProfile
 
 	profiles []model.Profile
+	missing  []model.MissingNodes // of the node list
 	links    []model.NodeLink
+	host     *model.NodeLink // stands for the HostTeam of the hub (ReadLinks)
 }
 
 // team returns the team with this id on this relay, and adds it when it is new. An empty id is no team.
@@ -90,23 +97,120 @@ func (s *TeamSet) AddLinks(links []model.NodeLink) {
 	}
 }
 
+// ReadLinks adds the teams of the links of the local hub c, before the profiles. The team of the relay in the process
+// of c is only noted: see AddHost. After an error, a value of --team can mean another team than with the links.
+func (s *TeamSet) ReadLinks(ctx context.Context, c *Client) error {
+	ctx, cancel := context.WithTimeout(ctx, TeamsTimeout)
+	defer cancel()
+	l, err := c.LinkList(ctx)
+	if err != nil {
+		return err
+	}
+	s.AddLinks(l.Links)
+	if h := l.Host; h != nil && h.TeamID != "" {
+		s.host = &model.NodeLink{ID: model.HostLinkID, RelayURL: h.RelayURL, TeamID: h.TeamID, TeamName: h.TeamName, NodeID: h.NodeID, Connected: true}
+		s.links = append(slices.Clone(s.links), *s.host) // the proof for the node of a profile
+	}
+	return nil
+}
+
+// AddHost adds the team of the relay in the process of the hub, when no profile and no link shows it, and reports
+// whether it did. A caller of Find adds it only after TeamUnknown: it must not make another value unclear. It is the
+// first of Teams, because no list of links shows it (MoreTeams).
+func (s *TeamSet) AddHost() bool {
+	if s.host == nil || slices.ContainsFunc(s.Teams, (*LinkedTeam).Host) {
+		return false
+	}
+	n := len(s.Teams)
+	t := s.team(s.host.RelayURL, s.host.TeamID)
+	if t.Link != nil {
+		return false
+	}
+	if len(s.Teams) > n {
+		s.Teams = slices.Insert(s.Teams[:n], 0, t)
+	}
+	t.Name, t.Link = cmp.Or(t.Name, s.host.TeamName), s.host
+	return true
+}
+
+// OnlyHost reports whether `knoll link ls` cannot help with relay: this node is on a relay host, and no link uses relay.
+func (s *TeamSet) OnlyHost(relay string) bool {
+	return s.host != nil && !slices.ContainsFunc(s.links, func(l model.NodeLink) bool {
+		return l.ID != model.HostLinkID && tunnel.SameRelay(l.RelayURL, relay)
+	})
+}
+
+// MaxTeams is how many teams a text about this node lists.
+const MaxTeams = 5
+
+// MoreTeams is the end of a text that lists the first MaxTeams of n teams.
+func MoreTeams(n int) string {
+	if n <= MaxTeams {
+		return ""
+	}
+	return fmt.Sprintf(", and %d more: see `knoll link ls --json`", n-MaxTeams)
+}
+
 // addTeams adds the teams that the relay of a profile gives.
 func (s *TeamSet) addTeams(relay, profile string, teams []model.Team) {
 	for _, tm := range teams {
 		t := s.team(relay, tm.ID)
 		t.Slug, t.Name = tm.Slug, tm.Name
-		t.Profiles = append(t.Profiles, profile)
+		if !slices.Contains(t.Profiles, profile) { // a node can show it first
+			t.Profiles = append(t.Profiles, profile)
+		}
 	}
 }
 
-// AddProfiles adds the teams of the profiles of the local hub c.
-func (s *TeamSet) AddProfiles(ctx context.Context, c *Client) error {
-	ps, err := c.Profiles(ctx)
-	if err != nil {
-		return err
-	}
+// readNodes reads the nodes and the profiles of the local hub c at the same time: the hub waits for each relay to make
+// one of the two lists. err is about the nodes.
+func (s *TeamSet) readNodes(ctx context.Context, c *Client) (l model.NodeList, profilesErr, err error) {
+	var ps []model.Profile
+	var wg sync.WaitGroup
+	wg.Go(func() { l, err = c.nodeList(ctx) })
+	ps, profilesErr = c.Profiles(ctx)
+	wg.Wait()
+	s.missing = l.Missing
 	s.setProfiles(ps)
-	return s.askTeams(ctx, c)
+	return l, profilesErr, err
+}
+
+// ReadProfiles adds the teams of the profiles and of the nodes of the local hub c, after ReadLinks, and returns the
+// nodes. value is the --team of the command, or "": it needs no team of another relay when shown finds it.
+func (s *TeamSet) ReadProfiles(ctx context.Context, c *Client, value string) (l model.NodeList, profilesErr, err error) {
+	l, profilesErr, err = s.readNodes(ctx, c)
+	if profilesErr != nil || err != nil {
+		return l, profilesErr, err
+	}
+	if IsTeamID(value) {
+		s.AddNodes(l)
+		if s.shown(value) != nil {
+			return l, nil, nil
+		}
+	}
+	if profilesErr = s.askTeams(ctx, c); profilesErr == nil {
+		s.AddNodes(l)
+	}
+	return l, profilesErr, nil
+}
+
+// shown is the team with the id value, when a node on the relay of the current profile shows it, or nil. Then no
+// other relay must answer.
+func (s *TeamSet) shown(value string) *LinkedTeam {
+	t, err := s.Find(value)
+	if err != nil || len(t.Profiles) == 0 || !s.onCurrent(t) || s.Profile != "" && !slices.Contains(t.Profiles, s.Profile) {
+		return nil
+	}
+	return t
+}
+
+// addSilent notes a profile that gave no teams.
+func (s *TeamSet) addSilent(p model.Profile, refused error) {
+	_, plainHTTP := SignInURL(p.RelayURL)
+	notUsed := refused == nil && plainHTTP && slices.ContainsFunc(s.missing, func(m model.MissingNodes) bool {
+		return m.Profile == p.Name && m.TeamID == "" && strings.Contains(m.Error, "--insecure-relay") // only this refusal of the hub names the flag
+	})
+	s.Silent = append(s.Silent, SilentProfile{p, refused, notUsed})
 }
 
 func (s *TeamSet) setProfiles(ps []model.Profile) {
@@ -136,7 +240,7 @@ func (s *TeamSet) askTeams(ctx context.Context, c *Client) error {
 			p.Valid, errs[i] = false, nil
 		}
 		if !p.Valid || errs[i] != nil {
-			s.Silent = append(s.Silent, SilentProfile{p, errs[i]})
+			s.addSilent(p, errs[i])
 		}
 		s.addTeams(p.RelayURL, p.Name, teams[i])
 	}
@@ -146,6 +250,7 @@ func (s *TeamSet) askTeams(ctx context.Context, c *Client) error {
 // AddKnown adds the saved profiles ps and the nodes of l, after the links and without a request to a relay. It is for
 // messages: a team can miss a profile that is in it. A profile that is not in ps has no known relay.
 func (s *TeamSet) AddKnown(ps []model.Profile, l model.NodeList) {
+	s.missing = l.Missing
 	s.setProfiles(ps)
 	shows := map[string]bool{}
 	for _, n := range l.Nodes {
@@ -159,7 +264,7 @@ func (s *TeamSet) AddKnown(ps []model.Profile, l model.NodeList) {
 		shows[n.Profile], s.Relays[n.Profile] = true, cmp.Or(s.Relays[n.Profile], relay)
 	}
 	silent := func(name string) {
-		s.Silent = append(s.Silent, SilentProfile{Profile: model.Profile{Name: name, RelayURL: s.Relays[name]}})
+		s.addSilent(model.Profile{Name: name, RelayURL: s.Relays[name]}, nil)
 	}
 	for _, m := range l.Missing {
 		s.Relays[m.Profile] = cmp.Or(s.Relays[m.Profile], "")
@@ -284,21 +389,12 @@ func (c *Client) InTeam(s *TeamSet, t *LinkedTeam) *Client {
 }
 
 // selectTeam returns the local hub c with only the nodes of the team of --team value. s is new. The first use of the node
-// list gets the list of this lookup: the hub waits for each relay to make one.
+// list gets the list of this lookup.
 func (c *Client) selectTeam(ctx context.Context, s *TeamSet, value string) (*Client, error) {
-	var l model.NodeList
-	var lerr error
-	var wg sync.WaitGroup
-	wg.Go(func() { l, lerr = c.nodeList(ctx) })
-	ps, err := c.Profiles(ctx)
-	wg.Wait()
-	if lerr != nil {
-		return nil, lerr
-	}
-	if err != nil {
+	l, perr, err := s.readNodes(ctx, c)
+	if err = cmp.Or(err, perr); err != nil {
 		return nil, err
 	}
-	s.setProfiles(ps)
 	t, err := s.find(ctx, c, value, l)
 	if err != nil {
 		return nil, err
@@ -311,9 +407,9 @@ func (c *Client) selectTeam(ctx context.Context, s *TeamSet, value string) (*Cli
 
 // find is Find in the teams of the profiles, of the links and of the nodes in l.
 func (s *TeamSet) find(ctx context.Context, c *Client, value string, l model.NodeList) (*LinkedTeam, error) {
-	if IsTeamID(value) { // a node of this id on the relay of the current profile is sufficient
+	if IsTeamID(value) {
 		s.AddNodes(l)
-		if t, err := s.Find(value); err == nil && s.onCurrent(t) && (s.Profile == "" || slices.Contains(t.Profiles, s.Profile)) {
+		if t := s.shown(value); t != nil {
 			return t, nil
 		}
 		s.Teams = nil

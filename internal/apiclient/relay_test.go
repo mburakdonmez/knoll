@@ -280,6 +280,7 @@ func TestNormalizeRelayURL(t *testing.T) {
 		"https://relay.example.com/":  "https://relay.example.com",
 		"http://127.0.0.1:17001":      "http://127.0.0.1:17001",
 		"http://localhost:8080/base/": "http://localhost:8080/base",
+		"https://x/%24%28id%29%20a/":  "https://x/%24%28id%29%20a", // the same URL, so not decoded
 	}
 	for in, want := range ok {
 		if got, err := apiclient.NormalizeRelayURL(in, false); err != nil || got != want {
