@@ -16,7 +16,7 @@ The desktop app installs in auto mode only when you quit it, so an update never 
 
 ### Jobs that run during an update
 
-A restart of Knoll cancels the jobs of the node, and they do not come back. So an update that restarts Knoll does not start while such a job runs or waits: a runtime job, a download, load or build of a den image, or a den clone. A recording does not count, because it continues in a new part after the restart.
+A restart of Knoll cancels the jobs of the node, and they do not come back. So an update that restarts Knoll does not start while such a job runs or waits: a runtime job, a download, load or build of a den image, or a den clone. A clone to another node counts on both nodes. A recording does not count, because it continues in a new part after the restart.
 
 | Update | What happens while such a job runs or waits |
 |---|---|
@@ -39,7 +39,8 @@ A runtime that starts together with Knoll has no job, but an update waits for it
 
 Knoll does not see these jobs:
 
-- **A den clone from another node.** Only the node of the source den has the job. An update of the target node does not wait, and the clone fails. Start the clone again.
+- **A den clone to a node with Knoll 0.3.2 or older.** Only the node of the source den has the job. An update of the target node does not wait, and the clone fails. Start the clone again. This includes the update of the target node from such a version to a newer one, because the old version does the check.
+- **An import of a den archive.** The import has no job. The restart ends it, and `knoll den import` shows an error. Start the import again.
 - **The jobs of other Knoll services on the machine.** A system install restarts each service that runs its binary. The update looks only at the jobs of the Knoll that runs it.
 
 The download of an update is a node job (`Download Knoll 0.3.0`). It shows in the **Jobs** panel and in `knoll job ls`. A cancel of the job stops the download, and the update shows as available again. The job has no **Retry**: select **Update now** or **Upgrade** to start the update again.

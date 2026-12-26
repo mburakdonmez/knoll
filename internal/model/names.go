@@ -11,6 +11,7 @@ import (
 var (
 	denIDRE   = regexp.MustCompile(`^[0-9a-f]{12}$`)
 	denNameRE = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
+	nodeRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	nodeIDRE  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	wordRE    = regexp.MustCompile(`^[A-Za-z0-9._:@%+/\[\]-]*$`)
 	plainRE   = regexp.MustCompile(`^[A-Za-z0-9._:@%+][A-Za-z0-9._:@%+-]{0,255}$`)
@@ -21,6 +22,9 @@ func ValidDenID(id string) bool { return denIDRE.MatchString(id) }
 
 // ValidDenName reports whether name is a valid den name.
 func ValidDenName(name string) bool { return denNameRE.MatchString(name) }
+
+// ValidNodeID reports whether id has the form of a node id. A relay registers no other id.
+func ValidNodeID(id string) bool { return nodeRE.MatchString(id) }
 
 // GeneratedNodeID reports whether id has the form of the node ids that Knoll
 // makes. The owner of a node can also choose another id.

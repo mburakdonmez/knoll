@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,25 +18,39 @@ import (
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/engine"
 	"github.com/mburakdonmez/knoll/internal/hostinfo"
+	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
 )
 
-const msgCloneInRelay = "clones into a node come through the relay"
+const (
+	msgCloneInRelay = "clones into a node come through the relay"
+	cloneWhyFor     = time.Hour // how long this node tells why an incoming clone ended
+)
+
+var (
+	// errCloneInCanceled ends a clone whose job was canceled on this node. The source node gets this text.
+	errCloneInCanceled = conflict("the clone was canceled on the target node")
+	// errCloneInStays answers an abort when the clone is not gone yet.
+	errCloneInStays = conflict("the clone ended, and the target node still removes it")
+)
 
 // Times of incoming clones. Tests shorten them.
 var (
 	cloneIdleTimeout = 10 * time.Minute // no call and no byte: the partial clone goes
 	cloneReapEvery   = time.Minute
+	cloneAbortWait   = 20 * time.Second // an abort answers after this time, also when the removal still runs
 )
 
 // Hooks of the clone journal races. Tests run a recovery pass, or end a clone, in them.
 var (
 	cloneRowStored = func(string) {} // a clone stored its first journal row
 	cloneScanned   = func(string) {} // a recovery pass read the row of a clone and did not decide yet
+	cloneDecided   = func(string) {} // an incoming clone runs, and its journal row does not say so yet
 )
 
-// cloneIn is an incoming clone of this process, between prepare and finish.
+// cloneIn is an incoming clone of this process, between prepare and finish. A clone from another node has a job in the
+// queue of this node until its end (runCloneIn), so an update waits for it. An import has none: its request waits.
 type cloneIn struct {
 	m        model.CloneManifest
 	d        cloneData
@@ -45,7 +60,7 @@ type cloneIn struct {
 	op       *createOp
 	doneOnce sync.Once
 	tracker  *engine.Tracker
-	recv     sync.Mutex // one section or finish at a time
+	calls    chan struct{} // one prepare, section or finish at a time
 	// retag is the image of the den when it differs from m.ImageRef (an import): the
 	// loaded image gets this tag and loses m.ImageRef.
 	retag string
@@ -54,6 +69,16 @@ type cloneIn struct {
 	last     time.Time // the last call or byte
 	waiting  bool      // a prepare or a finish call runs: no byte comes, and the reaper waits
 	sections map[string]model.CloneSection
+	over     bool  // the end is decided (claimCloneIn)
+	why      error // with over: why the clone ended, nil when it runs as a den
+	removed  bool  // the partial clone is gone
+}
+
+// cloneWhy tells the source node why an incoming clone ended.
+type cloneWhy struct {
+	link string
+	err  error
+	at   time.Time
 }
 
 func (in *cloneIn) end() { in.doneOnce.Do(func() { close(in.op.done) }) }
@@ -82,14 +107,24 @@ func cloneInScope(ctx context.Context, id string) (string, error) {
 
 // cloneInCall returns the incoming clone id and marks the time of the call; done marks its end.
 func (r *Runner) cloneInCall(ctx context.Context, id string) (*cloneIn, func(), error) {
-	if _, err := cloneInScope(ctx, id); err != nil {
+	link, err := cloneInScope(ctx, id)
+	if err != nil {
 		return nil, nil, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	in := r.clonesIn[id]
 	if in == nil {
+		if e := r.cloneWhys[id]; e.err != nil && e.link == link {
+			return nil, nil, errorf(model.ErrForbidden, "the clone ended on the target node: %v", e.err)
+		}
 		return nil, nil, errorf(model.ErrForbidden, msgCloneInRelay)
+	}
+	if in.d.LinkID != link {
+		return nil, nil, errorf(model.ErrForbidden, msgCloneInRelay)
+	}
+	if in.why != nil {
+		return nil, nil, in.why
 	}
 	in.last = time.Now()
 	return in, func() {
@@ -106,18 +141,21 @@ func (r *Runner) PrepareCloneIn(ctx context.Context, m model.CloneManifest) (mod
 	if err != nil {
 		return model.Den{}, err
 	}
+	if !model.ValidDenID(m.Source) || !model.ValidNodeID(m.SourceNode) {
+		return model.Den{}, badRequest("the clone has no valid source den and source node")
+	}
 	if m.RootFS == model.RootFSKeep {
 		if err := cloneImageRef(m.ImageRef, m.CloneID); err != nil {
 			return model.Den{}, err
 		}
 	}
-	b, _, err := r.prepareIn(ctx, link, m, "")
+	b, _, err := r.prepareIn(ctx, link, m, "", true)
 	return b, err
 }
 
 // prepareIn checks an incoming copy of a den (a clone from another node, or an import) on this node,
-// stores its record in state creating and its journal row. retag: see cloneIn.retag.
-func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManifest, retag string) (model.Den, *cloneIn, error) {
+// stores its record in state creating and its journal row. retag: see cloneIn.retag. job: the copy gets a job.
+func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManifest, retag string, job bool) (model.Den, *cloneIn, error) {
 	if _, err := r.store.Get(ctx, m.CloneID); err == nil {
 		return model.Den{}, nil, conflict("a den with the id %s exists on this node", m.CloneID)
 	}
@@ -202,7 +240,9 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 	row := store.Clone{ID: rec.ID, SourceID: m.Source, Direction: store.CloneIn, Phase: phasePrepared, Data: raw}
 	ictx, cancel := context.WithCancel(r.ctx)
 	in := &cloneIn{m: m, d: d, caller: activity.CallerFrom(ctx), ctx: ictx, cancel: cancel, op: &createOp{done: make(chan struct{})},
-		last: time.Now(), waiting: true, sections: map[string]model.CloneSection{}, retag: retag}
+		calls: make(chan struct{}, 1), last: time.Now(), waiting: true, sections: map[string]model.CloneSection{}, retag: retag}
+	in.calls <- struct{}{}
+	defer in.endCall()
 	var steps []engine.Step
 	if m.RootFS == model.RootFSKeep {
 		steps = append(steps, engine.Step{ID: model.CloneSectionRootFS, Label: "Receive the files outside /home/knoll", Bytes: m.Bytes[model.CloneSectionRootFS]})
@@ -211,41 +251,56 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 		steps = append(steps, engine.Step{ID: model.CloneSectionHome, Label: "Receive /home/knoll", Bytes: m.Bytes[model.CloneSectionHome]})
 	}
 	in.tracker = engine.NewTracker(append(steps, engine.Step{ID: "create", Label: "Start the clone", Secs: 20}))
-	in.op.cancel = func() {
-		cancel()
-		go r.endCloneIn(rec.ID, "the clone was deleted")
+	in.op.cancel = func() { r.stopCloneIn(in, conflict("the clone was deleted")) }
+	if job {
+		// Before the record, the row and the work in the engine: either an update sees the job, or it refuses the clone here.
+		j, err := r.enqueue(jobs.Spec{
+			Kind: model.JobDenClone, Title: fmt.Sprintf("Clone %s to %s from node %s", cloneFromName(m), rec.Name, m.SourceNode),
+			Engine: p.engine, Target: rec.ID, DenID: rec.ID, NoRetry: true,
+			Run: r.jobRun(func(ctx context.Context, report func(*model.Progress)) error { return r.runCloneIn(ctx, report, in) }),
+			// Only for a job that a stop of Knoll cancels before runCloneIn starts.
+			OnCancel: func() { r.cancelCloneIn(in) },
+		})
+		if err != nil {
+			cancel()
+			return model.Den{}, nil, err
+		}
+		in.op.cancel = func() { go r.jobs.Cancel(r.ctx, j.ID) } // the job ends the clone
 	}
 	// Owned before the row exists: a recovery pass (start, engine reconcile) ends the rows that no one owns.
 	r.mu.Lock()
-	r.clonesIn[rec.ID] = in
-	r.creating[rec.ID] = in.op
-	r.mu.Unlock()
-	err = r.cfg.LinkGate.Insert(rec.LinkID, func() error { return r.store.InsertClone(ctx, rec, clonePorts(ports, cloneCreator(ctx)), row) })
-	if err == nil {
-		cloneRowStored(rec.ID)
+	switch {
+	case in.over:
+		err = in.why
+	case r.clonesIn[rec.ID] != nil:
+		err = conflict("this node receives clone %s already", rec.ID)
+	default:
+		r.clonesIn[rec.ID] = in
+		r.creating[rec.ID] = in.op
 	}
-	r.mu.Lock()
-	live := r.clonesIn[rec.ID] == in
-	if err != nil && live {
-		delete(r.clonesIn, rec.ID)
-		delete(r.creating, rec.ID)
-	}
-	in.waiting, in.last = false, time.Now()
 	r.mu.Unlock()
 	if err != nil {
-		cancel()
-		in.end()
-		if errors.Is(err, store.ErrNameTaken) {
-			return model.Den{}, nil, &Error{Code: model.ErrConflict, Detail: model.CloneProblemNameTaken,
-				Message: fmt.Sprintf("a den named %q exists on this node", rec.Name)}
+		if r.claimCloneIn(in, err) {
+			cancel()
+			in.end()
 		}
 		return model.Den{}, nil, err
 	}
-	if !live { // an abort came before the row: nothing else removes it
-		if err := r.recoverCloneID(context.WithoutCancel(ctx), rec.ID); err != nil {
-			r.log.Warn("remove an incoming clone", "clone", rec.ID, "err", err)
-		}
-		return model.Den{}, nil, conflict("clone %s ended while it was prepared", rec.ID)
+	err = r.cfg.LinkGate.Insert(rec.LinkID, func() error { return r.store.InsertClone(ctx, rec, clonePorts(ports, cloneCreator(ctx)), row) })
+	if errors.Is(err, store.ErrNameTaken) {
+		err = &Error{Code: model.ErrConflict, Detail: model.CloneProblemNameTaken,
+			Message: fmt.Sprintf("a den named %q exists on this node", rec.Name)}
+	}
+	if err != nil {
+		return model.Den{}, nil, r.failCloneIn(in, sourceGone(ctx, err))
+	}
+	cloneRowStored(rec.ID)
+	r.mu.Lock()
+	over, why := in.over, in.why
+	in.waiting, in.last = false, time.Now()
+	r.mu.Unlock()
+	if over { // the end waits for this call, then it removes the clone
+		return model.Den{}, nil, why
 	}
 	if err := r.act.Register(rec.ID, rec.Name, rec.LinkID, m.Activity); err != nil {
 		r.log.Warn("cannot make the activity log of a den", "den", rec.ID, "err", err)
@@ -255,6 +310,46 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 	out := rec.Den
 	out.Clone = in.role()
 	return out, in, nil
+}
+
+// runCloneIn is the job of an incoming clone. The calls of the source node do the work: the job shows it until the clone
+// ends, and a cancel of the job ends the clone.
+func (r *Runner) runCloneIn(ctx context.Context, report func(*model.Progress), in *cloneIn) error {
+	stop := reportLoop(ctx, report, in.tracker.Snapshot)
+	defer stop()
+	select {
+	case <-in.op.done:
+	case <-ctx.Done():
+		r.cancelCloneIn(in)
+		r.mu.Lock()
+		runs := in.why == nil
+		r.mu.Unlock()
+		if runs { // the finish stores that the clone runs: the store is open until this job ends
+			<-in.op.done
+			break
+		}
+		select {
+		case <-in.op.done:
+		case <-r.stopping: // a stop does not wait for the engine: the next start removes the rest
+		case <-r.jobs.Done():
+		}
+	}
+	r.mu.Lock()
+	why := in.why
+	r.mu.Unlock()
+	if why == errCloneInCanceled || why == ErrClosed {
+		return ctx.Err()
+	}
+	return why
+}
+
+// cancelCloneIn ends an incoming clone after a cancel of its job, by a user or by a stop.
+func (r *Runner) cancelCloneIn(in *cloneIn) {
+	why := errCloneInCanceled
+	if r.shuttingDown() {
+		why = ErrClosed
+	}
+	r.stopCloneIn(in, why)
 }
 
 func (in *cloneIn) role() *model.DenClone {
@@ -274,22 +369,21 @@ func (r *Runner) ReceiveCloneSection(ctx context.Context, id, name string, body 
 		return model.CloneSection{}, err
 	}
 	defer done()
-	if !in.recv.TryLock() {
+	if !in.tryCall() {
 		return model.CloneSection{}, conflict("clone %s receives another section", id)
 	}
-	defer in.recv.Unlock()
+	defer in.endCall()
 	if err := r.sectionOrder(in, name); err != nil {
 		return model.CloneSection{}, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(in.ctx, cancel)
 	defer stop()
-	s, err := r.receiveSection(ctx, in, id, name, cancelableReader(ctx, body))
+	s, err := r.receiveSection(rctx, in, id, name, cancelableReader(rctx, body))
 	if err != nil {
 		r.log.Warn("receive a clone section", "clone", id, "section", name, "err", err)
-		r.endCloneIn(id, "a section failed: "+err.Error())
-		return model.CloneSection{}, err
+		return model.CloneSection{}, r.failCloneIn(in, sourceGone(ctx, fmt.Errorf("receive the section %s: %w", name, err)))
 	}
 	r.mu.Lock()
 	in.sections[name] = s
@@ -303,6 +397,26 @@ func (r *Runner) ReceiveCloneSection(ctx context.Context, id, name string, body 
 	return s, nil
 }
 
+// tryCall starts a call of the source node about the clone, or reports that another one runs.
+func (in *cloneIn) tryCall() bool {
+	select {
+	case in.calls <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (in *cloneIn) endCall() { <-in.calls }
+
+// sourceGone is err, or a clear error when the source node ended its call ctx: then err is only the effect.
+func sourceGone(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return conflict("the source node ended the transfer")
+	}
+	return err
+}
+
 // putPhaseIn writes the phase of incoming clone in while it lives: after an end removed the row, a write adds it again.
 func (r *Runner) putPhaseIn(ctx context.Context, id string, in *cloneIn, phase string) error {
 	if err := r.lockClones(ctx); err != nil { // the end removes the row under cloneMu
@@ -310,10 +424,10 @@ func (r *Runner) putPhaseIn(ctx context.Context, id string, in *cloneIn, phase s
 	}
 	defer r.unlockClones()
 	r.mu.Lock()
-	live := r.clonesIn[id] == in
+	why := in.why
 	r.mu.Unlock()
-	if !live {
-		return conflict("clone %s ended before its sections were stored", id)
+	if why != nil {
+		return why
 	}
 	return r.putPhase(ctx, id, in.m.Source, store.CloneIn, phase, &in.d)
 }
@@ -540,10 +654,10 @@ func (r *Runner) FinishCloneIn(ctx context.Context, id string, f model.CloneFini
 		return model.Den{}, err
 	}
 	defer done()
-	if !in.recv.TryLock() {
+	if !in.tryCall() {
 		return model.Den{}, conflict("clone %s still receives a section", id)
 	}
-	defer in.recv.Unlock()
+	defer in.endCall()
 	r.mu.Lock()
 	in.waiting = true
 	r.mu.Unlock()
@@ -554,12 +668,11 @@ func (r *Runner) FinishCloneIn(ctx context.Context, id string, f model.CloneFini
 	}()
 	if err := r.compareSections(in, f); err != nil {
 		r.log.Warn("clone sections differ", "clone", id, "err", err)
-		r.endCloneIn(id, err.Error())
-		return model.Den{}, err
+		return model.Den{}, r.failCloneIn(in, err)
 	}
 	rec, err := r.finishIn(ctx, in, id)
 	if err != nil {
-		return model.Den{}, err
+		return model.Den{}, r.failCloneIn(in, sourceGone(ctx, err))
 	}
 	from := cloneFromName(in.m)
 	e := in.caller.Event(id, model.ActivityGroupLifecycle, "den.clone")
@@ -572,7 +685,7 @@ func (r *Runner) FinishCloneIn(ctx context.Context, id string, f model.CloneFini
 }
 
 // finishIn starts an incoming copy whose sections are all stored and ends its journal row.
-// A failure removes the copy.
+// After a failure, the caller removes the copy.
 func (r *Runner) finishIn(ctx context.Context, in *cloneIn, id string) (store.Record, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -581,20 +694,32 @@ func (r *Runner) finishIn(ctx context.Context, in *cloneIn, id string) (store.Re
 	rec, err := r.startCloneIn(ctx, in, id)
 	if err != nil {
 		r.log.Warn("start an incoming clone", "clone", id, "err", err)
-		r.endCloneIn(id, err.Error())
 		return rec, err
 	}
-	if err := r.putPhase(ctx, id, in.m.Source, store.CloneIn, phaseFinished, &in.d); err != nil {
-		r.log.Warn("clone journal", "clone", id, "err", err)
+	done, ok := r.track() // Close waits for the writes below before it closes the store
+	if !ok {
+		return rec, ErrClosed
 	}
-	r.mu.Lock()
-	delete(r.clonesIn, id)
-	delete(r.creating, id)
-	r.mu.Unlock()
-	in.end()
-	if err := r.store.DeleteClone(context.WithoutCancel(ctx), id); err != nil {
-		r.log.Warn("clone journal", "clone", id, "err", err)
+	defer done()
+	if !r.claimCloneIn(in, nil) { // a cancel came first, and it removes the den
+		return rec, in.why
 	}
+	cloneDecided(id)
+	perr := r.putPhase(ctx, id, in.m.Source, store.CloneIn, phaseFinished, &in.d)
+	derr := r.store.DeleteClone(context.WithoutCancel(ctx), id)
+	if perr != nil || derr != nil {
+		r.log.Warn("clone journal", "clone", id, "phase", perr, "delete", derr)
+	}
+	if perr != nil && derr != nil { // the next start removes the clone, so it does not run
+		err := fmt.Errorf("store the end of the clone: %w", derr)
+		r.mu.Lock()
+		in.why = err
+		r.mu.Unlock()
+		in.cancel()
+		r.removeCloneIn(in)
+		return rec, err
+	}
+	r.forgetCloneIn(in)
 	return rec, nil
 }
 
@@ -648,11 +773,16 @@ func (r *Runner) CloneStateIn(ctx context.Context, id string) (model.CloneState,
 	}
 	r.mu.Lock()
 	in := r.clonesIn[id]
-	if in != nil {
+	other := in != nil && in.d.LinkID != link
+	receiving := in != nil && !other && in.why == nil
+	if receiving {
 		in.last = time.Now()
 	}
 	r.mu.Unlock()
-	if in != nil {
+	if other {
+		return model.CloneState{}, errorf(model.ErrForbidden, msgCloneInRelay)
+	}
+	if receiving {
 		return model.CloneState{ID: id, State: model.CloneStateReceiving}, nil
 	}
 	rec, err := r.store.Get(ctx, id)
@@ -665,50 +795,163 @@ func (r *Runner) CloneStateIn(ctx context.Context, id string) (model.CloneState,
 }
 
 // AbortCloneIn is DELETE /api/v1/clones/{cid}: it removes a partial clone.
-// A finished clone is a normal den and stays.
+// A finished clone is a normal den and stays. The answer comes after cloneAbortWait at the latest, and success means that
+// the clone is gone: the relay then forgets its creator and its tags.
 func (r *Runner) AbortCloneIn(ctx context.Context, id string) error {
-	if _, err := cloneInScope(ctx, id); err != nil {
+	link, err := cloneInScope(ctx, id)
+	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, cloneAbortWait)
+	defer cancel()
 	r.mu.Lock()
 	in := r.clonesIn[id]
 	r.mu.Unlock()
-	if in != nil {
-		r.endCloneIn(id, "the source node aborted the clone")
-		return nil
+	if in == nil {
+		return r.abortUnowned(ctx, id, link)
 	}
+	if in.d.LinkID != link {
+		return errorf(model.ErrForbidden, msgCloneInRelay)
+	}
+	r.stopCloneIn(in, conflict("the source node aborted the clone"))
+	select {
+	case <-in.op.done:
+	case <-ctx.Done():
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case in.removed:
+		return nil
+	case in.why == nil:
+		return conflict("clone %s is finished: it is a den of this node now", id)
+	}
+	return errCloneInStays
+}
+
+// abortUnowned removes the clone of a journal row that no transfer of this process owns, for example after a restart.
+func (r *Runner) abortUnowned(ctx context.Context, id, link string) error {
 	row, err := r.store.Clone(ctx, id)
 	if errors.Is(err, store.ErrCloneNotFound) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	if row.Direction != store.CloneIn {
+	var d cloneData
+	if row.Direction != store.CloneIn || json.Unmarshal(row.Data, &d) != nil || d.LinkID != link {
 		return errorf(model.ErrForbidden, msgCloneInRelay)
 	}
-	return r.recoverClone(ctx, row)
+	done, ok := r.track()
+	if !ok {
+		return ErrClosed
+	}
+	ended := make(chan error, 1)
+	go func() {
+		defer done()
+		rctx, cancel := context.WithTimeout(r.ctx, cleanupTimeout)
+		defer cancel()
+		err := r.recoverUnowned(rctx, id)
+		if err != nil {
+			r.log.Warn("remove an incoming clone", "clone", id, "err", err)
+		}
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		return err
+	case <-ctx.Done():
+		return errCloneInStays
+	}
 }
 
-// endCloneIn removes an incoming clone that did not finish.
-func (r *Runner) endCloneIn(id, reason string) {
+// claimCloneIn decides the end of an incoming clone: why it ended, or nil when it runs as a den. Only the first call
+// decides, and it reports true: its caller then ends the clone.
+func (r *Runner) claimCloneIn(in *cloneIn, why error) bool {
 	r.mu.Lock()
-	in := r.clonesIn[id]
-	delete(r.clonesIn, id)
-	if in != nil && r.creating[id] == in.op {
-		delete(r.creating, id)
+	defer r.mu.Unlock()
+	if in.over {
+		return false
 	}
-	r.mu.Unlock()
-	if in == nil {
+	in.over, in.why = true, why
+	return true
+}
+
+// stopCloneIn ends an incoming clone from outside its calls. It does not wait: the removal runs in the background.
+func (r *Runner) stopCloneIn(in *cloneIn, why error) {
+	if r.claimCloneIn(in, why) {
+		r.removeCloneInSoon(in)
+	}
+}
+
+// removeCloneInSoon removes the partial clone of an incoming clone whose end is decided. A call that runs ends first: it
+// could make a container after the removal. The wait has a limit, because an engine that hangs can keep the call.
+func (r *Runner) removeCloneInSoon(in *cloneIn) {
+	in.cancel()
+	done, ok := r.track()
+	if !ok {
+		r.forgetCloneIn(in)
 		return
 	}
+	go func() {
+		defer done()
+		limit := time.NewTimer(cleanupTimeout)
+		defer limit.Stop()
+		select {
+		case in.calls <- struct{}{}:
+			defer in.endCall()
+		case <-r.ctx.Done():
+		case <-limit.C:
+			r.log.Warn("a call of an incoming clone does not end", "clone", in.m.CloneID)
+		}
+		r.removeCloneIn(in)
+	}()
+}
+
+// failCloneIn ends an incoming clone in one of its calls. It returns the reason of the end: err, or the reason of an end
+// that came first and made the call fail.
+func (r *Runner) failCloneIn(in *cloneIn, err error) error {
+	if !r.claimCloneIn(in, err) {
+		return in.why
+	}
 	in.cancel()
-	defer in.end()
-	r.log.Info("removing an incoming clone", "clone", id, "reason", reason)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cleanupTimeout)
+	r.removeCloneIn(in)
+	return err
+}
+
+// removeCloneIn removes the partial clone of an incoming clone that ended. When Knoll or the runner stops, it leaves the
+// rest to the recovery of the next start: a stop does not wait for the engine.
+func (r *Runner) removeCloneIn(in *cloneIn) {
+	defer r.forgetCloneIn(in)
+	if r.shuttingDown() {
+		return
+	}
+	id := in.m.CloneID
+	r.log.Info("removing an incoming clone", "clone", id, "reason", in.why)
+	ctx, cancel := context.WithTimeout(r.ctx, cleanupTimeout)
 	defer cancel()
-	if err := r.recoverCloneID(ctx, id); err != nil {
+	err := r.recoverCloneID(ctx, id)
+	if err != nil {
 		r.log.Warn("remove an incoming clone", "clone", id, "err", err)
 	}
+	r.mu.Lock()
+	in.removed = err == nil
+	r.mu.Unlock()
+}
+
+// forgetCloneIn is the last step of an incoming clone: no recovery leaves its row alone any more, and its job ends.
+func (r *Runner) forgetCloneIn(in *cloneIn) {
+	r.mu.Lock()
+	if id := in.m.CloneID; r.clonesIn[id] == in {
+		delete(r.clonesIn, id)
+		delete(r.creating, id)
+		if in.why != nil {
+			now := time.Now()
+			maps.DeleteFunc(r.cloneWhys, func(_ string, e cloneWhy) bool { return now.Sub(e.at) > cloneWhyFor })
+			r.cloneWhys[id] = cloneWhy{link: in.d.LinkID, err: in.why, at: now}
+		}
+	}
+	r.mu.Unlock()
+	in.end()
 }
 
 // recoverIn removes an incoming clone that did not finish.
@@ -750,16 +993,17 @@ func (r *Runner) watchClonesIn() {
 				return
 			case <-t.C:
 			}
-			var idle []string
+			var idle []*cloneIn
 			r.mu.Lock()
-			for id, in := range r.clonesIn {
-				if !in.waiting && time.Since(in.last) > cloneIdleTimeout {
-					idle = append(idle, id)
+			for _, in := range r.clonesIn {
+				if !in.over && !in.waiting && time.Since(in.last) > cloneIdleTimeout {
+					in.over, in.why = true, conflict("no call and no byte for %s", cloneIdleTimeout)
+					idle = append(idle, in)
 				}
 			}
 			r.mu.Unlock()
-			for _, id := range idle {
-				r.endCloneIn(id, fmt.Sprintf("no call and no byte for %s", cloneIdleTimeout))
+			for _, in := range idle {
+				r.removeCloneInSoon(in)
 			}
 		}
 	}()

@@ -366,6 +366,9 @@ func (q *Queue) Closed() bool {
 	return q.closed
 }
 
+// Done is closed when Close starts to end the jobs.
+func (q *Queue) Done() <-chan struct{} { return q.ctx.Done() }
+
 // Close cancels all jobs and waits until the running ones return. Jobs
 // enqueued or retried after Close are canceled at once.
 func (q *Queue) Close() {

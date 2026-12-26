@@ -36,6 +36,12 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - A recording that started at the moment of such a change could run on, but the den did not show it, and its file stayed on the disk. Now the recording continues in a new part after the change, or its start gives an error and leaves no file (#81).
 - A den entrance whose target den on the same node is deleted shows "Den X is gone" and closes its listener, also when you change or start the entrance at that moment. If you make the entrance at that moment, you can also get an error. Before, it could show "Port N is not enabled on den X" or **listening** for about 3 seconds. The same applies when the target is a clone that you delete during its copy.
 - When you delete the target den of a stopped den entrance after a restart of Knoll, the entrance shows the id of that den. Before, it showed "Den  is gone" without a name.
+- An update of a node waits for a den clone that the node receives, with the same limit of 6 hours as for its other jobs. Before, the restart ended the clone. The target node now shows the clone as a job, and you can cancel it there. While an update installs, the node refuses a new clone, and the source den runs as before. The target node needs this version: its next update after this one is the first that waits (#37).
+- A clone to another node tells why it ended when the target node canceled it, changed its settings, or got no data for 10 minutes. Before, the error could be "io: read/write on closed pipe" (#37).
+- An incoming clone that ends while the runtime makes its container leaves no container on the target node (#37).
+- A clone to another node that ends while the runtime of the target node is slow leaves no copy of the home and no job on the source node. Before, the copy could stay until the next start of Knoll, and the job could run until you canceled it (#37).
+- A clone that finishes while the target node changes its settings stays. Before, both nodes could show it as done, and the target node then removed it (#37).
+- The calls of an incoming clone use the link of its prepare, and the target node checks the form of the source den id and the source node id (#37).
 
 ## [0.3.2] - 2026-12-25
 

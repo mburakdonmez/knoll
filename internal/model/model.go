@@ -780,7 +780,7 @@ const (
 	JobImageBuild    = "image_build"    // build of a knoll image (Target: the kind)
 	JobAppUpdate     = "app_update"     // download of a Knoll update (Target: the version)
 	JobRecording     = "recording"      // a screen recording written on the node (Target: the recording id, DenID set)
-	JobDenClone      = "den_clone"      // a clone on the source node (Target: the clone id, DenID: the source id)
+	JobDenClone      = "den_clone"      // a clone (Target: the clone id, DenID: the source id; on the target node of a clone from another node: the clone id)
 )
 
 // Job states.
@@ -807,7 +807,7 @@ type Job struct {
 	NodeID     string     `json:"node_id"`
 	Engine     string     `json:"engine,omitempty"` // runtime and image jobs
 	Target     string     `json:"target"`
-	DenID      string     `json:"den_id,omitempty"` // recording jobs; den_clone: the source
+	DenID      string     `json:"den_id,omitempty"` // recording jobs; den_clone: the source, or the clone on its target node
 	State      string     `json:"state"`
 	Progress   *Progress  `json:"progress,omitempty"` // while running; the last one after the end
 	CreatedAt  time.Time  `json:"created_at"`
