@@ -15,7 +15,7 @@ function status({ dens, removed_dens: removed = 0 }: LostLink): ReactNode {
   if (removed === 0) return 'Knoll keeps the dens.'
   return (
     <>
-      You removed this link. The next start of Knoll deletes {removed < dens && `${removed} of `}its dens, when the engine that has their
+      You removed this link. Knoll deletes {removed < dens && `${removed} of `}its dens when the engine that has their
       containers is in use{removed < dens && ', and keeps the others'}. If that engine is gone, run <code>knoll den rm --forget</code>.
     </>
   )

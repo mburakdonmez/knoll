@@ -596,10 +596,13 @@ type Engine struct {
 	// these engines. Node feature den_forget.
 	OtherEngines []OtherEngine `json:"other_engines,omitempty"`
 	Endpoint     string        `json:"endpoint,omitempty"` // Docker endpoint in use
-	Actions      []string      `json:"actions"`            // actions allowed now
-	Progress     *Progress     `json:"progress,omitempty"` // while busy, and the failed action with status error
-	JobID        string        `json:"job_id,omitempty"`   // queued or running job of install, start or set_default
-	Requirements []Requirement `json:"requirements,omitempty"`
+	// NoAnswerSince is set while the engine takes calls and does not answer them: the time of its last answer, or of
+	// the first call. Status is then not_found (docker) or error (builtin), and Detail tells what to do.
+	NoAnswerSince *time.Time    `json:"no_answer_since,omitempty"`
+	Actions       []string      `json:"actions"`            // actions allowed now
+	Progress      *Progress     `json:"progress,omitempty"` // while busy, and the failed action with status error
+	JobID         string        `json:"job_id,omitempty"`   // queued or running job of install, start or set_default
+	Requirements  []Requirement `json:"requirements,omitempty"`
 	// Resources is the VM size the builtin engine runs with, or would use
 	// (macOS). Nil where the engine shares the host (Linux, Windows).
 	Resources *EngineResources `json:"resources,omitempty"`

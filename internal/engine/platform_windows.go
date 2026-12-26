@@ -114,10 +114,11 @@ func (p *windowsPlatform) probe(ctx context.Context) probeResult {
 		return r
 	}
 	ep := p.endpoint(st.Port)
-	if err := pingDocker(ctx, ep, p.tlsDir()); err == nil {
+	err := pingDocker(ctx, ep, p.tlsDir())
+	if err == nil {
 		return probeResult{Status: model.EngineRunning, Endpoint: ep}
 	}
-	return probeResult{Status: model.EngineStopped}
+	return probeResult{Status: model.EngineStopped, Ping: err}
 }
 
 // freePort returns the first free loopback port from want on.

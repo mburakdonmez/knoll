@@ -329,7 +329,7 @@ func noteWaitingDens(ctx context.Context, cmd *cobra.Command, hub *apiclient.Cli
 			if l.RemovedDens < l.Dens {
 				goes, others = fmt.Sprintf("%d of them", l.RemovedDens), " Knoll keeps the others as a lost link."
 			}
-			next = "The next start of `knoll serve` deletes " + goes + ", when the engine that has the containers is in use. " +
+			next = "`knoll serve` deletes " + goes + " when the engine that has the containers is in use. " +
 				"If that engine is gone, run `knoll den rm --forget <den>`." + others
 		}
 		sayln(cmd.ErrOrStderr(), densOfLink(l.Dens, "link "+l.ID)+next)
@@ -353,9 +353,9 @@ func printLostLinks(w io.Writer, lost []model.LostLink) {
 	for _, l := range lost {
 		status := "lost: Knoll keeps the dens"
 		if l.RemovedDens == l.Dens {
-			status = "removed: the next start of `knoll serve` with the engine of the dens deletes them"
+			status = "removed: `knoll serve` deletes the dens when their engine is in use"
 		} else if l.RemovedDens > 0 {
-			status = fmt.Sprintf("removed: the next start of `knoll serve` with the engine of the dens deletes %d of them and keeps the others", l.RemovedDens)
+			status = fmt.Sprintf("removed: `knoll serve` deletes %d of the dens when their engine is in use, and keeps the others", l.RemovedDens)
 		}
 		tw.row("%s\t%d\t%s", l.ID, l.Dens, status)
 	}

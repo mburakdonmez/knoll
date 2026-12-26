@@ -18,7 +18,7 @@ knoll runtime default builtin          # install and start the built-in runtime 
 knoll runtime default builtin --cpus 4 --memory 8g --disk 60    # macOS: size of the VM
 knoll runtime start builtin            # start it without a change of the default
 knoll runtime cancel                   # stop a running install or start of the built-in runtime
-knoll runtime refresh docker           # look for Docker again, for example after you start it
+knoll runtime refresh docker           # ask Docker again, for example after you start it
 knoll runtime stop builtin             # only the dens on it stop
 knoll runtime remove builtin           # remove it and its data: the dens on it are lost
 ```
@@ -135,6 +135,8 @@ When the engine in use stops and another engine answers, for example during a re
 
 Knoll does the same when the engine of the current Docker context did not answer and another engine did. To your custom endpoint and to `DOCKER_HOST`, Knoll always goes back, also when the other engine has dens. If you select an endpoint, Knoll stays there. A change of the Docker context has no effect while the engine in use answers.
 
+**Check again** on the Docker card, `knoll runtime refresh docker` and `knoll runtime default docker` obey the same rule. When the engine in use has dens, Knoll stays there, also when an engine that comes first in the order answers. Your custom endpoint and `DOCKER_HOST` still win when they answer. When the engine in use has no dens, Knoll goes to the first engine that answers. To go to another engine that has dens, select **Use this endpoint**, or add `--endpoint <endpoint>` to the command.
+
 Knoll keeps the engine that it goes back to in memory. After a restart of Knoll, it looks for an engine in the usual order: the custom endpoint, `DOCKER_HOST`, the Docker context, then the usual sockets. If it finds the wrong engine, select **Use this endpoint** on the Docker card. An image download or build, a clone and a gVisor setup end in the engine where they started.
 
 An engine stays the same engine after a restart, an update of Docker, the setup of gVisor and a change of the socket path. It is another engine after a factory reset, and after a change of its storage driver. For example, the switch of Docker Desktop to the containerd image store hides all containers. Switch back to see them again.
@@ -142,6 +144,33 @@ An engine stays the same engine after a restart, an update of Docker, the setup 
 Podman gives no fixed identity. When a container is missing there, Knoll cannot know if it was removed, so it always says that the container is not in the engine in use.
 
 Dens from Knoll 0.3.1 and older have no saved engine. Knoll saves it when it sees their containers. If the container of such a den was removed before the update, use **Remove from Knoll only**.
+
+### A runtime that does not answer
+
+A runtime can take calls and not answer them. Examples are a Docker app that hangs, and an SSH tunnel whose other end is gone. Knoll waits only some seconds for it. The dens of the other runtime, the den list and the node page continue to work.
+
+- When the last answer is less than 30 seconds old, the runtime is only slow, for example during the load of a large image. Its dens keep the state that Knoll knows.
+- After that, its dens show `stopped` with the text "The Docker runtime does not answer." This is not their real state, and Knoll does not save it. Start, stop, delete and other calls on them answer with the same text at once, and they change nothing.
+- The Docker card shows **No answer**, with the time of the last answer. `knoll runtime ls` shows `does not answer`.
+- The same applies when Docker answers with an error, for example while the Docker app starts or is paused. On the computer of the node, the card shows this error.
+- A running image download, build or load goes on.
+- If only one container does not answer, the other dens work. If Knoll does not know that container yet, its den does not show until the next start of Knoll.
+
+What to do:
+
+1. Wait. Knoll asks the runtime again every few seconds. When it answers, the dens have their real state again after about 10 seconds, or about 30 seconds after a lost connection. A restart of Knoll is not necessary.
+2. If it stays so, restart Docker, or connect the tunnel again. For the built-in runtime, stop it and start it again.
+3. If Docker is at another endpoint now, select the gear icon on the Docker card, or run `knoll runtime refresh docker --endpoint <endpoint>`.
+
+While Knoll installs, starts, stops or updates a runtime, a delete of its dens answers "The runtime starts or stops now." and changes nothing. Wait until this ends, then delete the den again.
+
+While Docker or the built-in runtime does not answer, Knoll deletes none of its dens, also not a temporary den or a den of a removed link. Knoll deletes these two kinds itself when the runtime answers. For other dens, try the delete again then. If the runtime does not come back, run `knoll den rm --forget <den>`. This removes the den from Knoll only.
+
+A runtime that did not answer can look like a runtime that is off, because the system then refuses new connections. So Knoll continues to say "does not answer" until the runtime gives an answer, you select its endpoint, you stop or start the built-in runtime in Knoll, or its socket is gone.
+
+CAUTION: A restart of Knoll, or a change of the node name or of the default isolation, forgets that a runtime did not answer. After that, do not delete a den before its runtime answers again. If you do, Knoll can remove the den from Knoll only, and the den comes back later as a den of this computer, without its team and ports.
+
+Knoll stays in a Docker engine that has dens and does not answer. If that engine has no dens, Knoll looks for another one. If the engine does not answer when Knoll starts and another engine answers, Knoll uses the other one. It goes back by the rules in [Dens in another engine](#dens-in-another-engine).
 
 ### Add gVisor to Docker
 
@@ -277,4 +306,4 @@ On a runtime without `runsc`, the node page shows a hint: the built-in runtime g
 
 Knoll starts without a runtime. The Nodes page then shows "No runtime on this machine" and a **Set up a runtime** button. A create gets the error `unavailable` until you set up a runtime.
 
-Each den stays on the runtime it was created on. When a runtime stops, only its dens show as stopped, with an error that names the runtime. Start the runtime again to use them.
+Each den stays on the runtime it was created on. When a runtime stops, only its dens show as stopped, with an error that names the runtime. Start the runtime again to use them. See also [A runtime that does not answer](#a-runtime-that-does-not-answer).

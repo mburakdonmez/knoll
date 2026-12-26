@@ -34,7 +34,7 @@ func (l *switchBackend) get() (backend.Backend, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	if l.cur == nil {
-		return nil, backend.ErrUnavailable
+		return nil, awayErr("connection refused")
 	}
 	return l.cur, nil
 }

@@ -402,7 +402,7 @@ type LostLink struct {
 	ID          string   `json:"id"`
 	Dens        int      `json:"dens"`
 	DenIDs      []string `json:"den_ids,omitempty"`
-	RemovedDens int      `json:"removed_dens,omitempty"` // a user removed the link with these dens: the next start with their engine deletes them
+	RemovedDens int      `json:"removed_dens,omitempty"` // a user removed the link with these dens: Knoll deletes them when their engine is in use
 }
 
 // MoveDensRequest is POST /api/v1/lost-links/{id}/move: exactly one of To and Local.

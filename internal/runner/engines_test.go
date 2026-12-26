@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,6 +11,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/backend/docker"
 	"github.com/mburakdonmez/knoll/internal/configfile"
+	"github.com/mburakdonmez/knoll/internal/engine"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
@@ -30,7 +30,7 @@ func fakeDeps(dockerBE, builtinBE *fakeBackend, builtin *fakeEngine) deps {
 		case host == fakeBuiltinHost && builtinBE != nil:
 			return builtinBE, nil
 		}
-		return &fakeBackend{infoErr: fmt.Errorf("%w: dial %s: connect: no such file", backend.ErrUnavailable, host)}, nil
+		return &fakeBackend{infoErr: awayErr("dial " + host + ": connect: no such file")}, nil
 	}
 	d := deps{
 		dial:    dial,
@@ -144,10 +144,13 @@ func (e *fakeEngine) setArgsSince(t time.Time) {
 func (e *fakeEngine) DockerHost(context.Context) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.status != model.EngineRunning {
-		return "", errors.New("engine is not running")
+	switch e.status {
+	case model.EngineRunning:
+		return fakeBuiltinHost, nil
+	case model.EngineInstalling, model.EngineStarting, model.EngineStopping:
+		return "", engine.ErrBusy
 	}
-	return fakeBuiltinHost, nil
+	return "", engine.ErrNotRunning
 }
 
 func engineByID(t *testing.T, es []model.Engine, id string) model.Engine {
@@ -257,7 +260,7 @@ func TestUseBuiltinHelp(t *testing.T) {
 
 func TestDockerNotAnswering(t *testing.T) {
 	f := newFake()
-	f.infoErr = fmt.Errorf("%w: dial unix /fake/docker.sock: connect: permission denied", backend.ErrUnavailable)
+	f.infoErr = awayErr("dial unix /fake/docker.sock: connect: permission denied")
 	r := newEngineTestRunner(t, tempHome(t), fakeDeps(f, nil, nil), Config{})
 	es, _ := r.Engines(context.Background())
 	d := engineByID(t, es, model.EngineDocker)

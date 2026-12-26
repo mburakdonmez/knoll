@@ -65,7 +65,7 @@ func TestImageJobStaysInItsEngine(t *testing.T) {
 		other.imageBlock, other.imageWaiting = block, make(chan string, 1)
 		other.buildMakes = []string{layer1, layer2}
 		setEndpoint(t, home, chosenHost)
-		own.infoErr = backend.ErrUnavailable
+		own.infoErr = awayErr("connection refused")
 		fx := newReleaseFixture(t)
 		d := twoEngines(own, other)
 		d.release = fx.source
@@ -353,7 +353,7 @@ func TestWayBack(t *testing.T) {
 	t.Run("a selected endpoint that did not answer at the start", func(t *testing.T) {
 		e := newEndpoints(a, b, c)
 		e.set(docker.Candidate{Host: a, Source: "docker context dev", Selected: true}, docker.Candidate{Host: b}, docker.Candidate{Host: c})
-		e.bes[a].infoErr = errors.New("down")
+		e.bes[a].infoErr = awayErr("down")
 		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
 		look(t, r)
 		stays(t, r, b)
@@ -377,7 +377,7 @@ func TestWayBack(t *testing.T) {
 	t.Run("a Docker context whose engine starts later", func(t *testing.T) {
 		e := newEndpoints(a, b)
 		e.set(docker.Candidate{Host: a, Source: "docker context dev", Selected: true}, docker.Candidate{Host: b})
-		e.bes[a].infoErr = errors.New("down")
+		e.bes[a].infoErr = awayErr("down")
 		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
 		den := shellDen(t, r, "dev")
 		down(r, e.bes[a], false)
@@ -432,7 +432,7 @@ func TestWayBack(t *testing.T) {
 	t.Run("a named endpoint, with dens in the other engine", func(t *testing.T) {
 		e := newEndpoints(a, b)
 		e.set(docker.Candidate{Host: a, Source: "DOCKER_HOST", Selected: true, Named: true}, docker.Candidate{Host: b})
-		e.bes[a].infoErr = errors.New("down")
+		e.bes[a].infoErr = awayErr("down")
 		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
 		inB := stored(t, r, shellDen(t, r, "dev").ID)
 		down(r, e.bes[a], false)
@@ -455,7 +455,7 @@ func TestWayBack(t *testing.T) {
 		r := newEngineTestRunner(t, tempHome(t), e.deps(), Config{})
 		look(t, r)
 		e.bes[a].mu.Lock()
-		e.bes[a].infoErr = errors.New("down") // Knoll did not see it yet
+		e.bes[a].infoErr = awayErr("down") // Knoll did not see it yet
 		e.bes[a].mu.Unlock()
 		if _, err := r.EngineAction(context.Background(), model.EngineDocker, model.EngineActionRequest{Action: model.EngineActionRefresh}); err != nil {
 			t.Fatal(err)
@@ -481,7 +481,7 @@ func (b ctxBackend) Info(ctx context.Context) (backend.EngineInfo, error) {
 // A call that its caller canceled says nothing about the engine: Knoll stays there, also when another one answers.
 func TestCanceledCallKeepsTheEngine(t *testing.T) {
 	first, second := seedImages(newFake()), ctxBackend{secondEngine()}
-	first.infoErr = errors.New("down")
+	first.infoErr = awayErr("down")
 	d := twoEngines(second, first)
 	d.candidates = func(string) []docker.Candidate {
 		return []docker.Candidate{{Host: fakeDockerHost}, {Host: chosenHost}}

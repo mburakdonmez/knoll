@@ -1,4 +1,5 @@
-import type { EngineStatus } from '../../api/types'
+import type { Engine, EngineStatus } from '../../api/types'
+import { dateTime } from '../../lib/format'
 
 export const STATUS_LABEL: Record<EngineStatus, string> = {
   unsupported: 'Not supported',
@@ -32,3 +33,14 @@ export const PROBLEM_TEXT: Partial<Record<EngineStatus, string>> = {
 }
 
 export const BUSY: readonly EngineStatus[] = ['installing', 'starting', 'stopping']
+
+export const statusLabel = (e: Engine) => (e.no_answer_since ? 'No answer' : (STATUS_LABEL[e.status] ?? e.status))
+
+/** The problem line of an engine, with the detail behind a toggle, or null. */
+export function engineProblem(e: Engine): { text: string; detail?: string } | null {
+  if (e.no_answer_since) return { text: `${e.detail ?? 'The runtime does not answer.'} No answer since ${dateTime(e.no_answer_since)}.` }
+  const text = PROBLEM_TEXT[e.status]
+  if (!text) return null
+  // An unsupported runtime says why in a sentence for people, for example "Built-in runtime: off (set by the node)".
+  return e.status === 'unsupported' && e.detail ? { text: e.detail } : { text, detail: e.detail }
+}

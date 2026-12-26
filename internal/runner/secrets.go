@@ -454,11 +454,13 @@ func (r *Runner) reinject(be backend.Backend, id string) {
 func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string) (again bool, err error) {
 	unlock := r.lockQuiet(id)
 	defer unlock()
+	ctx, cancel := r.whileAnswers(ctx, be)
+	defer cancel()
 	rec, err := r.store.Get(ctx, id)
 	if err != nil || rec.State != model.StateRunning || len(rec.Secrets) == 0 || rec.ContainerID == "" {
 		return false, nil
 	}
-	c, err := be.Inspect(ctx, rec.ContainerID)
+	c, err := inspect(ctx, be, rec.ContainerID)
 	if err != nil || !c.Running {
 		return false, nil
 	}
@@ -481,7 +483,7 @@ func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string
 }
 
 // engineBack puts the secrets back into the dens of an engine that answers again after it was down or another one was
-// in use (it may have restarted), and deletes the secret files whose time is over. Callers hold engineMu.
+// in use (it may have restarted), and deletes the secret files whose time is over.
 func (r *Runner) engineBack(ctx context.Context, engine, identity string, be backend.Backend) {
 	recs, err := r.store.List(ctx)
 	if err != nil {

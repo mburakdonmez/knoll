@@ -100,7 +100,7 @@ func setDown(r *Runner, f *fakeBackend, down bool) {
 	f.mu.Lock()
 	f.infoErr = nil
 	if down {
-		f.infoErr = errors.New("down")
+		f.infoErr = awayErr("down")
 	}
 	f.mu.Unlock()
 	expireInfo(r)

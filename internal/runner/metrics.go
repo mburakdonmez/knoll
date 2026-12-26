@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -58,27 +59,17 @@ func newMetrics() *metrics {
 	}
 }
 
-// liveEngine is an engine that answers, for the collector.
-type liveEngine struct {
-	id       string
-	be       backend.Backend
-	info     backend.EngineInfo
-	endpoint string
-}
-
-// attachedEngines are the engines with a backend that answer. Unlike
-// readyEngines it never probes for or connects to an engine.
+// attachedEngines are the engines with a connection that answer. Unlike
+// readyEngines it never looks for an engine.
 func (r *Runner) attachedEngines(ctx context.Context) []liveEngine {
 	r.engineMu.Lock()
-	defer r.engineMu.Unlock()
+	ids := slices.DeleteFunc(slices.Clone(engineIDs), func(id string) bool { return r.conns[id].be == nil })
+	r.engineMu.Unlock()
+	r.askAll(ids...)
 	var out []liveEngine
-	for _, id := range engineIDs {
-		c := r.conns[id]
-		if c.be == nil {
-			continue
-		}
-		if info, err := r.infoLocked(ctx, c); err == nil {
-			out = append(out, liveEngine{id: id, be: c.be, info: info, endpoint: c.host})
+	for _, id := range ids {
+		if e, err := r.engine(ctx, id); err == nil {
+			out = append(out, e)
 		}
 	}
 	return out
@@ -125,6 +116,7 @@ func nextInterval(cur, took time.Duration) time.Duration {
 // statsJob is one stats call of a cycle.
 type statsJob struct {
 	be  backend.Backend
+	eng string // engine id
 	cid string
 	st  backend.ContainerStats
 	err error
@@ -153,6 +145,9 @@ func (r *Runner) collect(ctx context.Context) {
 	running := map[string]map[string]bool{} // engine -> running den containers
 	images := map[string]string{}
 	for _, e := range engines {
+		if e.slow {
+			continue
+		}
 		conts, ok := r.denContainers(ctx, e, now)
 		if !ok {
 			continue
@@ -162,23 +157,25 @@ func (r *Runner) collect(ctx context.Context) {
 			images[c.ID] = c.ImageID
 			if rec, ok := byContainer[c.ID]; ok && c.Running && rec.Engine == e.id && rec.State == model.StateRunning {
 				running[e.id][c.ID] = true
-				jobs = append(jobs, &statsJob{be: e.be, cid: c.ID})
+				jobs = append(jobs, &statsJob{be: e.be, eng: e.id, cid: c.ID})
 			}
 		}
 		// A den that started after the last list.
 		for _, rec := range recs {
 			if rec.Engine == e.id && homeIdentity(rec) == e.info.Identity && rec.State == model.StateRunning && rec.ContainerID != "" && !running[e.id][rec.ContainerID] {
 				running[e.id][rec.ContainerID] = true
-				jobs = append(jobs, &statsJob{be: e.be, cid: rec.ContainerID})
+				jobs = append(jobs, &statsJob{be: e.be, eng: e.id, cid: rec.ContainerID})
 			}
 		}
 		if recording {
-			encs, err := e.be.List(ctx, map[string]string{labelRecorder: r.nodeID})
+			encs, err := ask(ctx, callWait, func(ctx context.Context) ([]backend.Container, error) {
+				return e.be.List(ctx, map[string]string{labelRecorder: r.nodeID})
+			})
 			if err == nil {
 				for _, c := range encs {
 					if c.Running && c.Labels[backend.LabelDen] != "" {
 						encoders[c.Labels[backend.LabelDen]] = c.ID
-						jobs = append(jobs, &statsJob{be: e.be, cid: c.ID})
+						jobs = append(jobs, &statsJob{be: e.be, eng: e.id, cid: c.ID})
 					}
 				}
 			}
@@ -252,7 +249,10 @@ func (r *Runner) denContainers(ctx context.Context, e liveEngine, now time.Time)
 	if !at.IsZero() && now.Sub(at) < metricsListEvery && now.Sub(at) >= 0 {
 		return conts, true
 	}
-	conts, err := listDens(ctx, e.be, r.nodeLabels())
+	conts, err := ask(ctx, callWait, func(ctx context.Context) ([]backend.Container, error) { return listDens(ctx, e.be, r.nodeLabels()) })
+	if isSilent(err) {
+		r.lateList(e)
+	}
 	if err != nil {
 		r.log.Debug("metrics: list containers", "engine", e.id, "err", err)
 		return nil, false
@@ -264,18 +264,25 @@ func (r *Runner) denContainers(ctx context.Context, e liveEngine, now time.Time)
 }
 
 // runStats runs the stats calls, metricsParallel at a time, each with its
-// own timeout.
+// own timeout. After a timeout it asks that engine no more in this cycle.
 func runStats(ctx context.Context, jobs []*statsJob) {
 	sem := make(chan struct{}, metricsParallel)
 	var wg sync.WaitGroup
+	var late sync.Map // engine id
 	for _, j := range jobs {
 		sem <- struct{}{}
+		if _, ok := late.Load(j.eng); ok {
+			j.err = errNoAnswer
+			<-sem
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			cctx, cancel := context.WithTimeout(ctx, metricsCallTimeout)
-			j.st, j.err = j.be.Stats(cctx, j.cid)
-			cancel()
+			j.st, j.err = ask(ctx, metricsCallTimeout, func(ctx context.Context) (backend.ContainerStats, error) { return j.be.Stats(ctx, j.cid) })
+			if isSilent(j.err) {
+				late.Store(j.eng, true)
+			}
 		}()
 	}
 	wg.Wait()

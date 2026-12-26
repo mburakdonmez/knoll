@@ -98,8 +98,8 @@ func TestPrepareMakeDefaultSkipsReadyImages(t *testing.T) {
 		t.Fatalf("jobs %+v", res.Jobs)
 	}
 	waitAll(t, r, res.Jobs)
-	if be.builds != 0 || r.defaultEngine() != model.EngineBuiltin {
-		t.Fatalf("builds %d default %q", be.builds, r.defaultEngine())
+	if def, err := r.defaultEngine(context.Background()); be.builds != 0 || def != model.EngineBuiltin {
+		t.Fatalf("builds %d default %q, %v", be.builds, def, err)
 	}
 	// Now the engine answers and the image is ready: nothing to queue.
 	res, err = r.Prepare(context.Background(), model.PrepareRequest{Images: []model.DenKind{model.KindShell}, Source: model.ImageSourceBuild})

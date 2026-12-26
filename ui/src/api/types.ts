@@ -620,7 +620,7 @@ export interface LostLink {
   id: string
   dens: number
   den_ids?: string[]
-  /** The user removed the link with this many of its dens: the next start of Knoll with their engine deletes them. */
+  /** The user removed the link with this many of its dens: Knoll deletes them when their engine is in use. */
   removed_dens?: number
 }
 
@@ -977,6 +977,8 @@ export interface Engine {
   /** The dens whose container is in another engine than the one in use, for each engine (node feature den_forget). */
   other_engines?: OtherEngine[]
   endpoint?: string
+  /** The engine takes calls and does not answer them since then. status is not_found or error, detail tells what to do. */
+  no_answer_since?: string
   actions: EngineAction[]
   /** While busy, and the failed action with status "error". */
   progress?: Progress

@@ -15,7 +15,7 @@ import (
 const preparePoll = 300 * time.Millisecond
 
 // engineWait is how long a runtime job waits for a started engine to answer.
-const engineWait = time.Minute
+var engineWait = time.Minute // tests make it shorter
 
 // Prepare queues the jobs of POST /api/v1/prepare: a runtime job when needed,
 // then download + load or build per image that is not ready, after it.
@@ -39,7 +39,9 @@ func (r *Runner) Prepare(ctx context.Context, req model.PrepareRequest) (model.P
 		id = req.Engine.ID
 	}
 	if id == "" {
-		if id = r.defaultEngine(); id == "" {
+		if id, err = r.defaultEngine(ctx); err != nil {
+			return out, err
+		} else if id == "" {
 			return out, badRequest("no default runtime yet: name the runtime to prepare")
 		}
 	}
@@ -202,6 +204,9 @@ func (r *Runner) runRuntime(ctx context.Context, id, action string, res *model.E
 	if err := m.Do(ctx, model.EngineActionRequest{Action: action, Resources: res}); err != nil {
 		return engineErr(err)
 	}
+	r.engineMu.Lock()
+	clear(r.conns[id].quiet) // Knoll starts it: a refused connection is a proof again
+	r.engineMu.Unlock()
 	if action == model.EngineActionSetDefault {
 		r.engineMu.Lock()
 		err := r.setDefaultLocked(model.EngineBuiltin)
@@ -242,14 +247,10 @@ func (r *Runner) runRuntime(ctx context.Context, id, action string, res *model.E
 
 // waitEngine waits until engine id answers.
 func (r *Runner) waitEngine(ctx context.Context, id string) error {
-	deadline := time.Now().Add(engineWait)
+	start := time.Now()
+	deadline := start.Add(engineWait)
 	for {
-		r.engineMu.Lock()
-		if c := r.conns[id]; c != nil {
-			c.info = nil // ask again, not the cache
-		}
-		r.engineMu.Unlock()
-		_, _, _, err := r.engineBackend(ctx, id)
+		_, err := r.engineNow(ctx, id, start)
 		if err == nil {
 			return nil
 		}
@@ -257,7 +258,11 @@ func (r *Runner) waitEngine(ctx context.Context, id string) error {
 			return ctx.Err()
 		}
 		if time.Now().After(deadline) {
-			return err
+			r.log.Warn("the runtime did not answer after its start", "engine", id, "err", err)
+			if _, err := r.readyEngine(ctx, id); err != nil {
+				return err // teams see the error of a job: no endpoint
+			}
+			return engineSilent(id)
 		}
 		select {
 		case <-ctx.Done():

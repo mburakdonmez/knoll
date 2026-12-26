@@ -302,6 +302,8 @@ func (r *Runner) restoreTags(ctx context.Context, be backend.Backend, identity s
 	sort.Strings(changed)
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
+	cctx, end := r.whileAnswers(cctx, be)
+	defer end()
 	for _, tag := range changed {
 		if err := stillEngine(cctx, be, identity); err != nil {
 			return err // these can be tags of another engine

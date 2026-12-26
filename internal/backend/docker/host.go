@@ -31,8 +31,15 @@ func Candidates(custom string) []Candidate {
 	var out []Candidate
 	seen := map[string]bool{}
 	add := func(c Candidate) {
-		if c.Host != "" && !seen[c.Host] {
-			seen[c.Host] = true
+		key := c.Host
+		// A link to a socket and the socket are one endpoint, for example /var/run/docker.sock of Docker Desktop.
+		if p, ok := strings.CutPrefix(key, "unix://"); ok {
+			if target, err := filepath.EvalSymlinks(p); err == nil {
+				key = target
+			}
+		}
+		if key != "" && !seen[key] {
+			seen[key] = true
 			out = append(out, c)
 		}
 	}

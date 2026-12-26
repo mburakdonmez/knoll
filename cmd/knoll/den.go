@@ -541,7 +541,10 @@ When Knoll uses another engine than the one that has the container of a den, the
 deletes nothing. Select that engine again (knoll runtime ls shows its last endpoint). If that engine was
 reset or removed, use --forget. It removes only the entry of the den in Knoll, with its ports and
 entrances, and it deletes no files. Secret values stay in the den. If its engine is used again, the den
-comes back as a den of this computer only, not in the team. --forget refuses a den that Knoll can delete.`,
+comes back as a den of this computer only, not in the team. --forget refuses a den that Knoll can delete.
+
+When the runtime of a den does not answer, the command also refuses and deletes nothing. Try again when it
+answers. If it does not come back, use --forget.`,
 		Example: `  knoll den rm dev
   knoll den rm dev desk --yes
   knoll den rm --forget dev desk`,

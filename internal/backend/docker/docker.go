@@ -75,10 +75,12 @@ func (b *Backend) Name() string { return "docker" }
 
 func (b *Backend) Close() error { return b.cli.Close() }
 
+// Info also tells in its error what this proves about the engine (backend.Proof).
 func (b *Backend) Info(ctx context.Context) (backend.EngineInfo, error) {
+	ctx, dials := traceDials(ctx)
 	res, err := b.cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
-		return backend.EngineInfo{}, mapErr(err)
+		return backend.EngineInfo{}, backend.WithProof(mapErr(err), dials.proof(err))
 	}
 	info := res.Info
 	runtimes := make([]string, 0, len(info.Runtimes))

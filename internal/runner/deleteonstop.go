@@ -131,6 +131,30 @@ func (r *Runner) deleteStoppedAll(ctx context.Context, be backend.Backend, cands
 	return deleted
 }
 
+// sweepStopped is deleteStoppedAll for a path that serves all engines: it waits at most callWait. The deletes go on.
+func (r *Runner) sweepStopped(ctx context.Context, be backend.Backend, cands []store.Record) map[string]bool {
+	if len(cands) == 0 {
+		return nil
+	}
+	done, ok := r.track()
+	if !ok {
+		return nil
+	}
+	deleted := make(chan map[string]bool, 1)
+	go func() {
+		defer done()
+		deleted <- r.deleteStoppedAll(ctx, be, cands)
+	}()
+	t := time.NewTimer(callWait)
+	defer t.Stop()
+	select {
+	case ids := <-deleted:
+		return ids
+	case <-t.C:
+	}
+	return nil
+}
+
 // deleteIfStopped reads the den again under its lock and deletes it
 // when it has DeleteOnStop and its container does not run.
 func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id string) bool {
@@ -144,7 +168,7 @@ func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id str
 	var c *backend.Container
 	var ierr error
 	if rec.ContainerID != "" {
-		got, err := be.Inspect(ctx, rec.ContainerID)
+		got, err := inspect(ctx, be, rec.ContainerID)
 		switch {
 		case err == nil && got.Running:
 			return false
@@ -209,7 +233,7 @@ func (r *Runner) sweepDeleteOnStop(ctx context.Context) {
 			continue
 		}
 		here, _ := splitElsewhere(mine, v.conts, v.identity, nil)
-		r.deleteStoppedAll(ctx, v.be, stoppedEphemeral(here, v.conts, r.sweepBusy(ctx)))
+		r.sweepStopped(ctx, v.be, stoppedEphemeral(here, v.conts, r.sweepBusy(ctx)))
 	}
 }
 

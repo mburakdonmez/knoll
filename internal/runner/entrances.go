@@ -529,6 +529,9 @@ func (r *Runner) listenEntrance(ctx context.Context, e *entrance) (waiting strin
 	if err != nil {
 		return "", err
 	}
+	if e, err := r.readyEngine(ctx, rec.Engine); err == nil && e.slow {
+		return "", engineSilent(e.id)
+	}
 	r.ents.mu.Lock()
 	spec := backend.ListenSpec{ID: e.ID, Bind: e.Bind, Port: e.Port, Protocol: e.Protocol}
 	r.ents.mu.Unlock()
@@ -1260,6 +1263,7 @@ func (r *Runner) entrancesDenDeleted(id string) {
 
 // syncEntrances is one pass over the entrances: each one moves to the state
 // of its dens, and a listener that should run starts.
+// It waits at most callWait for them: an entrance in a silent engine does not hold up the others.
 func (r *Runner) syncEntrances() {
 	r.ents.mu.Lock()
 	list := make([]*entrance, 0, len(r.ents.byID))
@@ -1270,14 +1274,27 @@ func (r *Runner) syncEntrances() {
 	var wg sync.WaitGroup
 	for _, e := range list {
 		if !e.op.TryLock() {
-			continue // a call changes it now
+			continue // a call or the last pass changes it now
+		}
+		done, ok := r.track()
+		if !ok {
+			e.op.Unlock()
+			break
 		}
 		wg.Go(func() {
+			defer done()
 			defer e.op.Unlock()
 			r.syncEntrance(e)
 		})
 	}
-	wg.Wait()
+	all := make(chan struct{})
+	go func() { wg.Wait(); close(all) }()
+	t := time.NewTimer(callWait)
+	defer t.Stop()
+	select {
+	case <-all:
+	case <-t.C:
+	}
 }
 
 // syncEntrance moves e to the state of its dens. A delete of a den during the pass wins: what the pass read is old, so
@@ -1376,6 +1393,9 @@ func (r *Runner) syncEntrance(e *entrance) {
 			e.retryAt = time.Now().AddDate(100, 0, 0)
 		}
 		r.setStateLocked(node, e, model.ForwardWaiting, fmt.Sprintf("Den %s is in another engine", listen.Name))
+	case isSilent(err):
+		e.retryAt = time.Now().Add(entranceTick)
+		r.setStateLocked(node, e, model.ForwardWaiting, fmt.Sprintf("The runtime of den %s does not answer", listen.Name))
 	case err != nil:
 		e.retryAt = time.Now().Add(entranceTick)
 		r.setStateLocked(node, e, model.ForwardError, err.Error())

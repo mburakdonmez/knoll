@@ -99,6 +99,13 @@ func runtimeLsCmd() *cobra.Command {
 	}
 }
 
+func engineStatus(e model.Engine) string {
+	if e.NoAnswerSince != nil {
+		return "does not answer"
+	}
+	return string(e.Status)
+}
+
 // printEngines shows the runtimes of node, "" for the local one.
 func printEngines(out io.Writer, engines []model.Engine, node string) {
 	tw := newTable(out)
@@ -108,7 +115,7 @@ func printEngines(out io.Writer, engines []model.Engine, node string) {
 		if e.Default {
 			def = "yes"
 		}
-		status := string(e.Status)
+		status := engineStatus(e)
 		if e.Progress != nil {
 			status += " (" + progressText(e.Progress) + ")"
 		}
@@ -131,6 +138,9 @@ func printEngines(out io.Writer, engines []model.Engine, node string) {
 		}
 		if e.Detail != "" {
 			say(out, "  %s\n", e.Detail)
+		}
+		if e.NoAnswerSince != nil {
+			say(out, "  no answer for %s\n", age(*e.NoAnswerSince))
 		}
 		if unmet != "" {
 			say(out, "  needs: %s\n", unmet)
@@ -429,7 +439,7 @@ func runtimeActionCmd(action, short string, docker, builtin bool) *cobra.Command
 			if cli.json {
 				return printJSON(cmd.OutOrStdout(), e)
 			}
-			state := string(e.Status)
+			state := engineStatus(*e)
 			if e.Default {
 				state += ", default"
 			}

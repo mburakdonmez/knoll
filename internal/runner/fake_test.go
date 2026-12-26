@@ -23,6 +23,14 @@ import (
 	"github.com/mburakdonmez/knoll/internal/backend"
 )
 
+// awayErr is the error of a call to an engine that is proven to be away.
+func awayErr(text string) error {
+	return backend.WithProof(fmt.Errorf("%w: %s", backend.ErrUnavailable, text), backend.ErrAway)
+}
+
+// noSocketErr is awayErr for a socket that does not exist.
+func noSocketErr() error { return backend.WithProof(backend.ErrUnavailable, backend.ErrNoSocket) }
+
 // fakeBackend is an in-memory engine for runner state tests.
 type fakeBackend struct {
 	mu         sync.Mutex

@@ -3,9 +3,24 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
+
+// `knoll runtime ls` tells which runtime does not answer, since when, and what to do.
+func TestRuntimeLsNoAnswer(t *testing.T) {
+	hub := newHub(t)
+	at := time.Now().Add(-5*time.Minute - time.Second)
+	hub.SetEngines("n1", []model.Engine{{ID: model.EngineDocker, Name: "Docker", Status: model.EngineNotFound, Endpoint: "unix:///run/docker.sock",
+		Detail: "Wait, restart Docker, or select another endpoint.", NoAnswerSince: &at, Actions: []string{model.EngineActionRefresh}}})
+	r := runRuntime(t, hub, "ls")
+	for _, want := range []string{"does not answer", "endpoint: unix:///run/docker.sock", "Wait, restart Docker", "no answer for 5m"} {
+		if r.err != nil || !strings.Contains(r.stdout, want) || strings.Contains(r.stdout, "not_found") {
+			t.Errorf("ls without %q: %v\n%s", want, r.err, r.stdout)
+		}
+	}
+}
 
 func TestRuntimeGVisorCommands(t *testing.T) {
 	fastPolls(t)

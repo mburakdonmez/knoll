@@ -101,9 +101,10 @@ func (p *linuxPlatform) probe(ctx context.Context) probeResult {
 			Status: model.EngineError,
 			Detail: "No permission to use " + p.cfg.socket() + ". Sign out and in again, so that your user is in the group " + p.cfg.Group + ".",
 			Help:   []model.HelpItem{actionHelp("Check again", model.EngineActionRefresh)},
+			Ping:   err,
 		}
 	}
-	return probeResult{Status: model.EngineStopped}
+	return probeResult{Status: model.EngineStopped, Ping: err}
 }
 
 func (p *linuxPlatform) artifacts() (docker, gvisor artifact, err error) {

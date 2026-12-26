@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
@@ -18,7 +19,11 @@ type probeResult struct {
 	Detail   string
 	Help     []model.HelpItem
 	Endpoint string // Docker endpoint, when running
+	Ping     error  // why the endpoint gave no answer to the ping, when installed
 }
+
+// noAnswer reports whether the ping failed and does not prove that the engine is stopped.
+func (r probeResult) noAnswer() bool { return r.Ping != nil && backend.Proof(r.Ping) == nil }
 
 // platform is the OS-specific part of the builtin engine. probe is quick;
 // the other methods do long work and honor ctx.
@@ -97,13 +102,17 @@ func (b *builtin) TLSDir() string {
 
 // probeLocked returns a cached probe, refreshed after probeTTL.
 func (b *builtin) probeLocked(ctx context.Context) probeResult {
-	if !b.probedAt.IsZero() && time.Since(b.probedAt) < probeTTL {
+	updates := b.upgrading || b.gvisorBusy // they can restart the engine: an old probe is wrong soon
+	if !updates && !b.probedAt.IsZero() && time.Since(b.probedAt) < probeTTL {
 		return b.probed
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	b.probed = b.p.probe(ctx)
-	b.probedAt = time.Now()
+	pr := b.p.probe(pctx)
+	if err := ctx.Err(); err != nil { // the caller went away: this says nothing, and nobody else must get it
+		return probeResult{Status: model.EngineError, Ping: err}
+	}
+	b.probed, b.probedAt = pr, time.Now()
 	if b.lastErr != nil && b.probed.Status != b.errAtProbe {
 		// The machine changed since the failure, so the error is stale.
 		b.clearErrLocked()
@@ -207,6 +216,9 @@ func (b *builtin) Info(ctx context.Context) model.Engine {
 	if e.Status == model.EngineError && pr.Status == model.EngineRunning {
 		e.Actions = []string{model.EngineActionSetDefault, model.EngineActionStop, model.EngineActionRemove, model.EngineActionRefresh}
 	}
+	if pr.noAnswer() { // a start does nothing for an engine that hangs
+		e.Actions = []string{model.EngineActionStop, model.EngineActionRemove, model.EngineActionRefresh}
+	}
 	if inst {
 		e.Versions = b.versions()
 	}
@@ -226,11 +238,17 @@ func (b *builtin) DockerHost(ctx context.Context) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.op != "" {
-		return "", fmt.Errorf("%w: %s", ErrNotRunning, opStatus(b.op))
+		return "", fmt.Errorf("%w (%s)", ErrBusy, opStatus(b.op))
 	}
 	pr := b.probeLocked(ctx)
+	if pr.noAnswer() {
+		return "", ErrNoAnswer
+	}
 	if pr.Status != model.EngineRunning || pr.Endpoint == "" {
-		return "", fmt.Errorf("%w (%s)", ErrNotRunning, pr.Status)
+		if b.upgrading || b.gvisorBusy {
+			return "", fmt.Errorf("%w (updating)", ErrBusy)
+		}
+		return "", backend.WithProof(fmt.Errorf("%w (%s)", ErrNotRunning, pr.Status), backend.Proof(pr.Ping))
 	}
 	b.checkLocked(pr)
 	return pr.Endpoint, nil
@@ -309,6 +327,9 @@ func (b *builtin) Do(ctx context.Context, req model.EngineActionRequest) error {
 	}
 	b.invalidateLocked()
 	pr := b.probeLocked(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if pr.Status == model.EngineUnsupported {
 		return fmt.Errorf("%w: %s", ErrConflict, pr.Detail)
 	}
@@ -347,7 +368,7 @@ func (b *builtin) Do(ctx context.Context, req model.EngineActionRequest) error {
 			steps = []string{model.EngineActionInstall, model.EngineActionStart}
 		}
 	case model.EngineActionStop:
-		if pr.Status == model.EngineStopped || pr.Status == model.EngineNotInstalled {
+		if pr.Status == model.EngineStopped && !pr.noAnswer() || pr.Status == model.EngineNotInstalled {
 			return nil
 		}
 		steps = []string{model.EngineActionStop}

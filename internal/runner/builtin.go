@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/mburakdonmez/knoll/internal/engine"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -33,12 +34,12 @@ func engineErr(err error) error {
 
 // startBuiltinAtBoot starts the built-in engine when it is the default engine
 // and stopped: the engine does not start with the machine. Start downloads
-// nothing; only install does.
+// nothing; only install does. An engine whose ping proves nothing can run and hang: its card has no action start.
 func (r *Runner) startBuiltinAtBoot(ctx context.Context) {
 	if r.def != model.EngineBuiltin || r.deps.builtin == nil {
 		return
 	}
-	if r.deps.builtin.Info(ctx).Status != model.EngineStopped {
+	if info := r.builtinInfo(ctx, true); info.Status != model.EngineStopped || !slices.Contains(info.Actions, model.EngineActionStart) {
 		return
 	}
 	if err := r.deps.builtin.Do(ctx, model.EngineActionRequest{Action: model.EngineActionStart}); err != nil {

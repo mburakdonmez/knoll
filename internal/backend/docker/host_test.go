@@ -3,8 +3,10 @@ package docker
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +79,37 @@ func TestResolveHost(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///run/docker-gvisor.sock")
 	if h, src := ResolveHost(); h != "unix:///run/docker-gvisor.sock" || src != "DOCKER_HOST" {
 		t.Fatalf("DOCKER_HOST must win: %q %q", h, src)
+	}
+}
+
+// Docker Desktop makes /var/run/docker.sock a link to its own socket. Knoll must not ask one engine two times.
+func TestCandidatesOfOneSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "kn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ln, err := net.Listen("unix", filepath.Join(dir, "docker.sock")) // a usual place
+	if err != nil {
+		t.Skip(err)
+	}
+	defer ln.Close()
+	if err := os.Symlink(filepath.Join(dir, "docker.sock"), filepath.Join(dir, "link")); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("DOCKER_CONFIG", dir)
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(dir, "docker.sock"))
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	n := 0
+	for _, c := range Candidates("unix://" + filepath.Join(dir, "link")) {
+		if strings.Contains(c.Host, dir) {
+			n++
+			if c.Host != "unix://"+filepath.Join(dir, "link") || !c.Named {
+				t.Errorf("candidate %+v, want the first name of the socket", c)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d candidates for one socket", n)
 	}
 }

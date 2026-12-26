@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,8 @@ type imageManager struct {
 
 	mu     sync.Mutex
 	failed map[imageKey]imageFailure // last failed job, until the next prepare
+	states map[imageKey]string       // last engineState of the node info
+	late   map[string]time.Time      // engine -> when it did not answer an image list in time
 	pulls  map[string]*pullState     // den id -> custom image pull
 
 	release releaseCache
@@ -53,6 +56,8 @@ func newImageManager(r *Runner) *imageManager {
 	return &imageManager{
 		r:       r,
 		failed:  map[imageKey]imageFailure{},
+		states:  map[imageKey]string{},
+		late:    map[string]time.Time{},
 		pulls:   map[string]*pullState{},
 		cloneMu: make(chan struct{}, 1),
 	}
@@ -74,7 +79,7 @@ func imageLabel(kind model.DenKind) string {
 // engineState reads the versions of kind on the engine: ready when the
 // version of this build is there, outdated when only others are.
 func engineState(ctx context.Context, be backend.Backend, kind model.DenKind) (string, []backend.Image, error) {
-	imgs, err := be.ListImages(ctx, repository(kind))
+	imgs, err := ask(ctx, readLimit, func(ctx context.Context) ([]backend.Image, error) { return be.ListImages(ctx, repository(kind)) })
 	if err != nil {
 		return model.ImageError, nil, err
 	}
@@ -165,11 +170,43 @@ func jobSource(kind string) string {
 	return model.ImageSourceRelease
 }
 
+// state is engineState for the node info. For an engine that is late (be nil: slow) it gives the last known state.
+func (m *imageManager) state(ctx context.Context, engine string, be backend.Backend, kind model.DenKind) string {
+	k := imageKey{engine, kind}
+	last := func() string {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return cmp.Or(m.states[k], model.ImageError)
+	}
+	m.mu.Lock()
+	late := be == nil || time.Since(m.late[engine]) < engineInfoTTL
+	m.mu.Unlock()
+	if late {
+		return last()
+	}
+	st, err := ask(ctx, callWait, func(ctx context.Context) (string, error) {
+		st, _, err := engineState(ctx, be, kind)
+		return st, err
+	})
+	m.mu.Lock()
+	switch {
+	case isSilent(err):
+		m.late[engine] = time.Now()
+	case err == nil:
+		m.states[k] = st
+	}
+	m.mu.Unlock()
+	if isSilent(err) {
+		return last()
+	}
+	return st
+}
+
 // imageStatus is the status of the knoll image of kind on engine, and
 // whether dens can start from it now (ready or outdated). It asks only
-// the engine and the job queue, never the network.
+// the engine (see state) and the job queue, never the network.
 func (r *Runner) imageStatus(ctx context.Context, engine string, be backend.Backend, kind model.DenKind) (string, bool) {
-	st, _, _ := engineState(ctx, be, kind)
+	st := r.img.state(ctx, engine, be, kind)
 	usable := st == model.ImageReady || st == model.ImageOutdated
 	if active := r.img.activeJobs(engine, kind); len(active) > 0 {
 		s, _ := jobStatus(active)
@@ -248,9 +285,15 @@ func (r *Runner) Images(ctx context.Context, engine string) ([]model.ImageStatus
 		return nil, err
 	}
 	out := make([]model.ImageStatus, 0, len(images.Kinds()))
+	lctx, cancel := context.WithTimeout(ctx, callWait) // for the image lists of all kinds
+	defer cancel()
 	for _, k := range images.Kinds() {
 		kind := model.DenKind(k)
-		out = append(out, r.img.row(ctx, id, be, info, kind, rel, usageOf(ctx, recs, id, info.Identity, kind)))
+		row := r.img.row(lctx, id, be, info, kind, rel, usageOf(ctx, recs, id, info.Identity, kind))
+		if lctx.Err() != nil && ctx.Err() == nil && row.Error != "" {
+			row.Error = silentText(id)
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }

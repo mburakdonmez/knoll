@@ -623,7 +623,7 @@ func TestInfoReportsTheHostPlatform(t *testing.T) {
 
 func TestEngineDown(t *testing.T) {
 	f := newFake()
-	f.infoErr = fmt.Errorf("%w: dial unix /var/run/docker.sock: connect: no such file", backend.ErrUnavailable)
+	f.infoErr = awayErr("dial unix /var/run/docker.sock: connect: no such file")
 	r := newTestRunner(t, tempHome(t), f, Config{})
 	ctx := context.Background()
 	info, err := r.Info(ctx)

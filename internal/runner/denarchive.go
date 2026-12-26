@@ -428,7 +428,7 @@ func (r *Runner) ImportDen(ctx context.Context, body io.Reader, req model.Import
 		// A tag of the archive that exists already would move from its image to the import.
 		_, be, _, err := r.engineBackend(ctx, req.Engine)
 		if err == nil {
-			if ok, ierr := be.ImageExists(ctx, m.ImageRef); ierr != nil {
+			if ok, ierr := ask(ctx, readLimit, func(ctx context.Context) (bool, error) { return be.ImageExists(ctx, m.ImageRef) }); ierr != nil {
 				return model.Den{}, ierr
 			} else if ok {
 				return model.Den{}, conflict("the image %s of the archive exists on this runtime: an import of this archive runs, or a den uses it", m.ImageRef)

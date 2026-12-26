@@ -460,7 +460,7 @@ describe('links', () => {
     const notice = await screen.findByRole('region', { name: 'Dens without a link' })
     expect(within(notice).getByText(/restore the config\.json/)).toBeTruthy()
     expect(within(notice).getByText('Knoll keeps the dens.')).toBeTruthy()
-    expect(within(notice).getByText(/next start of Knoll deletes its dens, when the engine that has their containers is in use/)).toBeTruthy()
+    expect(within(notice).getByText(/Knoll deletes its dens when the engine that has their containers is in use/)).toBeTruthy()
     expect(within(notice).getByText('knoll den rm --forget')).toBeTruthy()
 
     fireEvent.click(within(notice).getByRole('button', { name: 'Move the dens of link x1' }))
@@ -486,7 +486,7 @@ describe('links', () => {
     fireEvent.change(within(del).getByRole('textbox'), { target: { value: 'x2' } })
     fireEvent.click(confirm)
     expect(await within(del).findByText(/link x2 has new dens/i)).toBeTruthy()
-    expect(await within(notice).findByText(/deletes 1 of its dens, when the engine that has their containers is in use, and keeps the others/)).toBeTruthy()
+    expect(await within(notice).findByText(/deletes 1 of its dens when the engine that has their containers is in use, and keeps the others/)).toBeTruthy()
     fireEvent.click(within(del).getByRole('button', { name: 'Delete the dens' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Dens without a link' })).toBeNull())
     expect(sent).toEqual(['c', 'c,d'])

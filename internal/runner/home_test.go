@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,7 +29,7 @@ func twoEngines(chosen, usual backend.Backend) deps {
 		case host == fakeDockerHost && usual != nil:
 			return usual, nil
 		}
-		return &fakeBackend{infoErr: fmt.Errorf("%w: dial %s: no such file", backend.ErrUnavailable, host)}, nil
+		return &fakeBackend{infoErr: awayErr("dial " + host + ": no such file")}, nil
 	}
 	return d
 }
@@ -372,7 +371,7 @@ func TestSameEngineAfterNormalEvents(t *testing.T) {
 	events := map[string]func(t *testing.T, r *Runner, f *fakeBackend){
 		"restart": func(t *testing.T, r *Runner, f *fakeBackend) {
 			f.mu.Lock()
-			f.infoErr = errors.New("down")
+			f.infoErr = awayErr("down")
 			f.mu.Unlock()
 			expireInfo(r)
 			if _, err := r.List(ctx); err != nil {

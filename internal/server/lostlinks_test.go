@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -578,6 +579,27 @@ func TestRemovalWaitsForTheRuntime(t *testing.T) {
 		}
 		s.Close()
 		check(t, d)
+	})
+	t.Run("the engine answers again", func(t *testing.T) {
+		d := newLinkedDen(t)
+		s := startAt(t, d.home)
+		n := d.nodes.last()
+		n.mu.Lock()
+		n.down = true
+		n.mu.Unlock()
+		if err := s.DeleteLink(ctx, d.l.ID, nil); err != nil || !d.has(d.den) {
+			t.Fatalf("delete of the link: %v, den there: %v", err, d.has(d.den))
+		}
+		n.back() // another engine, not the one of the den
+		n.mu.Lock()
+		n.down = false
+		n.mu.Unlock()
+		n.back()
+		for end := time.Now().Add(10 * time.Second); d.has(d.den); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the den stays until the next start")
+			}
+		}
 	})
 	t.Run("runner off", func(t *testing.T) {
 		d := newLinkedDen(t)

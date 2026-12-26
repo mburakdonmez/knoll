@@ -188,14 +188,17 @@ func (r *Runner) cloneSource(ctx context.Context, rec store.Record, be backend.B
 	if rec.ContainerID == "" {
 		return src, nil
 	}
-	full, err := be.Inspect(ctx, rec.ContainerID)
+	full, err := inspect(ctx, be, rec.ContainerID)
 	if errors.Is(err, backend.ErrNotFound) {
 		return src, nil
 	} else if err != nil {
 		return src, err
 	}
 	src.HomeVolume = slices.Contains(full.Volumes, homeVolume(rec.ID))
-	if img, err := be.InspectImage(ctx, cmp.Or(full.ImageID, full.Image)); err == nil {
+	img, err := ask(ctx, readLimit, func(ctx context.Context) (backend.Image, error) {
+		return be.InspectImage(ctx, cmp.Or(full.ImageID, full.Image))
+	})
+	if err == nil {
 		src.Arch, src.ImageBytes = img.Arch, img.Size
 	} else {
 		r.log.Warn("inspect the image of a clone source", "den", rec.ID, "err", err)
@@ -395,7 +398,7 @@ func sourcePlan(src model.CloneSource, cr model.CloneRequest) (clonePlanned, err
 
 // dropImage finds the base image of a RootFSDrop clone on the target engine.
 func (p *clonePlanned) dropImage(ctx context.Context, b model.Den) error {
-	ok, err := p.be.ImageExists(ctx, b.Image)
+	ok, err := ask(ctx, readLimit, func(ctx context.Context) (bool, error) { return p.be.ImageExists(ctx, b.Image) })
 	if err != nil {
 		return err
 	}
