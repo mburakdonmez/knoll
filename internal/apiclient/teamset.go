@@ -17,7 +17,8 @@ import (
 	"github.com/mburakdonmez/knoll/internal/tunnel"
 )
 
-// TeamsTimeout bounds the wait for the teams of the profiles, and for the links in ReadLinks; tests change it.
+// TeamsTimeout bounds the wait for the teams of the profiles, for the links in ReadLinks, and for all requests of the
+// MCP note about a local den. Tests change it.
 var TeamsTimeout = 10 * time.Second
 
 // LinkedTeam is a relay team that a signed-in profile is in, or that this node has a link to. Its relay URL and

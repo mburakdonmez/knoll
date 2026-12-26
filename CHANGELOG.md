@@ -28,7 +28,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `knoll den import --team` stops when Knoll cannot read the links of this node. Before, it could select a team with the same name on another relay (#14).
 - `knoll den import --team <id>` does not wait for another relay when the current profile shows the team. Its errors have their code, for example `(not_found)` (#14).
 - `knoll den import` says when `knoll serve` does not use a profile because its relay uses plain HTTP. Before, it said that the relay did not answer (#14).
-- `knoll login` and `knoll link` keep the percent codes in the path of a relay URL. Before, they decoded them. A URL that an older version saved stays decoded, so a link and a profile of one relay can show as two relays. To repair this, copy the URL of the link from `knoll link ls`, and sign in with it: `knoll login --relay '<URL>' --name <profile>`. The single quotes are necessary, because a shell can read a decoded URL in another way (#14).
+- `knoll login` and `knoll link` keep the percent codes in the path of a relay URL. Before, they decoded them. A URL that an older version saved stays decoded, so a link and a profile of one relay can show as two relays. To repair this, sign in again with exactly the URL that `knoll link ls` shows for the link. Quote it for your shell when it has special characters (#14).
 
 ## [0.3.2] - 2026-12-25
 
