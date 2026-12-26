@@ -314,7 +314,7 @@ func TestReleaseIdentityGuard(t *testing.T) {
 func TestReleaseIdentityNoTag(t *testing.T) {
 	const notChecked = "identity: HEAD has no earlier release tag v*: the commit identities are not checked"
 	for _, tag := range []struct{ name, why string }{
-		{"no tag", "HEAD has no earlier release tag v*, so the release has no identity. Set KNOLL_RELEASE_EMAIL"},
+		{"no tag", "HEAD has no earlier release tag v*, so the release has no identity. When origin has release tags, run: git fetch --tags origin. Else set KNOLL_RELEASE_EMAIL"},
 		{"lightweight tag", "the last release tag v0.0.1 has no tagger, so the release has no identity. Set KNOLL_RELEASE_EMAIL"},
 	} {
 		t.Run(tag.name, func(t *testing.T) {
@@ -362,13 +362,15 @@ func TestReleaseIdentity(t *testing.T) {
 		env     []string
 		want    string
 		next    string // the author of the commit after the release
+		tagged  bool   // v0.1.0 is on origin only, before the release
 	}{
-		{"tagger of the last release tag", true, nil, me, me},
+		{"tagger of the last release tag", true, nil, me, me, false},
+		{"the tag is on origin only", true, nil, me, me, true},
 		{"KNOLL_RELEASE_EMAIL, with a work identity on this machine", true, []string{"KNOLL_RELEASE_EMAIL=" + newEmail,
 			"GIT_AUTHOR_NAME=Work", "GIT_AUTHOR_EMAIL=owner@work.example.com", "GIT_COMMITTER_NAME=Work", "GIT_COMMITTER_EMAIL=owner@work.example.com"},
-			"Release Owner <" + newEmail + ">", "Release Owner <" + newEmail + ">"},
+			"Release Owner <" + newEmail + ">", "Release Owner <" + newEmail + ">", false},
 		{"KNOLL_RELEASE_EMAIL without an earlier tag", false, []string{"KNOLL_RELEASE_EMAIL=" + newEmail},
-			newEmail + " <" + newEmail + ">", "Release Owner <" + newEmail + ">"},
+			newEmail + " <" + newEmail + ">", "Release Owner <" + newEmail + ">", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newReleaseRepo(t)
@@ -379,6 +381,12 @@ func TestReleaseIdentity(t *testing.T) {
 				r.commit(t, me, me, "first")
 			}
 			r.commit(t, dependabot, github, "Bump a dependency")
+			origin := filepath.Join(filepath.Dir(r.root), "origin.git")
+			var tagged string
+			if tc.tagged {
+				r.originTag(t, me)
+				tagged = r.gitOut(t, origin, "rev-parse", "refs/tags/v0.1.0")
+			}
 			for name, b := range r.releaseFiles(t, "0.1.0") {
 				if !strings.HasPrefix(name, "install.") {
 					write(t, filepath.Join(r.root, "dist", "0.1.0", name), string(b))
@@ -392,7 +400,10 @@ func TestReleaseIdentity(t *testing.T) {
 			if !strings.Contains(out, "identity: the tags and the tap commit of v0.1.0 are from "+tc.want+"\n") {
 				t.Errorf("no line with the release identity %s:\n%s", tc.want, out)
 			}
-			origin := filepath.Join(filepath.Dir(r.root), "origin.git")
+			local, onOrigin := r.gitOut(t, r.root, "rev-parse", "refs/tags/v0.1.0"), r.gitOut(t, origin, "rev-parse", "refs/tags/v0.1.0")
+			if local != onOrigin || (tc.tagged && onOrigin != tagged) {
+				t.Errorf("the tag v0.1.0 is %s, and %s on origin, want the same tag (before the release: %q)", local, onOrigin, tagged)
+			}
 			for _, tag := range []string{"v0.1.0", "images-abc"} {
 				if got := r.gitOut(t, origin, "for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/"+tag); got != tc.want {
 					t.Errorf("the tagger of %s is %q, want %q", tag, got, tc.want)
@@ -411,21 +422,130 @@ func TestReleaseIdentity(t *testing.T) {
 	}
 }
 
-// TestImagesReleaseNoIdentity: images-release.sh publish makes no tag and no release without a release identity.
-func TestImagesReleaseNoIdentity(t *testing.T) {
-	r := newReleaseRepo(t)
-	r.fullRelease(t)
-	r.commit(t, me, me, "first")
+// originTag makes the tag v0.1.0 on HEAD, annotated by who or lightweight without who, and moves it to origin.
+func (r *releaseRepo) originTag(t *testing.T, who string) {
+	t.Helper()
+	r.tag(t, who)
+	r.git(t, "", "push", "-q", "origin", "refs/tags/v0.1.0")
+	r.git(t, "", "tag", "-d", "v0.1.0")
+}
+
+// tag makes the local tag v0.1.0 on HEAD, annotated by who, or lightweight without who.
+func (r *releaseRepo) tag(t *testing.T, who string) {
+	t.Helper()
+	if who == "" {
+		r.git(t, "", "tag", "v0.1.0")
+	} else {
+		r.git(t, who, "tag", "-a", "v0.1.0", "-m", "made before the release")
+	}
+}
+
+// TestReleaseLastTag: the last release tag gives the identity and the start of the identity guard. The tag of this
+// version and a tag that is not a release tag do not count, also when they are nearer to HEAD.
+func TestReleaseLastTag(t *testing.T) {
+	for _, tc := range []struct{ tag, tagger string }{
+		{"v0.1.0", me}, {"images-old", work}, {"v9/x", work}, {"v9.9.9/x", work}, {"v9", work},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.firstRelease(t)
+			r.commit(t, work, work, "second change")
+			r.git(t, tc.tagger, "tag", "-a", tc.tag, "-m", tc.tag)
+			out, code := r.release(t, nil, "--preflight", "0.1.0")
+			if code != 1 || !strings.Contains(out, "are from "+me+"\n") || !strings.Contains(out, "commits since v0.0.1 have another email than") {
+				t.Fatalf("exit %d, want 1 with the identity %s and the commits since v0.0.1:\n%s", code, me, out)
+			}
+		})
+	}
+}
+
+// TestReleaseExistingTag: a tag of this version that has no tagger or not the release email stops a release that is not
+// published, before the builds and the draft. A dry run shows the message and continues.
+func TestReleaseExistingTag(t *testing.T) {
+	const noTagger, otherTagger = "its tagger is missing (a lightweight tag), not the release email owner@example.org", "its tagger is owner@work.example.com, not the release email owner@example.org"
+	const deleteTag, nextVersion = "delete it (git tag -d v0.1.0)", "A tag on origin cannot change: release the next version"
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *releaseRepo)
+		draft bool
+		want  []string // parts of the message; nil: the release continues
+	}{
+		{"local, lightweight", func(t *testing.T, r *releaseRepo) { r.tag(t, "") }, false, []string{noTagger, deleteTag}},
+		{"local, another tagger, draft", func(t *testing.T, r *releaseRepo) { r.tag(t, work) }, true, []string{otherTagger, deleteTag}},
+		{"local, release identity", func(t *testing.T, r *releaseRepo) { r.tag(t, me) }, true, nil},
+		{"origin, lightweight, draft", func(t *testing.T, r *releaseRepo) { r.originTag(t, "") }, true, []string{noTagger, nextVersion}},
+		{"origin, another tagger", func(t *testing.T, r *releaseRepo) { r.originTag(t, work) }, false, []string{otherTagger, nextVersion}},
+		{"another tag on origin", func(t *testing.T, r *releaseRepo) { r.originTag(t, work); r.tag(t, me) }, false,
+			[]string{"cannot get the tag v0.1.0 of origin", deleteTag}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.firstRelease(t)
+			r.commit(t, me, me, "second change")
+			tc.setup(t, r)
+			if tc.draft {
+				write(t, filepath.Join(r.ghDir, "v0.1.0.draft"), "true\n")
+			}
+			for _, args := range []string{"--preflight 0.1.0", "0.1.0", "--preflight --skip-upload 0.1.0", "--dry-run 0.1.0"} {
+				publishes := args == "0.1.0" || args == "--preflight 0.1.0"
+				if args == "0.1.0" && tc.want == nil {
+					continue // TestReleaseIdentity makes the full release
+				}
+				out, code := r.release(t, nil, strings.Fields(args)...)
+				if want := publishes && tc.want != nil; (code != 0) != want {
+					t.Fatalf("release.sh %s: exit %d, want a stop: %v:\n%s", args, code, want, out)
+				}
+				for _, w := range tc.want {
+					if !strings.Contains(out, w) {
+						t.Errorf("release.sh %s: no %q:\n%s", args, w, out)
+					}
+				}
+				if publishes && strings.Contains(out, "UI: bun run build") || len(r.ghChanges()) > 0 {
+					t.Fatalf("release.sh %s built or changed GitHub: %v\n%s", args, r.ghChanges(), out)
+				}
+			}
+		})
+	}
+}
+
+// publishImages runs images-release.sh sign and publish by hand, without release.sh.
+func (r *releaseRepo) publishImages(t *testing.T) (string, error) {
+	t.Helper()
 	r.git(t, "", "push", "-q", "origin", "main")
 	cmd := exec.Command("bash", "-c", `export DIST="$PWD/dist/images-abc" && mkdir -p "$DIST" && scripts/build-images.sh && scripts/images-release.sh sign "$DIST" && scripts/images-release.sh publish "$DIST"`)
 	cmd.Dir = r.root
 	cmd.Env = append(append([]string{}, r.env...), "FAKE_GH_EDIT=1")
 	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "so the release has no identity. Set KNOLL_RELEASE_EMAIL") {
+	return string(out), err
+}
+
+// TestImagesReleaseNoIdentity: images-release.sh publish makes no tag and no release without a release identity.
+func TestImagesReleaseNoIdentity(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.fullRelease(t)
+	r.commit(t, me, me, "first")
+	out, err := r.publishImages(t)
+	if err == nil || !strings.Contains(out, "so the release has no identity. When origin has release tags, run: git fetch --tags origin. Else set KNOLL_RELEASE_EMAIL") {
 		t.Fatalf("publish: %v, want the message about the identity:\n%s", err, out)
 	}
 	if tags := r.gitOut(t, r.root, "tag"); tags != "" || len(r.ghChanges()) > 0 {
 		t.Fatalf("publish made the tag %q or changed GitHub: %v", tags, r.ghChanges())
+	}
+}
+
+// TestImagesReleaseOnReleaseTag: a publish by hand on the commit of the last release tag uses the tagger of this tag.
+func TestImagesReleaseOnReleaseTag(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.fullRelease(t)
+	r.commit(t, work, work, "first")
+	r.git(t, work, "tag", "-a", "v0.0.1", "-m", "Knoll v0.0.1")
+	r.commit(t, me, me, "second")
+	r.tag(t, me)
+	if out, err := r.publishImages(t); err != nil {
+		t.Fatalf("publish: %v\n%s", err, out)
+	}
+	if got := r.gitOut(t, r.root, "for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/images-abc"); got != me {
+		t.Fatalf("the tagger of images-abc is %q, want %q", got, me)
 	}
 }
 

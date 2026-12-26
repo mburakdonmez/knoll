@@ -53,7 +53,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - When an install fails before the restart of the server, the updater leaves the server alone, and the result says that it still runs the old version. The same applies when the server did not restart and still answers with the old version. Before, the updater stopped a `knoll serve` that worked and started the same version in the background. This works from the update to this version on (#87).
 - When a new version hangs and ignores its stop, the updater on macOS and Linux kills it before it starts the old version. Before, the new version could keep the port, and no Knoll answered. This works from the update to this version on (#87).
 - Releases: a job that gets no runner, or that is skipped, stops the release before the approval request. Before, the job `dry-run` started although an installer test did not run. **Re-run failed jobs** starts the job again (#85).
-- Releases: the tags and the Homebrew tap commit have the tagger of the last release tag as their identity. Before, they had the author of the last commit, so a release from a Dependabot commit had the wrong tagger, and the next release stopped (#86).
+- Releases: the tags and the Homebrew tap commit have the tagger of the last release tag as their identity. Before, they had the author of the last commit, so a release from a Dependabot commit had the wrong tagger, and the next release stopped. A release that is not published also stops when its tag exists already without the release email (#86).
 
 ## [0.3.2] - 2026-12-25
 

@@ -46,7 +46,8 @@ Environment:
   KNOLL_RELEASE_EMAIL  the release email (default: the email of the tagger of the last release tag).
                      The tags, the tap commit and the commits since that tag have this email. A merge
                      on GitHub has the committer noreply@github.com, and its author is this email or
-                     Dependabot. Without an earlier release tag with a tagger, it is necessary.
+                     Dependabot. Only the last release tag counts: when it has no tagger or a wrong
+                     one, or when there is no release tag, the variable is necessary.
   KNOLL_UPLOAD_JOBS files that upload at the same time (default: 4; 1 sends one file at a time)
   KNOLL_TAP_URL     the URL that clones and pushes the tap (default: https://github.com/<tap>.git
                      with the gh token; the release workflow uses SSH with a deploy key)
@@ -323,7 +324,7 @@ upload_queue() {
 	return "$failed"
 }
 
-if release_identity; then
+if release_identity "$tag"; then
 	log "identity: the tags and the tap commit of $tag are from $release_name <$release_email>"
 else
 	need_publish "$identity_error"
@@ -407,6 +408,23 @@ local_tag="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
 [ -z "$local_tag" ] || [ "$local_tag" = "$head" ] || die "tag $tag is on $local_tag, not on HEAD $head"
 remote_tag="$(remote_tag_commit "$tag")"
 [ -z "$remote_tag" ] || [ "$remote_tag" = "$head" ] || die "origin has tag $tag on $remote_tag, not on HEAD $head"
+# A tag that exists must have the release email. The tag of origin counts: git fetch refuses to replace another local tag.
+# The tag of a published release is not examined: it cannot change, and a run again must finish GHCR and the tap.
+tag_error=""
+if [ -n "$remote_tag" ] && ! git fetch -q --no-tags origin "refs/tags/$tag:refs/tags/$tag"; then
+	tag_error="cannot get the tag $tag of origin. When the local tag $tag is another one, delete it (git tag -d $tag) and run again"
+elif [ -n "$local_tag$remote_tag" ]; then
+	tagger="$(git for-each-ref --format='%(taggeremail:trim)' "refs/tags/$tag")"
+	if [ "$tagger" != "$release_email" ]; then
+		tag_error="the tag $tag exists, and its tagger is ${tagger:-missing (a lightweight tag)}, not the release email $release_email"
+		if [ -n "$remote_tag" ]; then
+			tag_error="$tag_error. A tag on origin cannot change: release the next version, with KNOLL_RELEASE_EMAIL (docs/releasing.md, The steps of release.sh)"
+		else
+			tag_error="$tag_error. It is not on origin: delete it (git tag -d $tag) and run again"
+		fi
+	fi
+fi
+[ -z "$tag_error" ] || is_published "$tag" || need_publish "$tag_error"
 notes="$("$ROOT/scripts/release-notes.sh" "$version")" || need_publish "CHANGELOG.md has no notes for $version"
 image_list="$("$ROOT/scripts/build-images.sh" --list)" || die "cannot name the den image files (go run ./images/build -version)"
 read -r -a image_assets <<<"$(tr '\n' ' ' <<<"$image_list")"
@@ -622,7 +640,7 @@ else
 	[ "$state" = complete ] || die "the release $images_tag is $state now: run again"
 fi
 
-if [ -z "$local_tag" ]; then
+if [ -z "$local_tag$remote_tag" ]; then
 	# The tag has the release identity, never that of the last commit or of this machine.
 	as_release git tag -a "$tag" -m "Knoll $tag"
 fi

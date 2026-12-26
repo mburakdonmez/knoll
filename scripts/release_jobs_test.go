@@ -96,15 +96,48 @@ for p in "$FAKE_JOBS/$n"/*.json; do
 done
 `
 
-// TestReleaseJobs: the job dry-run stops when a job before it did not run or did not pass. So the job release, which
-// needs dry-run, does not ask for the approval (issue #85).
-func TestReleaseJobs(t *testing.T) {
+// runReleaseJobs runs release-jobs.sh with the answers of the API: the pages of each call. It returns the output, whether
+// the check passed, the number of calls and the arguments of the last call.
+func runReleaseJobs(t *testing.T, images string, answers [][]string) (out string, passed bool, calls, args string) {
+	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("the release scripts run on macOS and Linux")
 	}
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("no jq")
 	}
+	dir := t.TempDir()
+	for i, pages := range answers {
+		if err := os.MkdirAll(filepath.Join(dir, fmt.Sprint(i+1)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for k, p := range pages {
+			write(t, filepath.Join(dir, fmt.Sprint(i+1), fmt.Sprintf("%d.json", k+1)), p)
+		}
+	}
+	bin := filepath.Join(dir, "bin")
+	for name, body := range map[string]string{"gh": fakeJobsGh, "sleep": "#!/bin/sh\n"} {
+		write(t, filepath.Join(bin, name), body)
+		if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "release-jobs.sh", images)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_JOBS="+dir,
+		"GITHUB_REPOSITORY=owner/knoll", "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=2")
+	b, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+		t.Fatalf("release-jobs.sh: %v, want exit 0 or 1\n%s", err, b)
+	}
+	n, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	a, _ := os.ReadFile(filepath.Join(dir, "args"))
+	return string(b), err == nil, strings.TrimSpace(string(n)), string(a)
+}
+
+// TestReleaseJobs: the job dry-run stops when a job before it did not run or did not pass. So the job release, which
+// needs dry-run, does not ask for the approval (issue #85).
+func TestReleaseJobs(t *testing.T) {
 	noRunner := func(name string) runJob { return job(name, "cancelled", 0) }
 	const noRunnerText = ": cancelled, with no steps: the job got no runner"
 	built := func() []runJob {
@@ -172,42 +205,19 @@ func TestReleaseJobs(t *testing.T) {
 			answers: [][]string{list(with(with(passedRun(), running("linux", "in_progress")), job("cli", "failure", 5)))}, want: []string{"\n  cli: failure\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for i, pages := range tc.answers {
-				if err := os.MkdirAll(filepath.Join(dir, fmt.Sprint(i+1)), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				for k, p := range pages {
-					write(t, filepath.Join(dir, fmt.Sprint(i+1), fmt.Sprintf("%d.json", k+1)), p)
-				}
-			}
-			bin := filepath.Join(dir, "bin")
-			for name, body := range map[string]string{"gh": fakeJobsGh, "sleep": "#!/bin/sh\n"} {
-				write(t, filepath.Join(bin, name), body)
-				if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cmd := exec.Command("bash", "release-jobs.sh", tc.images)
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_JOBS="+dir,
-				"GITHUB_REPOSITORY=owner/knoll", "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=2")
-			out, err := cmd.CombinedOutput()
-			var exit *exec.ExitError
-			if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
-				t.Fatalf("release-jobs.sh: %v, want exit 0 or 1\n%s", err, out)
-			}
-			if passed := err == nil; passed != (tc.want == nil) {
+			out, passed, calls, args := runReleaseJobs(t, tc.images, tc.answers)
+			if passed != (tc.want == nil) {
 				t.Fatalf("passed %v, want %v:\n%s", passed, tc.want == nil, out)
 			}
 			for _, w := range tc.want {
-				if !strings.Contains(string(out), w) {
+				if !strings.Contains(out, w) {
 					t.Errorf("no %q in the output:\n%s", w, out)
 				}
 			}
-			if calls, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.TrimSpace(string(calls)) != fmt.Sprint(tc.calls) {
-				t.Errorf("%s calls of the API, want %d:\n%s", strings.TrimSpace(string(calls)), tc.calls, out)
+			if calls != fmt.Sprint(tc.calls) {
+				t.Errorf("%s calls of the API, want %d:\n%s", calls, tc.calls, out)
 			}
-			if args, _ := os.ReadFile(filepath.Join(dir, "args")); !strings.Contains(string(args), "repos/owner/knoll/actions/runs/42/attempts/2/jobs") {
+			if !strings.Contains(args, "repos/owner/knoll/actions/runs/42/attempts/2/jobs") {
 				t.Errorf("gh %s, want the jobs of attempt 2 of run 42", args)
 			}
 		})

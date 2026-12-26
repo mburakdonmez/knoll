@@ -346,6 +346,7 @@ jobs:
     needs: [prepare, checks, cli, install-test, macos, windows, linux, images, dry-run]
     if: >-
       !cancelled() && !inputs.dry_run && github.ref == 'refs/heads/main' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
       needs.prepare.result == 'success' && needs.checks.result == 'success' && needs.cli.result == 'success' &&
       needs.install-test.result == 'success' && needs.macos.result == 'success' &&
       needs.windows.result == 'success' && needs.linux.result == 'success' &&
@@ -429,9 +430,8 @@ jobs:
           git config commit.gpgsign true
           git config tag.gpgsign true
           signer="$(
-            VERSION="v$RELEASE_VERSION"
             . scripts/lib.sh
-            release_identity || { echo "::error::$identity_error" >&2; exit 1; }
+            release_identity "v$RELEASE_VERSION" || { echo "::error::$identity_error" >&2; exit 1; }
             printf '%s' "$release_email"
           )"
           printf '%s namespaces="git" %s\n' "$signer" "$(cat "$keys/signing.pub")" >"$keys/allowed_signers"
@@ -473,7 +473,7 @@ jobs:
   dry-run:
     needs: [prepare, checks, cli, install-test, macos, windows, linux, images]
     if: >-
-      !cancelled() &&
+      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
       needs.prepare.result == 'success' && needs.checks.result == 'success' && needs.cli.result == 'success' &&
       needs.install-test.result == 'success' && needs.macos.result == 'success' &&
       needs.windows.result == 'success' && needs.linux.result == 'success' &&
