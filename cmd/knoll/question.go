@@ -154,8 +154,16 @@ func readAnswer(ctx context.Context, cmd *cobra.Command, hidden bool) ([]byte, e
 		if err == nil {
 			err = terminal.HideInput()
 		}
-		if err != nil {
-			s := signalWith(sig, nil) // on macOS, a signal ends HideInput of a background job
+		for err != nil {
+			// On macOS, a signal ends HideInput of a background job. After fg or bg, take the state again: the first one
+			// can have the settings of the line editor of the shell.
+			s := signalWith(sig, nil)
+			if s == nil && errors.Is(err, syscall.EINTR) {
+				if terminal, err = tty.Save(cmd.InOrStdin()); err == nil {
+					err = terminal.HideInput()
+				}
+				continue
+			}
 			sayln(cmd.ErrOrStderr())
 			if s != nil {
 				return nil, signalError(s, "canceled")

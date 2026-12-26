@@ -120,7 +120,7 @@ Some commands ask a question on a terminal, or ask for a password or a secret va
 | SIGTERM from another process | It ends at once. | 143 |
 | An answer that is not `y` or `yes`, or only Enter, at a `[y/N]` question | It ends. | 1. At the question that cancels the install or start of a runtime: 0 |
 
-This is true for a command in the foreground. A command that is stopped (Ctrl-Z) or that runs in the background can miss SIGTERM at its question. To end it, bring it back with `fg`, or use `kill -9`. After Ctrl-Z and `fg`, a hidden question hides your input again.
+This is true for a command in the foreground. A command that is stopped (Ctrl-Z) or that runs in the background can miss SIGTERM at its question. To end it, bring it back with `fg`, or use `kill -9`. After `fg`, a hidden question hides your input, and waits for it as before.
 
 After Ctrl-C and SIGTERM, the command changes nothing more, and the terminal shows again what you type. Text that you typed without Enter is deleted, so it does not go to your shell. Changes from before the question stay. For example, `knoll den clone --prepare` can get an image before it asks if the den can stop.
 

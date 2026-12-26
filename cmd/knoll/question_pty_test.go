@@ -487,20 +487,23 @@ func TestSignalAtTheCancelQuestion(t *testing.T) {
 	}
 }
 
-// After Ctrl-Z, the shell shows the input again. A hidden question hides it again after fg.
-func TestHiddenQuestionAfterCtrlZ(t *testing.T) {
+// The shell shows the input after Ctrl-Z, and while a command runs in the background. A hidden question hides it after fg.
+func TestHiddenQuestionAfterFg(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("this test needs bash for Ctrl-Z and fg")
 	}
 	const ready = "ready> "
 	for name, tc := range map[string]struct {
+		start string
 		types string
 		code  int
 		value string
 	}{
-		"value":  {"hunter2\n", 0, "hunter2"},
-		"Ctrl-C": {"hunter2" + ctrlC, 130, ""},
+		"Ctrl-Z, value":      {"", "hunter2\n", 0, "hunter2"},
+		"Ctrl-Z, Ctrl-C":     {"", "hunter2" + ctrlC, 130, ""},
+		"background, value":  {" &", "hunter2\n", 0, "hunter2"},
+		"background, Ctrl-C": {" &", "hunter2" + ctrlC, 130, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -521,8 +524,20 @@ func TestHiddenQuestionAfterCtrlZ(t *testing.T) {
 			}
 			k.types("PS1='rea''dy> '\n") // not the text of the prompt, because the terminal shows it
 			prompt()
-			k.types("sh \"$ASK\"\n")
+			k.types("sh \"$ASK\"" + tc.start + "\n")
 			k.shows("Value (hidden): ")
+			if tc.start != "" {
+				prompt()
+				k.until("stop of the background job", func() bool {
+					if !reflect.DeepEqual(k.state(), k.before) {
+						t.Skip("this kernel lets a background job change and read the terminal (gVisor), so fg has nothing to continue")
+					}
+					k.types("jobs\n")
+					prompt()
+					return strings.Contains(k.output(), "Stopped")
+				})
+				k.types("fg\n")
+			}
 			k.hidden()
 			for range 2 {
 				k.types("\x1a")
