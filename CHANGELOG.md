@@ -19,6 +19,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Fixed
 
+- Lowering a den's activity log size cap keeps the most recent entries up to about 90% of the new limit. Concurrent checks no longer remove the same number of entries twice (#103).
 - When the root helper refuses a user, Knoll always says that the helper does not allow this user yet. Before, it sometimes showed "write: broken pipe" (#64).
 - `knoll den expose` without `--persist` ends with exit code 1 when its route, relay port or connect entrance is gone: after a removal in the UI or with `knoll den forwards rm`, or together with its den, node, team or creator. Before, the command continued to run and printed nothing. The error of a lost connection to the relay has another text. The relay needs this version too: with an older relay, the command still does not see the removal (#40).
 - A route, relay port or connect entrance without `--persist` goes with its den, node, team or creator, as a persistent one does. Before, the relay kept it until its command ended (#40).

@@ -281,7 +281,9 @@ func (l *Log) Delete(ctx context.Context, id string, c Caller) (model.ActivitySt
 	}
 	l.Flush()
 	var count int64
-	anchors, err := l.removeOldest(id, map[int]int64{chainBasic: -1, chainDetailed: -1}, &count)
+	anchors, err := l.removeOldest(id, func(*sql.Tx) (map[int]int64, error) {
+		return map[int]int64{chainBasic: -1, chainDetailed: -1}, nil
+	}, &count)
 	if err != nil {
 		return model.ActivityStatus{}, err
 	}
@@ -293,8 +295,9 @@ func (l *Log) Delete(ctx context.Context, id string, c Caller) (model.ActivitySt
 }
 
 // removeOldest removes the oldest entries of chains: n entries of each chain
-// in counts (-1: all). It returns the new anchor of every chain.
-func (l *Log) removeOldest(id string, counts map[int]int64, removed *int64) (map[string]any, error) {
+// determined in the same write transaction (-1: all). It returns the new
+// anchor of every chain.
+func (l *Log) removeOldest(id string, countsForRemoval func(*sql.Tx) (map[int]int64, error), removed *int64) (map[string]any, error) {
 	anchors := map[string]any{}
 	err := l.do(func(tx *sql.Tx) error {
 		l.mu.RLock()
@@ -303,7 +306,11 @@ func (l *Log) removeOldest(id string, counts map[int]int64, removed *int64) (map
 		if b == nil {
 			return ErrUnknown
 		}
-		chains := []int{}
+		counts, err := countsForRemoval(tx)
+		if err != nil || len(counts) == 0 {
+			return err
+		}
+		chains := make([]int, 0, len(counts))
 		for c := range counts {
 			chains = append(chains, c)
 		}
