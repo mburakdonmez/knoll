@@ -38,6 +38,7 @@ type Config struct {
 	Jobs *jobs.Queue
 	// Restart (server) ends this process so that l (the new version) takes over: exec, or an exit for
 	// the service manager. Nil: the new version runs from the next start.
+	// It must not wait for Close, because Close waits for it.
 	Restart func(l Launch)
 	// Quit (desktop app) quits the app once the updater runs; the updater starts the app again.
 	Quit    func()
@@ -82,7 +83,8 @@ type Manager struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	wake    chan struct{}
-	opMu    sync.Mutex // one check or download at a time
+	opMu    sync.Mutex     // one check or download at a time
+	follows sync.WaitGroup // the runs that follow reads (followRun)
 
 	mu        sync.Mutex
 	state     string
@@ -204,8 +206,13 @@ func New(cfg Config) *Manager {
 	return m
 }
 
-// Close stops downloads and the schedule.
-func (m *Manager) Close() { m.cancel() }
+// Close stops downloads and the schedule, and waits until no run is followed. A running updater goes on.
+func (m *Manager) Close() {
+	m.mu.Lock() // followRun starts nothing after this
+	m.cancel()
+	m.mu.Unlock()
+	m.follows.Wait()
+}
 
 // SettingsChanged wakes the schedule after update_mode or update_channel changed.
 func (m *Manager) SettingsChanged() {
@@ -962,7 +969,7 @@ func (m *Manager) AtQuit() (install func()) {
 		if !m.readyAtQuit() {
 			return // a check that ran during the quit found another version
 		}
-		if err := m.startRun(NewRunID(), runMode{start: StartApp}, nil); err != nil {
+		if err := m.startRun(context.Background(), NewRunID(), runMode{start: StartApp}, nil); err != nil {
 			m.log.Warn("install at quit", "err", err)
 		}
 	}

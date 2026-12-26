@@ -37,6 +37,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - A den entrance whose target den on the same node is deleted shows "Den X is gone" and closes its listener, also when you change or start the entrance at that moment. If you make the entrance at that moment, you can also get an error. Before, it could show "Port N is not enabled on den X" or **listening** for about 3 seconds. The same applies when the target is a clone that you delete during its copy.
 - When you delete the target den of a stopped den entrance after a restart of Knoll, the entrance shows the id of that den. Before, it showed "Den  is gone" without a name.
 - Two updaters that start at the same time cannot run together any more. The updater holds a lock of the operating system. Before, a second updater could remove the new lock of the first one. The updater of the new version does this, so it works from the update to this version on (#55).
+- When you cancel the update job after the updater started, the update state follows the updater to its end. After a failure, **Settings**, **Updates** shows the reason, and **Update now** works again. A successful update restarts Knoll also after the cancel. Before, the state stayed `installing` until a restart of Knoll, and the updater put the old version back, because nothing answered its restart request. This works from the first update after this version (#38).
 
 ## [0.3.2] - 2026-12-25
 

@@ -83,7 +83,8 @@ func (m *Manager) mode(relaunch, ask bool) runMode {
 }
 
 // installWith starts the updater for the prepared update and follows it until it ends
-// (or this process ends: the new process shows the result then).
+// (or this process ends: the new process shows the result then). A cancel of the job before
+// the start of the updater stops the update. After it, the updater goes on (followRun).
 func (m *Manager) installWith(mode runMode) installFunc {
 	return func(ctx context.Context, id string, report func(*model.Progress)) error {
 		waitReady := func(err error) error {
@@ -131,47 +132,49 @@ func (m *Manager) installWith(mode runMode) installFunc {
 			release()
 			return err
 		}
-		if err := m.startRun(id, mode, root); err != nil {
+		if err := m.startRun(ctx, id, mode, root); err != nil {
 			release()
 			return err
 		}
-		err := m.follow(ctx, id, mode, report)
-		if ctx.Err() != nil {
-			go m.releaseAfter(id, release) // a cancel of the job does not stop the updater
-		} else {
+		m.mu.Lock()
+		f := m.run
+		m.mu.Unlock()
+		return m.followRun(ctx, f, mode, report, release)
+	}
+}
+
+// followRun is follow for the job of ctx: it returns the result of the run f. A cancel of the job does not stop the
+// updater, so then it returns at once, and follow goes on to the end of the run or to Close. After follow, it calls release.
+func (m *Manager) followRun(ctx context.Context, f *RunFile, mode runMode, report func(*model.Progress), release func()) error {
+	ended := make(chan error, 1)
+	m.mu.Lock()
+	if m.ctx.Err() == nil {
+		m.follows.Go(func() {
+			err := m.follow(f, mode, report)
 			release()
-		}
+			ended <- err
+		})
+	}
+	m.mu.Unlock()
+	select {
+	case err := <-ended:
 		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-m.ctx.Done():
+		return m.ctx.Err()
 	}
 }
 
-// releaseAfter calls release when the updater of run id ended, or never when this process ends first.
-func (m *Manager) releaseAfter(id string, release func()) {
-	begun := time.Now()
-	t := time.NewTicker(followPoll)
-	defer t.Stop()
-	for {
-		if m.updaterEnded(id, begun) {
-			release()
-			return
-		}
-		select {
-		case <-m.ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
-}
-
-// updaterEnded reports whether run id has no updater any more, or none that started since begun.
-func (m *Manager) updaterEnded(id string, begun time.Time) bool {
-	f, err := ReadRun(m.cfg.Home, id)
-	return err != nil || f.Run.State != model.UpdateRunRunning || f.UpdaterPID > 0 && !ProcessAlive(f.UpdaterPID) ||
-		f.UpdaterPID == 0 && time.Since(begun) > updaterStartWait
+// stopping reports whether this process stops: Server.Close closes the job queue before the manager. A run gets no
+// restart and no quit then, so that Knoll does not start again after Ctrl-C.
+func (m *Manager) stopping() bool {
+	return m.ctx.Err() != nil || m.cfg.Jobs != nil && m.cfg.Jobs.Closed()
 }
 
 // startRun writes the run file of the prepared update and starts the updater. root is the root step of a system install.
-func (m *Manager) startRun(id string, mode runMode, root *RootStep) error {
+// When ctx ends before the start of the updater, the update stays ready.
+func (m *Manager) startRun(ctx context.Context, id string, mode runMode, root *RootStep) error {
 	if UpdaterRunning(m.cfg.Home) {
 		return m.fail(ErrUpdaterRuns)
 	}
@@ -236,7 +239,14 @@ func (m *Manager) startRun(id string, mode runMode, root *RootStep) error {
 	if req.HelperArchive == "" {
 		req.HelperArchive = file
 	}
-	exe, why := m.newUpdater(id, rel.Version, req.GOOS, st, upd)
+	exe, why := m.newUpdater(ctx, id, rel.Version, req.GOOS, st, upd)
+	if err := ctx.Err(); err != nil {
+		os.RemoveAll(UpdaterDir(m.cfg.Home, id))
+		m.mu.Lock()
+		m.state, m.progress = model.UpdateReady, nil
+		m.mu.Unlock()
+		return err
+	}
 	req.Updater = exe
 	f := NewRunFile(req, time.Now())
 	if err := WriteRun(m.cfg.Home, f); err != nil {
@@ -260,7 +270,7 @@ func (m *Manager) startRun(id string, mode runMode, root *RootStep) error {
 
 // newUpdater prepares the updater of version v for run id. It returns "" and why when the updater of
 // this installation must run: the release has no updater for this system, or it does not pass the checks.
-func (m *Manager) newUpdater(id string, v Version, goos string, st *Staged, upd updaterFile) (exe, why string) {
+func (m *Manager) newUpdater(ctx context.Context, id string, v Version, goos string, st *Staged, upd updaterFile) (exe, why string) {
 	src := UpdaterSource{Archive: upd.path}
 	if st != nil && st.Updater() != "" {
 		src = UpdaterSource{Binary: st.Updater()}
@@ -271,7 +281,7 @@ func (m *Manager) newUpdater(id string, v Version, goos string, st *Staged, upd 
 		}
 		return "", "no file of v" + v.String() + " has an updater for this system"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	exe, err := PrepareUpdater(ctx, m.cfg.Home, id, src, v, goos)
 	if err != nil {
@@ -372,15 +382,23 @@ func (m *Manager) serverLaunch() Launch {
 	return Launch{Path: p.Target, Args: m.cfg.Args}
 }
 
-// follow shows the run id in the job until the run ends. It quits the app (StartApp) once the
-// updater runs, and restarts the server (StartServer) when the updater asks for it.
-func (m *Manager) follow(ctx context.Context, id string, mode runMode, report func(*model.Progress)) error {
-	begun := time.Now()
+// follow shows the run f in the status and in the job until the run ends, or until Close. It quits the app
+// (StartApp) once the updater runs, and restarts the server (StartServer) when the updater asks for it.
+func (m *Manager) follow(f *RunFile, mode runMode, report func(*model.Progress)) error {
+	id, begun := f.Run.ID, time.Now()
 	quit, restarted := false, false
 	t := time.NewTicker(followPoll)
 	defer t.Stop()
 	for {
-		if f, err := ReadRun(m.cfg.Home, id); err == nil {
+		g, err := ReadRun(m.cfg.Home, id)
+		if err != nil && !UpdaterRunning(m.cfg.Home) {
+			if g, err = ReadRun(m.cfg.Home, id); err != nil { // no updater writes the file again: it is gone
+				m.finishDead(f)
+				return m.runEnded(f)
+			}
+		}
+		if err == nil {
+			f = g
 			m.mu.Lock()
 			m.run = f
 			m.progress = copyProgress(&f.Run.Progress)
@@ -400,19 +418,19 @@ func (m *Manager) follow(ctx context.Context, id string, mode runMode, report fu
 				}
 				m.finishDead(f)
 				return m.runEnded(f)
-			case mode.quit && f.UpdaterPID > 0 && !quit:
+			case mode.quit && f.UpdaterPID > 0 && !quit && !m.stopping():
 				quit = true
 				m.log.Info("the updater runs: quitting", "updater_pid", f.UpdaterPID)
 				go m.cfg.Quit()
-			case mode.start == StartServer && f.RestartAt != nil && !restarted && m.cfg.Restart != nil:
+			case mode.start == StartServer && f.RestartAt != nil && !restarted && m.cfg.Restart != nil && !m.stopping():
 				restarted = true
 				m.log.Info("the updater asks for the restart", "to", f.Run.To)
 				m.cfg.Restart(m.serverLaunch())
 			}
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-m.ctx.Done():
+			return m.ctx.Err()
 		case <-t.C:
 		}
 	}
@@ -421,6 +439,7 @@ func (m *Manager) follow(ctx context.Context, id string, mode runMode, report fu
 // endRun ends a run that has no updater (it did not start, or it stopped).
 func (m *Manager) endRun(f *RunFile, state, result, errText string) {
 	now := time.Now().UTC()
+	m.mu.Lock() // Status reads f when it is m.run
 	f.Run.State, f.Run.Result, f.Run.Error, f.Run.FinishedAt = state, result, errText, &now
 	f.Run.Progress.Step = result
 	for i, s := range f.Run.Progress.Steps {
@@ -428,6 +447,7 @@ func (m *Manager) endRun(f *RunFile, state, result, errText string) {
 			f.Run.Progress.Steps[i].State = model.StepFailed
 		}
 	}
+	m.mu.Unlock()
 	if err := WriteRun(m.cfg.Home, f); err != nil {
 		m.log.Warn("write the run file", "err", err)
 	}
@@ -439,12 +459,14 @@ func (m *Manager) finishDead(f *RunFile) {
 	at := f.Run.Progress.Step
 	if v, ok := ParseVersion(f.Run.To); ok && m.release && v == m.current {
 		now := time.Now().UTC()
+		m.mu.Lock()
 		f.Run.State, f.Run.Result, f.Run.FinishedAt = model.UpdateRunSucceeded, "Updated to v"+f.Run.To, &now
 		f.Run.Error = "The updater stopped before its end, at: " + at
 		f.Run.Progress.Step, f.Run.Progress.Percent = f.Run.Result, 100
 		for i := range f.Run.Progress.Steps {
 			f.Run.Progress.Steps[i].State = model.StepDone
 		}
+		m.mu.Unlock()
 		if err := WriteRun(m.cfg.Home, f); err != nil {
 			m.log.Warn("write the run file", "err", err)
 		}
@@ -545,12 +567,12 @@ func (m *Manager) adopt() {
 			m.finishDead(f)
 		}
 		id := f.Run.ID
-		follow := func(ctx context.Context, report func(*model.Progress)) error {
-			return m.follow(ctx, id, runMode{}, report) // the updater started this process: no quit or restart
-		}
 		if m.cfg.Jobs == nil {
-			go follow(m.ctx, nil)
+			m.follows.Go(func() { m.follow(f, runMode{}, nil) })
 			continue
+		}
+		follow := func(ctx context.Context, report func(*model.Progress)) error {
+			return m.followRun(ctx, f, runMode{}, report, func() {}) // the updater started this process: no quit or restart
 		}
 		started := f.Run.StartedAt
 		if !f.Request.JobStarted.IsZero() {

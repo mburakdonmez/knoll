@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
 )
@@ -12,6 +13,7 @@ import (
 var (
 	protocol = "2" // -X main.protocol
 	broken   = ""  // -X main.broken=1: every call fails
+	hangs    = ""  // -X main.hangs=<file>: --protocol makes this file and does not answer
 )
 
 func main() {
@@ -22,6 +24,10 @@ func main() {
 	case "--version":
 		fmt.Println("knoll version " + buildinfo.Version)
 	case "update run --protocol":
+		if hangs != "" {
+			os.WriteFile(hangs, nil, 0o600)
+			time.Sleep(time.Minute)
+		}
 		fmt.Println(protocol)
 	default:
 		fmt.Fprintln(os.Stderr, "fakeupdater: unknown arguments:", args)
