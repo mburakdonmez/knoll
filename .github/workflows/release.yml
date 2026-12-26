@@ -341,12 +341,16 @@ jobs:
   # leaves a draft. "Re-run failed jobs" continues: it uploads only what the draft lacks.
   # The tags v* and images-* go over SSH with the tag deploy key: the tag ruleset lets only the
   # admin and that deploy key create them, not the job token.
+  # Compare each result with 'success': a job without a runner has an undocumented result (issue #85).
   release:
     needs: [prepare, checks, cli, install-test, macos, windows, linux, images, dry-run]
     if: >-
-      !cancelled() && !inputs.dry_run && github.ref == 'refs/heads/main' && needs.prepare.result == 'success' &&
-      needs.dry-run.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !cancelled() && !inputs.dry_run && github.ref == 'refs/heads/main' &&
+      needs.prepare.result == 'success' && needs.checks.result == 'success' && needs.cli.result == 'success' &&
+      needs.install-test.result == 'success' && needs.macos.result == 'success' &&
+      needs.windows.result == 'success' && needs.linux.result == 'success' &&
+      (needs.images.result == 'success' || (needs.images.result == 'skipped' && needs.prepare.outputs.images == 'reuse')) &&
+      needs.dry-run.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: release
@@ -419,12 +423,18 @@ jobs:
             IdentityFile $keys/tap
           EOF
           # The tag and the tap commit are signed with this key (release.sh takes the signing setup
-          # of this checkout for the tap commit). The author is the author of HEAD.
+          # of this checkout for the tap commit). Their identity is the release identity of lib.sh.
           git config gpg.format ssh
           git config user.signingkey "$keys/signing"
           git config commit.gpgsign true
           git config tag.gpgsign true
-          printf '%s namespaces="git" %s\n' "$(git log -1 --format=%ae HEAD)" "$(cat "$keys/signing.pub")" >"$keys/allowed_signers"
+          signer="$(
+            VERSION="v$RELEASE_VERSION"
+            . scripts/lib.sh
+            release_identity || { echo "::error::$identity_error" >&2; exit 1; }
+            printf '%s' "$release_email"
+          )"
+          printf '%s namespaces="git" %s\n' "$signer" "$(cat "$keys/signing.pub")" >"$keys/allowed_signers"
           {
             echo "KNOLL_RELEASE_KEY_FILE=$keys/release.key"
             echo "GIT_SSH_COMMAND=ssh -F $keys/ssh_config"
@@ -459,15 +469,20 @@ jobs:
   # builds the GHCR images into a local registry and writes the tap files. It changes nothing on
   # GitHub, ghcr.io or the tap, and uses no secret. It runs in every run: a real release starts
   # only after it passes, so a broken GHCR build or tap file stops before the immutable publish.
+  # Add a new job to "needs" and "if" of dry-run and release, and to scripts/release-jobs.sh.
   dry-run:
     needs: [prepare, checks, cli, install-test, macos, windows, linux, images]
     if: >-
-      !cancelled() && needs.prepare.result == 'success' &&
-      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      !cancelled() &&
+      needs.prepare.result == 'success' && needs.checks.result == 'success' && needs.cli.result == 'success' &&
+      needs.install-test.result == 'success' && needs.macos.result == 'success' &&
+      needs.windows.result == 'success' && needs.linux.result == 'success' &&
+      (needs.images.result == 'success' || (needs.images.result == 'skipped' && needs.prepare.outputs.images == 'reuse'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       IMGVER: ${{ needs.prepare.outputs.imgver }}
@@ -477,6 +492,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: each job of the run passed
+        env:
+          IMAGES: ${{ needs.prepare.outputs.images }}
+        run: scripts/release-jobs.sh "$IMAGES"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}

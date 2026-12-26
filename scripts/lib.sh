@@ -70,6 +70,33 @@ remote_tag_commit() {
 # push_tag TAG pushes the local tag TAG to KNOLL_TAG_URL (the workflow: SSH with the tag deploy key), else to origin.
 push_tag() { git push -q "${KNOLL_TAG_URL:-origin}" "refs/tags/$1"; }
 
+# release_identity sets release_name and release_email from the tagger of prev_tag, the last release tag except $VERSION.
+# Never take the author of a commit: the last commit can be from Dependabot (issue #86).
+# Without an email, it sets identity_error and returns 1.
+release_identity() {
+	prev_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$VERSION" HEAD 2>/dev/null || true)"
+	release_name="" release_email="${KNOLL_RELEASE_EMAIL:-}" identity_error=""
+	if [ -n "$prev_tag" ]; then
+		release_name="$(git for-each-ref --format='%(taggername)' "refs/tags/$prev_tag")"
+		[ -n "$release_email" ] || release_email="$(git for-each-ref --format='%(taggeremail:trim)' "refs/tags/$prev_tag")"
+	fi
+	[ -n "$release_name" ] || release_name="$release_email"
+	[ -z "$release_email" ] || return 0
+	if [ -n "$prev_tag" ]; then
+		identity_error="the last release tag $prev_tag has no tagger, so the release has no identity"
+	else
+		identity_error="HEAD has no earlier release tag v*, so the release has no identity"
+	fi
+	identity_error="$identity_error. Set KNOLL_RELEASE_EMAIL to the email for the tags and the tap commit"
+	return 1
+}
+
+# as_release CMD... runs git with the release identity. The variables win over the git settings of this machine.
+as_release() {
+	GIT_AUTHOR_NAME="$release_name" GIT_AUTHOR_EMAIL="$release_email" \
+		GIT_COMMITTER_NAME="$release_name" GIT_COMMITTER_EMAIL="$release_email" "$@"
+}
+
 # published_why REPO TAG prints why the scripts keep the files of the published release TAG, with the setting of
 # GET /repos/REPO/immutable-releases (404: off; it needs admin read, which the job token lacks).
 published_why() {
