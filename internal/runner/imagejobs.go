@@ -28,12 +28,17 @@ const reportEvery = 500 * time.Millisecond
 const cleanupTimeout = 2 * time.Minute
 
 // jobRun wraps the Run of a runner job: it ends when the runner closes, and
-// Close waits for it.
+// Close waits for it. A job that meets Close before fn starts ends as canceled, as a job that runs.
 func (r *Runner) jobRun(fn func(ctx context.Context, report func(*model.Progress)) error) func(context.Context, func(*model.Progress)) error {
 	return func(ctx context.Context, report func(*model.Progress)) error {
 		done, ok := r.track()
 		if !ok {
-			return errors.New("the node is shutting down")
+			select {
+			case <-ctx.Done(): // Close cancels its jobs before r.ctx
+				return ctx.Err()
+			case <-r.ctx.Done(): // a retry after Close, on a queue that outlives the runner
+				return errors.New("the node is shutting down")
+			}
 		}
 		defer done()
 		ctx, cancel := context.WithCancel(ctx)

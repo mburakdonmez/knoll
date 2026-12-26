@@ -8,12 +8,14 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mburakdonmez/knoll/internal/activity"
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
 )
 
 // shortEntranceTimes makes the entrance pass, the check and the hold grace
@@ -296,6 +298,254 @@ func TestEntranceTargetDeletedAndStoppedListenDen(t *testing.T) {
 	}
 	if err := r.DeleteEntrance(ctx, app.ID, e.ID); Code(err) != model.ErrNotFound {
 		t.Fatalf("second delete: %v", err)
+	}
+}
+
+// The target den goes while an entrance pass starts the listener. The pass read the den before: its listener does not
+// stay, and "is gone" stays the state.
+func TestEntranceTargetDeletedDuringPass(t *testing.T) {
+	f := seedImages(newFake())
+	listens, release := make(chan struct{}, 16), make(chan struct{})
+	f.listenHook = func() { listens <- struct{}{}; <-release }
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	ctx := context.Background()
+	db, app := runningShell(t, r), runningShell(t, r)
+	r.SetPort(ctx, db.ID, 5432, "tcp", model.PortRequest{}, "local")
+	if _, err := r.Stop(ctx, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.CreateEntrance(ctx, app.ID, model.EntranceRequest{Den: db.ID, RemotePort: 5432, Mode: model.ForwardPersistent}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Start(ctx, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-listens:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no pass starts the listener")
+	}
+	err = r.Delete(ctx, db.ID)
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _, err := r.findEntrance(ctx, app.ID, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.op.Lock() // the pass ended
+	defer e.op.Unlock()
+	if got := waitEntrance(t, r, app.ID, v.ID, model.ForwardError); !strings.Contains(got.Message, "is gone") {
+		t.Fatalf("message %q", got.Message)
+	}
+	if f.listener(containerOf(t, r, app.ID), "tcp", 5432) != nil {
+		t.Fatal("a listener to a deleted den stays")
+	}
+	if as := actions(t, r, app.ID); hasAction(as, "entrance.start") {
+		t.Fatalf("the entrance started after the delete: %v", as)
+	}
+}
+
+// A pass read the dens of an entrance, and then the target goes. The listen den is stopped, so the pass starts no
+// listener: only the check before its decision can see the delete.
+func TestEntranceTargetDeletedAfterTheReads(t *testing.T) {
+	ctx := context.Background()
+	var r *Runner
+	var target atomic.Value
+	var once sync.Once
+	target.Store("")
+	t.Cleanup(func() { entranceRead = func(string) {} }) // after the runner closes: it reads it
+	entranceRead = func(string) {
+		if id := target.Load().(string); id != "" {
+			once.Do(func() { r.Delete(ctx, id) })
+		}
+	}
+	r = newTestRunner(t, tempHome(t), seedImages(newFake()), Config{})
+	db, app := runningShell(t, r), runningShell(t, r)
+	r.SetPort(ctx, db.ID, 5432, "tcp", model.PortRequest{}, "local")
+	if _, err := r.Stop(ctx, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.CreateEntrance(ctx, app.ID, model.EntranceRequest{Den: db.ID, RemotePort: 5432, Mode: model.ForwardPersistent}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _, err := r.findEntrance(ctx, app.ID, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.op.Lock() // no other pass
+	defer e.op.Unlock()
+	target.Store(db.ID)
+	r.syncEntrance(e)
+	if !isGone(r, db.ID) {
+		t.Fatal("the pass did not read the dens")
+	}
+	r.ents.mu.Lock()
+	defer r.ents.mu.Unlock()
+	if e.state != model.ForwardError || !strings.Contains(e.message, "is gone") {
+		t.Fatalf("an old pass wrote over the delete: %s %q", e.state, e.message)
+	}
+}
+
+// The target den goes during a create or a change of an entrance, or before a start. The answer says that it is gone,
+// and no listener stays.
+func TestEntranceTargetDeletedDuringCall(t *testing.T) {
+	for _, call := range []string{"create", "move", "move back", "start"} {
+		t.Run(call, func(t *testing.T) {
+			tick := entranceTick
+			t.Cleanup(func() { entranceTick = tick })
+			entranceTick = time.Hour // a pass corrects nothing
+			ctx := context.Background()
+			f := seedImages(newFake())
+			f.busyPorts = map[int]bool{7001: true}
+			var remove atomic.Int32 // the delete comes in this Listen from now
+			var r *Runner
+			var db model.Den
+			f.listenHook = func() {
+				if remove.Load() > 0 && remove.Add(-1) == 0 {
+					if err := r.Delete(ctx, db.ID); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			r = newTestRunner(t, tempHome(t), f, Config{})
+			app := runningShell(t, r)
+			db = runningShell(t, r)
+			r.SetPort(ctx, db.ID, 5432, "tcp", model.PortRequest{}, "local")
+			create := func() model.Entrance {
+				t.Helper()
+				v, err := r.CreateEntrance(ctx, app.ID, model.EntranceRequest{Den: db.ID, RemotePort: 5432, Mode: model.ForwardPersistent}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			update := func(id string, p model.EntrancePatch) (model.Entrance, error) {
+				return r.UpdateEntrance(ctx, app.ID, id, p)
+			}
+			var v model.Entrance
+			var err error
+			switch call {
+			case "create":
+				remove.Store(1)
+				v = create()
+			case "move":
+				v = create()
+				remove.Store(1)
+				v, err = update(v.ID, model.EntrancePatch{Port: new(7000)})
+			case "move back": // port 7001 is busy: the entrance listens on its old port again
+				v = create()
+				remove.Store(2)
+				if _, err := update(v.ID, model.EntrancePatch{Port: new(7001)}); err == nil {
+					t.Fatal("a move to a busy port")
+				}
+				v = waitEntrance(t, r, app.ID, v.ID, model.ForwardError)
+			case "start":
+				v = create()
+				if _, err := update(v.ID, model.EntrancePatch{Running: new(false)}); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Delete(ctx, db.ID); err != nil {
+					t.Fatal(err)
+				}
+				v, err = update(v.ID, model.EntrancePatch{Running: new(true)})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			open := len(f.listeners)
+			f.mu.Unlock()
+			if v.State != model.ForwardError || v.Message != "Den "+db.Name+" is gone" || open != 0 {
+				t.Fatalf("the answer is %s %q, %d listeners", v.State, v.Message, open)
+			}
+		})
+	}
+}
+
+// The target den goes after CreateEntrance read it and before the runner knows the entrance.
+func TestEntranceTargetDeletedBeforeStart(t *testing.T) {
+	ctx := context.Background()
+	f := seedImages(newFake())
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	db, app := runningShell(t, r), runningShell(t, r)
+	if err := r.Delete(ctx, db.ID); err != nil {
+		t.Fatal(err)
+	}
+	listen, err := r.store.Get(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &entrance{Entrance: store.Entrance{ID: "be_00000000000b", ListenDen: app.ID, Bind: "127.0.0.1", Protocol: "tcp",
+		TargetDen: db.ID, TargetPort: 5432, Running: true}, persistent: true, ended: make(chan struct{}), conns: map[io.Closer]struct{}{}}
+	e.op.Lock()
+	defer e.op.Unlock()
+	r.ents.mu.Lock()
+	r.ents.byID[e.ID] = e
+	r.ents.mu.Unlock()
+	if v, err := r.startNewEntrance(ctx, e, listen, 0); Code(err) != model.ErrNotFound || f.listener(listen.ContainerID, "tcp", 5432) != nil {
+		t.Fatalf("an entrance to a deleted den: %+v %v", v, err)
+	}
+}
+
+// The target is a clone, and the user deletes it during its copy. The entrance shows it at once, not at the next pass.
+func TestEntranceTargetCloneCanceled(t *testing.T) {
+	tick := entranceTick
+	t.Cleanup(func() { entranceTick = tick })
+	entranceTick = time.Hour
+	ctx := context.Background()
+	f := cloneFake()
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	src, app := cloneSourceDen(t, r, f, "dev"), runningShell(t, r)
+	r.SetPort(ctx, src.ID, 5432, "tcp", model.PortRequest{}, "local")
+	block := make(chan struct{})
+	f.mu.Lock()
+	f.commitBlock = block
+	f.mu.Unlock()
+	res, err := r.Clone(ctx, src.ID, model.CloneRequest{Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.CreateEntrance(ctx, app.ID, model.EntranceRequest{Den: res.Clone.ID, RemotePort: 5432, Mode: model.ForwardPersistent}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { close(block) })
+	if err := r.Delete(ctx, res.Clone.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitEntrance(t, r, app.ID, v.ID, model.ForwardError); got.Message != "Den "+res.Clone.Name+" is gone" {
+		t.Fatalf("message %q", got.Message)
+	}
+	if f.listener(containerOf(t, r, app.ID), "tcp", 5432) != nil {
+		t.Fatal("a listener to a deleted clone stays")
+	}
+}
+
+// After a restart, a stopped entrance does not know the name of its target. The text has the id then.
+func TestEntranceTargetDeletedWithoutName(t *testing.T) {
+	ctx := context.Background()
+	f, home := seedImages(newFake()), tempHome(t)
+	r := newTestRunner(t, home, f, Config{})
+	db, app := runningShell(t, r), runningShell(t, r)
+	r.SetPort(ctx, db.ID, 5432, "tcp", model.PortRequest{}, "local")
+	v, err := r.CreateEntrance(ctx, app.ID, model.EntranceRequest{Den: db.ID, RemotePort: 5432, Mode: model.ForwardPersistent}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.UpdateEntrance(ctx, app.ID, v.ID, model.EntrancePatch{Running: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	r = newTestRunner(t, home, f, Config{})
+	if err := r.Delete(ctx, db.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitEntrance(t, r, app.ID, v.ID, model.ForwardError); got.Message != "Den "+db.ID+" is gone" {
+		t.Fatalf("message %q", got.Message)
 	}
 }
 

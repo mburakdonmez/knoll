@@ -34,6 +34,9 @@ type imageManager struct {
 	filesMu sync.Mutex    // build-times.json, image-updates.json
 	autoMu  sync.Mutex    // one auto image update check at a time
 	cloneMu chan struct{} // one clone or import image load at a time (loadCloneImage)
+
+	// autoJobsMu: an auto image update queues and records its jobs. Close sets closed under it. No engine call runs under it.
+	autoJobsMu sync.Mutex
 }
 
 type imageKey struct {

@@ -45,10 +45,7 @@ func (r *Runner) checkImageUpdates(ctx context.Context, id string) ([]model.Job,
 	m := r.img
 	m.autoMu.Lock()
 	defer m.autoMu.Unlock()
-	r.mu.Lock()
-	closed := r.closed
-	r.mu.Unlock()
-	if closed || m.imageUpdates()[id] == r.cfg.Version {
+	if m.imageUpdates()[id] == r.cfg.Version {
 		return nil, nil
 	}
 	_, be, info, err := r.engineBackend(ctx, id)
@@ -81,6 +78,11 @@ func (r *Runner) checkImageUpdates(ctx context.Context, id string) ([]model.Job,
 			}
 			ims[k] = im
 		}
+	}
+	m.autoJobsMu.Lock()
+	defer m.autoJobsMu.Unlock()
+	if r.Closed() {
+		return nil, nil // the next runner checks again
 	}
 	var out []model.Job
 	for _, k := range outdated {

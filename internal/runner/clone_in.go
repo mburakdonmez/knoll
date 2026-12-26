@@ -305,8 +305,10 @@ func (r *Runner) ReceiveCloneSection(ctx context.Context, id, name string, body 
 
 // putPhaseIn writes the phase of incoming clone in while it lives: after an end removed the row, a write adds it again.
 func (r *Runner) putPhaseIn(ctx context.Context, id string, in *cloneIn, phase string) error {
-	r.cloneMu.Lock() // the end removes the row under cloneMu
-	defer r.cloneMu.Unlock()
+	if err := r.lockClones(ctx); err != nil { // the end removes the row under cloneMu
+		return err
+	}
+	defer r.unlockClones()
 	r.mu.Lock()
 	live := r.clonesIn[id] == in
 	r.mu.Unlock()
