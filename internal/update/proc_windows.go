@@ -14,20 +14,21 @@ import (
 const detachFlags = windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP
 
 // StartDetached starts l without a console window, in its own process group, and
-// does not wait for it. l.Env nil keeps the environment of this process.
-func StartDetached(l Launch) error {
-	start := func(flags uint32) error {
+// does not wait for it. l.Env nil keeps the environment of this process. pid is the process of l.
+func StartDetached(l Launch) (pid int, err error) {
+	start := func(flags uint32) (int, error) {
 		cmd := exec.Command(l.Path, l.Args...)
 		cmd.Env = l.Env
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags, HideWindow: true}
 		if err := cmd.Start(); err != nil {
-			return err
+			return 0, err
 		}
-		return cmd.Process.Release()
+		pid := cmd.Process.Pid // Release clears it
+		return pid, cmd.Process.Release()
 	}
 	// A job object without JOB_OBJECT_LIMIT_BREAKAWAY_OK refuses the breakaway: start inside it then.
-	if err := start(detachFlags | windows.CREATE_BREAKAWAY_FROM_JOB); err == nil {
-		return nil
+	if pid, err := start(detachFlags | windows.CREATE_BREAKAWAY_FROM_JOB); err == nil {
+		return pid, nil
 	}
 	return start(detachFlags)
 }

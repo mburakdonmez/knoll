@@ -84,7 +84,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if plan.Method == model.UpdateMethodSelf {
-		update.Cleanup(plan) // a knoll.exe.old of the last update, for example
+		update.Cleanup(plan, home) // a knoll.exe.old of the last update, for example
 	}
 	current, isRelease := update.CurrentVersion(buildinfo.Version)
 	if isRelease {

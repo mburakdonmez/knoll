@@ -514,8 +514,8 @@ func TestCleanupTouchesOnlyKnollFiles(t *testing.T) {
 	for _, n := range gone {
 		touch(t, filepath.Join(dir, n))
 	}
-	Cleanup(Plan{Kind: KindCLI, Target: filepath.Join(dir, "knoll")})
-	Cleanup(Plan{Kind: KindMacApp, Target: filepath.Join(dir, "Knoll.app")})
+	Cleanup(Plan{Kind: KindCLI, Target: filepath.Join(dir, "knoll")}, t.TempDir())
+	Cleanup(Plan{Kind: KindMacApp, Target: filepath.Join(dir, "Knoll.app")}, t.TempDir())
 	for _, n := range keep {
 		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
 			t.Errorf("removed %s", n)
@@ -529,6 +529,30 @@ func TestCleanupTouchesOnlyKnollFiles(t *testing.T) {
 	pid, rest := TakeWaitFlag([]string{"--wait-pid=42", "--x"})
 	if pid != 42 || !slices.Equal(rest, []string{"--x"}) {
 		t.Errorf("TakeWaitFlag: %d %v", pid, rest)
+	}
+}
+
+// A Knoll that starts while an updater runs keeps the unpacked copy: the updater installs it.
+func TestStartKeepsTheStagedFileOfARunningUpdater(t *testing.T) {
+	s := newCLISetup(t)
+	staged, old := filepath.Join(filepath.Dir(s.target), ".knoll.new"), s.target+".old"
+	start := func() {
+		touch(t, staged)
+		touch(t, old)
+		cfg := s.config()
+		cfg.FirstCheck = time.Hour
+		New(cfg).Close()
+	}
+	release, err := LockUpdater(s.home, os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start(); !exists(staged) || exists(old) {
+		t.Errorf("while the updater runs: the staged file %v, the file moved aside %v", exists(staged), exists(old))
+	}
+	release()
+	if start(); exists(staged) || exists(old) {
+		t.Errorf("after the updater: the staged file %v, the file moved aside %v", exists(staged), exists(old))
 	}
 }
 

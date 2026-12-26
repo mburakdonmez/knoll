@@ -23,7 +23,7 @@ const hubStuckExitWait = 30 * time.Second
 func (d *desktop) hubStuck(_ *server.Server, dump string) {
 	if l, err := selfRelaunch(os.Getpid()); err != nil {
 		go slog.Error("hub stuck: cannot start the app again; quitting", "err", err, "goroutine_dump", dump)
-	} else if err := update.StartDetached(l); err != nil {
+	} else if _, err := update.StartDetached(l); err != nil {
 		go slog.Error("hub stuck: cannot start the app again; quitting", "err", err, "goroutine_dump", dump)
 	} else {
 		go slog.Warn("hub stuck: restarting the app", "goroutine_dump", dump)

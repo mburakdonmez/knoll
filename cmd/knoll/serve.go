@@ -195,6 +195,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	s, err := server.Start(cmd.Context(), cfg)
 	if err != nil {
+		goesBackNotice(cmd.ErrOrStderr(), cfg.Home, true)
 		return err
 	}
 	out := cmd.OutOrStdout()
@@ -209,9 +210,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	sayln(out, "Open the UI: knoll ui --open")
 	select {
 	case <-cmd.Context().Done():
-		sayln(out, "Stopping")
-		return s.Close()
 	case l := <-restart:
+		if cmd.Context().Err() != nil {
+			break // both came: the stop wins
+		}
 		sayln(out, "Restarting into the new version")
 		if err := s.Close(); err != nil {
 			sayln(cmd.ErrOrStderr(), "knoll: close:", err)
@@ -219,15 +221,60 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if service != "" {
 			return restartService(svcRestart)
 		}
-		return execLaunch(l)
+		if cmd.Context().Err() == nil {
+			return execLaunch(l)
+		}
 	}
+	sayln(out, "Stopping")
+	return stopServe(cmd.ErrOrStderr(), cfg.Home, s.Close) // a second Close does nothing
+}
+
+// stopServe closes the server with closeServer. The notice comes before it, because the updater can wait for this process. An
+// update job can still start its updater until closeServer ends the job queue: then the notice comes after it.
+func stopServe(w io.Writer, home string, closeServer func() error) error {
+	told := stopNotice(w, home)
+	err := closeServer()
+	if !told {
+		stopNotice(w, home)
+	}
+	return err
+}
+
+// stopNotice tells the user of a `knoll serve` in a terminal what its update does after this stop, and tells the updater
+// when the user stops the server. It reports whether an update of this server runs.
+func stopNotice(w io.Writer, home string) bool {
+	if goesBackNotice(w, home, false) {
+		return true
+	}
+	switch f, err := update.UserStops(home, os.Getpid()); {
+	case f == nil:
+		return false
+	case err != nil:
+		say(w, "The update to v%s goes on, and it can start Knoll in the background: the updater does not know of this stop (%v)\n", f.Run.To, err)
+	default:
+		say(w, "The update to v%s goes on, but it does not start Knoll. To use Knoll again, run knoll serve.\n", f.Run.To)
+		say(w, "The log of the update is %s\n", update.UpdaterLog(home))
+	}
+	return true
+}
+
+// goesBackNotice tells the user of a `knoll serve` in a terminal that it ends because its update failed, and that the
+// old version goes on in the background. failed: this server did not start. It reports whether that is so.
+func goesBackNotice(w io.Writer, home string, failed bool) bool {
+	f := update.GoesBack(home, os.Getpid(), failed)
+	if f == nil {
+		return false
+	}
+	say(w, "The update to v%s failed. Knoll goes back to v%s, which then runs in the background, not in this terminal.\n", f.Run.To, f.Run.From)
+	say(w, "To find its process id, run knoll ui --open and select Settings, Updates, or read %s\n", update.UpdaterLog(home))
+	return true
 }
 
 // restartService ends `knoll serve` under a service manager, which then
 // starts the new binary.
 func restartService(r update.ServiceRestart) error {
 	if len(r.Command) > 0 {
-		if err := update.StartDetached(update.Launch{Path: r.Command[0], Args: r.Command[1:]}); err != nil {
+		if _, err := update.StartDetached(update.Launch{Path: r.Command[0], Args: r.Command[1:]}); err != nil {
 			return fmt.Errorf("restart the service: %w", err)
 		}
 		time.Sleep(30 * time.Second) // the command stops this process
