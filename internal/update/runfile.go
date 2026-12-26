@@ -103,9 +103,7 @@ type RunFile struct {
 	UpdaterVersion string `json:"updater_version,omitempty"`
 	// RestartAt is set when the server must restart into the new version (StartServer).
 	RestartAt *time.Time `json:"restart_at,omitempty"`
-	// ServerPID is the old `knoll serve` that the updater started in the background after a way back.
-	ServerPID int  `json:"server_pid,omitempty"`
-	Reported  bool `json:"reported,omitempty"` // the new process showed the result (job, toast)
+	Reported  bool       `json:"reported,omitempty"` // the new process showed the result (job, toast)
 }
 
 var runID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -211,19 +209,9 @@ func StopCommand(pid int) string {
 	return fmt.Sprintf("kill %d", pid)
 }
 
-// BackgroundServer is the process of the `knoll serve` that the last update of home started in the background, while it
-// runs; else 0.
-func BackgroundServer(home string) int {
-	if runs := ListRuns(home); len(runs) > 0 && ProcessAlive(runs[0].ServerPID) {
-		return runs[0].ServerPID
-	}
-	return 0
-}
-
-// GoesBack is the run whose updater puts the old version back in place of the `knoll serve` of process pid, and starts
-// it in the background; else nil. failed: this server is the new version and did not start. Else something stops it.
-// A service manager starts the old version of a service again, so a service has no such run.
-func GoesBack(home string, pid int, failed bool) *RunFile {
+// terminalRun is the run that updates the `knoll serve` of process pid now; else nil. A service has no such run: its
+// service manager stops it and starts it again.
+func terminalRun(home string, pid int) *RunFile {
 	runs := ListRuns(home)
 	if len(runs) == 0 {
 		return nil
@@ -233,7 +221,35 @@ func GoesBack(home string, pid int, failed bool) *RunFile {
 	if f.Run.State != model.UpdateRunRunning || r.Start != StartServer || r.PID != pid || len(r.Service) > 0 {
 		return nil
 	}
-	if failed && f.RestartAt != nil && hasBackup(r) {
+	return f
+}
+
+// stopMark is the file that a `knoll serve` leaves for the updater of run id when the user stops it.
+func stopMark(home, id string) string { return filepath.Join(UpdaterDir(home, id), "stopped") }
+
+// UserStops tells the updater of the `knoll serve` of process pid that the user stops this server: the updater then
+// starts no Knoll. It returns the run, or nil when no update of this server runs. Call GoesBack before it: an updater
+// that goes back stops the server too.
+func UserStops(home string, pid int) (*RunFile, error) {
+	f := terminalRun(home, pid)
+	if f == nil {
+		return nil, nil
+	}
+	p := stopMark(home, f.Run.ID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return f, err
+	}
+	return f, os.WriteFile(p, nil, 0o600)
+}
+
+// GoesBack is the run whose updater puts the old version back in place of the `knoll serve` of process pid, and starts
+// it in the background; else nil. failed: this server is the new version and did not start. Else something stops it.
+func GoesBack(home string, pid int, failed bool) *RunFile {
+	f := terminalRun(home, pid)
+	if f == nil {
+		return nil
+	}
+	if failed && f.RestartAt != nil && hasBackup(f.Request) {
 		return f
 	}
 	for _, s := range f.Run.Progress.Steps {
@@ -287,16 +303,20 @@ func updaterRuns(pid int) error { return fmt.Errorf("%w (process %d)", ErrUpdate
 // writeHolder writes pid to lockPath, in one step, or returns ErrUpdaterRuns when an updater of Knoll 0.3.2 or older
 // runs. The caller holds the lock of the operating system.
 func writeHolder(home string, pid int) error {
-	p := lockPath(home)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(pid)), 0o644); err != nil {
+	tmp, err := os.CreateTemp(RunDir(home), ".updater.lock.*.tmp")
+	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp) // after an error
-	if err := olderUpdater(home, pid); err != nil {
+	defer os.Remove(tmp.Name()) // after an error
+	tmp.Chmod(0o644)            // the file of an updater that ran as root stays readable for the user
+	_, err = tmp.WriteString(strconv.Itoa(pid))
+	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	return whenNotRead(func() error { return os.Rename(tmp, p) })
+	if err := olderUpdater(home, pid); err != nil { // directly before the rename
+		return err
+	}
+	return whenNotRead(func() error { return os.Rename(tmp.Name(), lockPath(home)) })
 }
 
 // newLockFile is how long an empty lockPath can be the one of an older updater, which writes its pid after it makes the

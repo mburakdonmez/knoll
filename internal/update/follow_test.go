@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
@@ -132,6 +133,45 @@ func TestCanceledUpdateFollowsTheUpdater(t *testing.T) {
 	}
 }
 
+// A run file that cannot be read for a moment is not gone: the updater still gets its restart.
+func TestFollowReadsTheRunFileAgain(t *testing.T) {
+	f := cancelWhileItRuns(t, nil) // no updater.lock, so only the run file tells of the updater
+	good, err := os.ReadFile(RunPath(f.home, f.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configfile.WriteAtomic(RunPath(f.home, f.id), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * followPoll) // the manager reads it
+	if err := configfile.WriteAtomic(RunPath(f.home, f.id), good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.refused()
+	f.write(func(r *RunFile) { now := time.Now(); r.RestartAt = &now })
+	waitFor(t, "the restart", func() bool { return f.launched() != nil })
+	f.end(model.UpdateRunSucceeded, "Updated to v0.2.91")
+	waitFor(t, "the end of the update", func() bool { return f.m.Status().State == model.UpdateIdle })
+}
+
+// An updater that ends before it takes the run has its reason only in updater.log.
+func TestUpdaterDidNotStartNamesItsLog(t *testing.T) {
+	defer func(d time.Duration) { updaterStartWait = d }(updaterStartWait)
+	updaterStartWait = 0
+	s := newCLISetup(t)
+	cfg := s.config()
+	cfg.FirstCheck, cfg.Restart, cfg.StartUpdater = time.Hour, s.restart, func(string, string) error { return nil }
+	m := New(cfg)
+	defer m.Close()
+	if _, err := m.Apply(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the end of the update", func() bool { return m.Status().State == model.UpdateError })
+	if st := m.Status(); !strings.HasSuffix(st.Error, "the updater did not start, see updater.log") || !strings.Contains(st.Run.Error, UpdaterLog(s.home)) {
+		t.Fatalf("error %q, run %+v", st.Error, st.Run)
+	}
+}
+
 // The app that a canceled update must replace quits: the updater waits for it.
 func TestCanceledUpdateQuitsTheApp(t *testing.T) {
 	quit := make(chan struct{})
@@ -209,8 +249,8 @@ func TestCancelWhileTheUpdaterStarts(t *testing.T) {
 			if waitFor(t, "the end of the update", func() bool { return m.Status().State == model.UpdateError }); j.State != model.JobCanceled {
 				t.Fatalf("job %+v", j)
 			}
-		} else if st := m.Status(); st.State != model.UpdateError || !strings.Contains(st.Error, "no space left") || j.State != model.JobFailed {
-			t.Fatalf("status %+v, job %+v", st, j)
+		} else if st := m.Status(); st.State != model.UpdateError || !strings.Contains(st.Error, "no space left") || st.Run.State != model.UpdateRunFailed || j.State != model.JobFailed {
+			t.Fatalf("status %+v, run %+v, job %+v", st, st.Run, j)
 		}
 		waitFor(t, "the open queue", q.enqueues)
 	}

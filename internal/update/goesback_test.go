@@ -1,7 +1,6 @@
 package update
 
 import (
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -9,7 +8,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// GoesBack finds the run that ends the `knoll serve` of a terminal, and BackgroundServer the server that it leaves.
+// GoesBack finds the run that ends the `knoll serve` of a terminal.
 func TestGoesBack(t *testing.T) {
 	const pid = 4242
 	now := time.Now()
@@ -36,7 +35,7 @@ func TestGoesBack(t *testing.T) {
 		{"the run ended", run(func(f *RunFile) { startOld(f); f.RestartAt, f.Run.State = &now, model.UpdateRunRolledBack }), false, false},
 	} {
 		home := t.TempDir()
-		if GoesBack(home, pid, true) != nil || BackgroundServer(home) != 0 {
+		if GoesBack(home, pid, true) != nil {
 			t.Fatal("a home without a run")
 		}
 		if err := WriteRun(home, c.f); err != nil {
@@ -44,16 +43,6 @@ func TestGoesBack(t *testing.T) {
 		}
 		if got := []bool{GoesBack(home, pid, false) != nil, GoesBack(home, pid, true) != nil}; !slices.Equal(got, []bool{c.stopped, c.failed}) {
 			t.Errorf("%s: stopped, failed: %v", c.name, got)
-		}
-	}
-
-	home := t.TempDir()
-	for _, c := range []struct{ server, want int }{{os.Getpid(), os.Getpid()}, {deadPID(t), 0}, {0, 0}} {
-		if err := WriteRun(home, run(func(f *RunFile) { f.ServerPID = c.server })); err != nil {
-			t.Fatal(err)
-		}
-		if got := BackgroundServer(home); got != c.want {
-			t.Errorf("server %d: %d", c.server, got)
 		}
 	}
 }

@@ -129,7 +129,12 @@ var ErrLocked = errors.New("the file is locked")
 // when it is missing. The lock ends with unlock or with the end of this process, and a child process does not get it.
 // Do not remove the file: another process could then lock a new file at the same path.
 func TryLock(path string) (unlock func(), err error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o644)
+	if err == nil {
+		f.Chmod(0o644) // whatever the umask is: another user must be able to open the file. Only a file made here changes
+	} else if errors.Is(err, fs.ErrExist) {
+		f, err = os.OpenFile(path, os.O_RDWR, 0)
+	}
 	if errors.Is(err, fs.ErrPermission) {
 		f, err = os.Open(path) // the file of another user, for example of root after a sudo: a lock needs no write access
 	}

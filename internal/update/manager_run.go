@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,8 +20,8 @@ import (
 // HealthTimeoutEnv overrides how long a new version has to answer (a Go duration; tests).
 const HealthTimeoutEnv = "KNOLL_UPDATE_HEALTH_TIMEOUT"
 
-// updaterStartWait is how long the updater has to write its pid into the run file.
-const updaterStartWait = 20 * time.Second
+// updaterStartWait is how long the updater has to write its pid into the run file. Tests change it.
+var updaterStartWait = 20 * time.Second
 
 // followPoll is how often the manager reads the run file of a running updater.
 const followPoll = 250 * time.Millisecond
@@ -329,14 +330,12 @@ func (m *Manager) launch(f *RunFile, exe, why string) error {
 	if exe != "" && m.taken(id) {
 		return nil // the updater of the new version took the run after all
 	}
-	g := *f
-	g.Request.Updater, g.Request.Fallback = cp, why
-	if err := WriteRun(m.cfg.Home, &g); err != nil {
+	m.mu.Lock() // Status reads f
+	f.Request.Updater, f.Request.Fallback = cp, why
+	m.mu.Unlock()
+	if err := WriteRun(m.cfg.Home, f); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	m.run = &g
-	m.mu.Unlock()
 	return start(cp, true)
 }
 
@@ -391,8 +390,8 @@ func (m *Manager) follow(f *RunFile, mode runMode, report func(*model.Progress))
 	defer t.Stop()
 	for {
 		g, err := ReadRun(m.cfg.Home, id)
-		if err != nil && !UpdaterRunning(m.cfg.Home) {
-			if g, err = ReadRun(m.cfg.Home, id); err != nil { // no updater writes the file again: it is gone
+		if errors.Is(err, fs.ErrNotExist) && !UpdaterRunning(m.cfg.Home) {
+			if g, err = ReadRun(m.cfg.Home, id); errors.Is(err, fs.ErrNotExist) { // no updater writes the file again
 				m.finishDead(f)
 				return m.runEnded(f)
 			}
@@ -410,14 +409,18 @@ func (m *Manager) follow(f *RunFile, mode runMode, report func(*model.Progress))
 			case f.Run.State != model.UpdateRunRunning:
 				return m.runEnded(f)
 			case f.UpdaterPID == 0 && time.Since(begun) > updaterStartWait:
-				m.endRun(f, model.UpdateRunFailed, "Update failed, still on v"+f.Run.From+": the updater did not start", "")
+				m.endRun(f, model.UpdateRunFailed, "Update failed, still on v"+f.Run.From+": the updater did not start, see updater.log",
+					"The updater did not start. See "+UpdaterLog(m.cfg.Home))
 				return m.runEnded(f)
 			case f.UpdaterPID > 0 && !ProcessAlive(f.UpdaterPID):
-				if g, err := ReadRun(m.cfg.Home, id); err == nil && g.Run.State != model.UpdateRunRunning {
+				g, err := ReadRun(m.cfg.Home, id)
+				if err == nil && g.Run.State != model.UpdateRunRunning {
 					return m.runEnded(g) // it ended between the two reads
 				}
-				m.finishDead(f)
-				return m.runEnded(f)
+				if err == nil || errors.Is(err, fs.ErrNotExist) {
+					m.finishDead(f)
+					return m.runEnded(f)
+				}
 			case mode.quit && f.UpdaterPID > 0 && !quit && !m.stopping():
 				quit = true
 				m.log.Info("the updater runs: quitting", "updater_pid", f.UpdaterPID)
