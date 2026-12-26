@@ -122,6 +122,30 @@ func UpdateFile(path string, fn func(raw map[string]json.RawMessage) error) erro
 	return WriteAtomic(path, append(out, '\n'), 0o600)
 }
 
+// ErrLocked is a TryLock of a file that is locked already, by this process or by another one.
+var ErrLocked = errors.New("the file is locked")
+
+// TryLock takes the lock of the operating system on the file at path, or returns ErrLocked at once. It makes the file
+// when it is missing. The lock ends with unlock or with the end of this process, and a child process does not get it.
+// Do not remove the file: another process could then lock a new file at the same path.
+func TryLock(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	if errors.Is(err, fs.ErrPermission) {
+		f, err = os.Open(path) // the file of another user, for example of root after a sudo: a lock needs no write access
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := tryLockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() {
+		unlockFile(f)
+		f.Close()
+	}, nil
+}
+
 // WriteAtomic writes data to a temporary file and renames it over path.
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
