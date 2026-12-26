@@ -319,7 +319,7 @@ func (r *Runner) provision(ctx context.Context, be backend.Backend, rec store.Re
 		r.logProvision(rec, err, "")
 		if rec.DeleteOnStop {
 			// It never ran: delete it. Get tells why for goneKeep.
-			_ = r.deleteStopped(r.ctx, be, rec, "its creation failed: "+err.Error(), true)
+			_, _ = r.deleteStopped(r.ctx, be, rec, "its creation failed: "+err.Error(), true)
 		}
 		return
 	}

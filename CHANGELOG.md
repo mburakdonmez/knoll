@@ -78,6 +78,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - A den that you delete while Knoll creates it does not come back. Before, the runtime could make the container after the delete, and the den was in the list again as `stopped` after the next start of Knoll. Knoll now removes such a container and its volume, also after a restart. The same applies to a clone, an import and a temporary den (#120).
 - A stop or a delete of a den ends a start or a restart of the same den that runs. Before, it waited until the den was ready, for up to 3 minutes for a desktop den, so a den that did not become ready could not be stopped. The start or restart ends with an error that names the stop. While the runtime itself starts or stops the container, the stop waits for this step, at most 17 seconds. In the app and in the notch, **Stop** and **Delete** work while a start or a restart runs (#44).
 - A call that waits for other work on a den, for example a stop during a delete, ends when its caller goes away, and it does nothing later (#44).
+- You can keep a den with **Delete when stopped** that is in the state `error`: **Keep this den**, the switch, `knoll den set <den> --rm=false`, and the MCP tool `set_delete_on_stop`. Before, the node refused this until the den ran. It now also works while the den starts or restarts, and then the den stays when the restart fails. Where it cannot work, for example while Knoll creates the den, the app turns the two controls off and shows the reason (#43).
 
 ## [0.3.2] - 2026-12-25
 

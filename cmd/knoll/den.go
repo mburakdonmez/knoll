@@ -701,7 +701,7 @@ func denSetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set <den>",
 		Short: "Change a setting of a den",
-		Example: `  knoll den set dev --rm=false   # keep the den when it stops
+		Example: `  knoll den set dev --rm=false   # keep the den when it stops, also a den in the state error
   knoll den set dev --rm         # delete it when it stops (it must run)`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

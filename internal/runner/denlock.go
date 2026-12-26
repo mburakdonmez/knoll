@@ -17,15 +17,18 @@ type denLock struct {
 	held    chan struct{} // has a value while somebody holds the lock
 	changes atomic.Bool   // the holder changes the den (lock, tryLock), not lockQuiet
 
-	mu    sync.Mutex
-	waits map[string]int                        // "stop" and "delete": the calls that wait for the lock (lockToStop)
-	ends  map[*context.CancelCauseFunc]struct{} // the contexts of untilStop
-	now   string                                // the step of a start or restart that runs now, "" for none
-	open  chan struct{}                         // the last start call to the engine, closed at its end (startContainer)
+	setting chan struct{} // has a value while somebody changes delete_on_stop (setDeleteOnStop)
+
+	mu       sync.Mutex
+	waits    map[string]int                        // "stop" and "delete": the calls that wait for the lock (lockToStop)
+	ends     map[*context.CancelCauseFunc]struct{} // the contexts of untilStop
+	now      string                                // the step of a start or restart that runs now, "" for none
+	open     chan struct{}                         // the last start call to the engine, closed at its end (startContainer)
+	deleting bool                                  // the holder deletes the den because of its DeleteOnStop (claimDelete)
 }
 
 func newDenLock() *denLock {
-	return &denLock{held: make(chan struct{}, 1), waits: map[string]int{}, ends: map[*context.CancelCauseFunc]struct{}{}}
+	return &denLock{held: make(chan struct{}, 1), setting: make(chan struct{}, 1), waits: map[string]int{}, ends: map[*context.CancelCauseFunc]struct{}{}}
 }
 
 func (l *denLock) unlock() {

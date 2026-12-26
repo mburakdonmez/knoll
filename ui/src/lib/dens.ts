@@ -53,6 +53,19 @@ export const denHref = (nodeRef: string, id: string, tab?: string) =>
 /** Start helps this den. Not a temporary den in error: a node of v0.3.1 deletes it on Start. */
 export const startable = (b: Den) => !b.engine_other && (b.state === 'stopped' || (b.state === 'error' && !b.delete_on_stop))
 
+/**
+ * Why the user cannot turn off Delete when stopped now, or undefined. The node needs the container of the den. The den can
+ * be in the state error: a node of v0.3.2 or older then refuses the change, and its error shows.
+ */
+export const keepBlocked = (b: Den): string | undefined =>
+  b.state === 'creating'
+    ? 'Wait until the den runs'
+    : b.engine_other
+      ? 'The container of this den is in another engine'
+      : b.state === 'stopped' && b.error
+        ? 'The runtime of this den must answer first'
+        : undefined
+
 /** The state text of a den: its container can be in another engine than the one in use. */
 export const denStateLabel = (b: Den) => (b.engine_other ? 'In another engine' : stateLabel(b.state))
 

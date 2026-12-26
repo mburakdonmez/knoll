@@ -298,7 +298,7 @@ func register(s *sdk.Server, src ClientSource) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "set_delete_on_stop",
 		Description: "Turn delete when stopped of a den on or off. On: the den is deleted with its files when it stops; it must run. " +
-			"Off: the den stays when it stops. Needs manage on the den, and also delete to turn it on. Returns the den.",
+			"Off: the den stays when it stops; this also works in the state error and while the den starts or restarts, but a node with Knoll 0.3.2 or older needs a running den. Needs manage on the den, and also delete to turn it on. Returns the den.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, bind(src, setDeleteOnStop))
 
@@ -480,7 +480,7 @@ type createInput struct {
 type deleteOnStopInput struct {
 	Node         string `json:"node,omitempty" jsonschema:"Node ref, id or name. Optional: without it the den is looked up on every node; a name on several nodes needs it."`
 	Den          string `json:"den" jsonschema:"Den id or name."`
-	DeleteOnStop bool   `json:"delete_on_stop" jsonschema:"true: delete the den when it stops (it must run). false: keep it when it stops."`
+	DeleteOnStop bool   `json:"delete_on_stop" jsonschema:"true: delete the den when it stops (it must run). false: keep it when it stops, also a den in the state error."`
 }
 
 type prepareInput struct {

@@ -20,7 +20,7 @@ import { useNodeRelay } from '../hooks/useNodeRelay'
 import { useTabFocus } from '../hooks/useTabFocus'
 import { can, notAllowed, viewOnly } from '../lib/allowed'
 import { TagEditor } from '../components/TagEditor'
-import { denHref, denStateLabel, startable } from '../lib/dens'
+import { denHref, denStateLabel, keepBlocked, startable } from '../lib/dens'
 import { hasFeature } from '../lib/features'
 import { openJobsPanel, useJobs } from '../lib/jobs'
 import { openedByHistory } from '../lib/navigation'
@@ -164,6 +164,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
   // Restart and Delete when stopped: node feature delete_on_stop. While the node list loads, wait.
   const withDeleteOnStop = summary !== undefined && hasFeature(summary, 'delete_on_stop')
   const temporary = !!b?.delete_on_stop
+  const noKeep = b && keepBlocked(b)
   /** Stops the den; one with delete_on_stop is gone after it. */
   const stop = async () => {
     userEnded.current = true
@@ -249,17 +250,19 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                     role="switch"
                     checked={temporary}
                     aria-checked={temporary}
-                    disabled={busy || !mayManage || (!temporary && (starting || !running || !mayDelete || copying))}
+                    disabled={busy || !mayManage || (temporary ? !!noKeep : starting || !running || !mayDelete || copying)}
                     title={
                       !mayManage
                         ? notAllowed('manage', 'den')
-                        : !temporary && !mayDelete
-                          ? notAllowed('delete', 'den')
-                          : !temporary && !running
-                            ? 'Start the den first: a stopped den would be deleted at once'
-                            : !temporary && copying
-                              ? copyingReason
-                              : undefined
+                        : temporary
+                          ? noKeep
+                          : !mayDelete
+                            ? notAllowed('delete', 'den')
+                            : !running
+                              ? 'Start the den first: a stopped den would be deleted at once'
+                              : copying
+                                ? copyingReason
+                                : undefined
                     }
                     onChange={(e) => void setTemporary(e.target.checked)}
                   />
@@ -473,8 +476,8 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
               <button
                 type="button"
                 className="btn small"
-                disabled={busy || !mayManage}
-                title={mayManage ? undefined : notAllowed('manage', 'den')}
+                disabled={busy || !mayManage || !!noKeep}
+                title={mayManage ? noKeep : notAllowed('manage', 'den')}
                 onClick={() => void setTemporary(false)}
               >
                 Keep this den

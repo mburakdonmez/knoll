@@ -302,7 +302,7 @@ describe('DenPage logs and activity tabs', () => {
 })
 
 describe('DenPage delete when stopped', () => {
-  function renderTemp(over: Partial<Den> = {}) {
+  function renderTemp(over: Partial<Den> = {}, routes: Parameters<typeof mockFetch>[0] = {}) {
     let current = den({ delete_on_stop: true, ...over })
     const calls = mockFetch({
       [`GET ${B}`]: () => json(200, current),
@@ -315,6 +315,7 @@ describe('DenPage delete when stopped', () => {
         current = { ...current, delete_on_stop: JSON.parse(String(init?.body)).delete_on_stop }
         return json(200, current)
       },
+      ...routes,
     })
     const client = new ApiClient({ getToken: () => 't' })
     const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
@@ -354,6 +355,31 @@ describe('DenPage delete when stopped', () => {
     expect(toggle().checked).toBe(false)
     fireEvent.click(toggle())
     await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ delete_on_stop: false }, { delete_on_stop: true }]))
+  })
+
+  it('keeps a den in the state error, and while it restarts', async () => {
+    const calls = renderTemp({ state: 'error', error: 'not ready after 3m0s' }, { [`POST ${B}/restart`]: () => new Promise<Response>(() => {}) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart' }))
+    await waitFor(() => expect(posts(calls)).toEqual([`${B}/restart`]))
+    const keep = (await screen.findByRole('button', { name: 'Keep this den' })) as HTMLButtonElement
+    expect(keep.disabled).toBe(false)
+    expect(toggle().disabled).toBe(false)
+    fireEvent.click(keep)
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ delete_on_stop: false }]))
+    await waitFor(() => expect(screen.queryByTestId('temporary-note')).toBeNull())
+  })
+
+  it.each([
+    [{ state: 'creating' }, 'Wait until the den runs'],
+    [{ state: 'stopped', error: 'x', engine_other: true }, 'The container of this den is in another engine'],
+    [{ state: 'stopped', error: 'The Docker runtime does not answer.' }, 'The runtime of this den must answer first'],
+  ] as [Partial<Den>, string][])('cannot keep a den in %o, and says why', async (over, why) => {
+    renderTemp(over)
+    const keep = (await screen.findByRole('button', { name: 'Keep this den' })) as HTMLButtonElement
+    await waitFor(() => expect(toggle().disabled).toBe(true))
+    expect(keep.disabled).toBe(true)
+    expect(keep.title).toBe(why)
+    expect(toggle().title).toBe(why)
   })
 
   it('cannot turn the setting on while the den is stopped', async () => {

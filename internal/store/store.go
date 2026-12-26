@@ -172,7 +172,8 @@ func insert(ctx context.Context, ex execer, r Record) error {
 	return err
 }
 
-// Update replaces every field of an existing den except last_active_at:
+// Update replaces every field of an existing den. It is for a den that Knoll creates: later, a narrow write (SetState,
+// SetContainer, SetDeleteOnStop and so on) undoes no other change. It leaves out last_active_at:
 // only Insert and Touch write that, so an Update with an older copy of the
 // record never moves it back.
 func (s *Store) Update(ctx context.Context, r Record) error {
@@ -199,14 +200,7 @@ func (s *Store) Update(ctx context.Context, r Record) error {
 
 // SetState changes only the state and error of a den.
 func (s *Store) SetState(ctx context.Context, id string, state model.DenState, msg string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE dens SET state=?, error=? WHERE id=?`, string(state), msg, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
-	}
-	return nil
+	return s.setOne(ctx, id, `UPDATE dens SET state=?, error=? WHERE id=?`, string(state), msg, id)
 }
 
 // SetRunningError changes only the error of a den, and only while its state is running. For work that does not
@@ -229,9 +223,27 @@ func (s *Store) SetHomeEngine(ctx context.Context, id, identity string) error {
 	return err
 }
 
-// Touch sets the last use of a den.
-func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE dens SET last_active_at=? WHERE id=?`, at.UTC().Format(time.RFC3339Nano), id)
+// SetDeleteOnStop changes only delete_on_stop of a den. It needs no lock of the den: each other write to a den that is
+// not new changes other columns.
+func (s *Store) SetDeleteOnStop(ctx context.Context, id string, on bool) error {
+	return s.setOne(ctx, id, `UPDATE dens SET delete_on_stop=? WHERE id=?`, on, id)
+}
+
+// SetSecrets changes only the attached secrets of a den, with their grant and the user who attached them.
+func (s *Store) SetSecrets(ctx context.Context, id string, refs []model.SecretRef, grant, by string) error {
+	if refs == nil {
+		refs = []model.SecretRef{}
+	}
+	data, err := json.Marshal(refs)
+	if err != nil {
+		return err
+	}
+	return s.setOne(ctx, id, `UPDATE dens SET secrets=?, secrets_grant=?, secrets_by=? WHERE id=?`, string(data), grant, by, id)
+}
+
+// setOne runs an UPDATE of den id. It returns ErrNotFound when there is no such den.
+func (s *Store) setOne(ctx context.Context, id, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -239,6 +251,11 @@ func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	return nil
+}
+
+// Touch sets the last use of a den.
+func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
+	return s.setOne(ctx, id, `UPDATE dens SET last_active_at=? WHERE id=?`, at.UTC().Format(time.RFC3339Nano), id)
 }
 
 // AssignFirstLink gives every den in the database at path to linkID, in the first migration of a node to node

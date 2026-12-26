@@ -227,7 +227,7 @@ WARNING: A person who reaches the endpoint controls your dens. Do not serve it o
 | `start_den` | Starts a stopped den. Files stay. For a den in the state `error` that still runs, it waits again until the den is ready. A node with Knoll 0.3.1 or older deletes a den with `delete_on_stop` in this state. |
 | `stop_den` | Stops a running den. Programs end, files stay. It also ends a `start_den` or `restart_den` of the den that runs: that call then fails. A den with `delete_on_stop` is deleted with its files: the result has `deleted: true`. |
 | `restart_den` | Stops a den and starts it again, as one action, also in the state `error`. A den with `delete_on_stop` stays, but it is deleted with its files if it does not start again. |
-| `set_delete_on_stop` | Turns `delete_on_stop` of a den on or off. On needs a running den, `manage` and `delete`. Off needs `manage`. |
+| `set_delete_on_stop` | Turns `delete_on_stop` of a den on or off. On needs a running den, `manage` and `delete`. Off needs `manage`. Off also works for a den in the state `error` and while the den starts or restarts, but not on a node with Knoll 0.3.2 or older. |
 | `exec` | Runs a `command` (no shell) or a `script` (`/bin/bash -lc`) and returns the exit code, stdout and stderr |
 | `read_file` | Reads a file by absolute path. Images come back as images. The default limit is 1 MiB. Takes `as_root`. |
 | `write_file` | Writes a file by absolute path, and creates missing folders. Binary content as base64. Takes `as_root`. |

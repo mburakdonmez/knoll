@@ -135,12 +135,7 @@ func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecrets
 		rec.Secrets = append([]model.SecretRef(nil), req.Secrets...)
 		rec.SecretsGrant, rec.SecretsBy = grant, user
 	}
-	saved, err := r.store.Get(ctx, id) // rec can have a state that is only for the caller (list)
-	if err != nil {
-		return model.Den{}, err
-	}
-	saved.Secrets, saved.SecretsGrant, saved.SecretsBy = rec.Secrets, rec.SecretsGrant, rec.SecretsBy
-	if err := r.store.Update(ctx, saved); err != nil {
+	if err := r.store.SetSecrets(ctx, id, rec.Secrets, rec.SecretsGrant, rec.SecretsBy); err != nil {
 		return model.Den{}, err
 	}
 	r.log.Info("den secrets changed", "den", rec.ID, "secrets", len(rec.Secrets))

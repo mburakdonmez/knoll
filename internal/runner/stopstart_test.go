@@ -27,6 +27,7 @@ type stepEngine struct {
 	at   string // the step
 	in   chan struct{}
 	gate chan struct{}
+	dies bool                      // the container ends at the next look if the den is ready
 	disk map[string]bool           // secret files outside the memory file system
 	away map[string]*fakeContainer // under fakeBackend.mu: the containers while another engine is in use
 }
@@ -135,6 +136,14 @@ func (e *stepEngine) Exec(ctx context.Context, id string, o backend.ExecOptions)
 		if e.reach("ready") != nil {
 			return backend.ExecResult{ExitCode: 1}, nil
 		}
+		e.smu.Lock()
+		dies := e.dies
+		e.smu.Unlock()
+		if dies {
+			e.set(func() { e.conts[id].Running = false })
+			e.fs.wipe()
+			return backend.ExecResult{ExitCode: 1}, nil
+		}
 	case len(o.Cmd) > 2 && o.Cmd[2] == secretsSetup:
 		if err := waitCall(ctx, e.reach("injection")); err != nil {
 			return backend.ExecResult{}, err
@@ -229,6 +238,14 @@ func waitsForLock(t *testing.T, r *Runner, id string) {
 		defer l.mu.Unlock()
 		return l.endedLocked() != nil
 	})
+}
+
+// startWaits reports whether a start or a restart of den id can be ended now.
+func startWaits(r *Runner, id string) bool {
+	l := r.denLock(id)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.ends) == 1
 }
 
 // wantEnded checks the 409 of a start or restart that a stop or a delete ended.
@@ -564,12 +581,7 @@ func TestStopEndsWaitingStarts(t *testing.T) {
 	first := async(func() error { return callOp(r, ctx, "restart", b.ID) })
 	within(t, "the stop of the restart", in)
 	second := async(func() error { return callOp(r, ctx, "start", b.ID) })
-	waitFor(t, "a start that waits", func() bool {
-		l := r.denLock(b.ID)
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		return len(l.ends) == 1
-	})
+	waitFor(t, "a start that waits", func() bool { return startWaits(r, b.ID) })
 	stop := async(func() error { return callOp(r, ctx, "stop", b.ID) })
 	waitsForLock(t, r, b.ID)
 	wantEnded(t, "start", "stop", within(t, "the start that waits", second))

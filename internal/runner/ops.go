@@ -150,11 +150,13 @@ func (r *Runner) Start(ctx context.Context, id string) (_ model.Den, err error) 
 		if err := endedBy(early); err != nil {
 			return rec.Den, err // the stop or the delete deletes it
 		}
-		end()
-		if err := r.deleteStopped(ctx, be, rec, stoppedReason(rec, nil, nil), true); err != nil {
+		kept, err := r.deleteStopped(ctx, be, rec, stoppedReason(rec, nil, nil), true)
+		if err != nil {
 			return rec.Den, err
 		}
-		return rec.Den, r.notFoundGone(ctx, id)
+		if !kept {
+			return rec.Den, r.notFoundGone(ctx, id)
+		}
 	}
 	vals, err := r.startSecrets(answers, rec)
 	defer wipeSecrets(vals)
@@ -176,9 +178,9 @@ func (r *Runner) Start(ctx context.Context, id string) (_ model.Den, err error) 
 }
 
 // endedCall is err of a start or restart (what), or the 409 that says that a stop or a delete ended it. early is the
-// context of its part before the first call that changes the container.
+// context of its part before the first call that changes the container. A 404 stays: the den is gone.
 func (r *Runner) endedCall(what, id string, early context.Context, err error) error {
-	if by := endedBy(early); err != nil && by != nil {
+	if by := endedBy(early); err != nil && by != nil && Code(err) != model.ErrNotFound {
 		err = by
 	}
 	var e *endedError
@@ -369,6 +371,9 @@ func (r *Runner) becomeReady(ctx context.Context, be backend.Backend, rec *store
 		}
 		return r.closing(err)
 	}
+	if now, err := r.store.Get(ctx, rec.ID); err == nil {
+		rec.DeleteOnStop = now.DeleteOnStop // the user can turn it off during the wait
+	}
 	r.touch(rec.ID)
 	r.kickEntrances(rec.ID)
 	return nil
@@ -376,15 +381,11 @@ func (r *Runner) becomeReady(ctx context.Context, be backend.Backend, rec *store
 
 // stoppable refuses a stop that Stop refuses later, before it ends a start or a restart.
 func (r *Runner) stoppable(ctx context.Context, id string) error {
-	rec, err := r.store.Get(ctx, id)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return r.notFoundGone(ctx, id)
-	case err != nil:
+	rec, err := r.saved(ctx, id)
+	if err != nil {
 		return err
-	case !visible(ctx, rec):
-		return notFound("no den %q on this node", id)
-	case rec.State == model.StateCreating:
+	}
+	if rec.State == model.StateCreating {
 		return conflict("den %s is still being created", rec.Name)
 	}
 	_, err = r.denBackend(ctx, rec)
@@ -425,15 +426,21 @@ func (r *Runner) Stop(ctx context.Context, id string) (_ model.Den, err error) {
 			return rec.Den, err
 		}
 	}
+	var gone error // the container is gone
 	if runs {
-		if err := r.stop(ctx, be, &rec); err != nil && (!rec.DeleteOnStop || rec.State != model.StateError) {
-			return rec.Den, err
+		if gone = r.stop(ctx, be, &rec); gone != nil && (!rec.DeleteOnStop || rec.State != model.StateError) {
+			return rec.Den, gone
 		}
 	}
 	if rec.DeleteOnStop {
 		// The stop event of the call tells that it deleted the den (Deleted).
-		if err := r.deleteStopped(ctx, be, rec, "", false); err != nil {
+		kept, err := r.deleteStopped(ctx, be, rec, "", false)
+		if err != nil {
 			return rec.Den, err
+		}
+		if kept {
+			rec.DeleteOnStop = false
+			return rec.Den, gone
 		}
 		rec.State, rec.Deleted = model.StateStopped, true
 	}
@@ -578,8 +585,12 @@ func (r *Runner) notRestarted(step context.Context, be backend.Backend, rec stor
 	if !rec.DeleteOnStop || step.Err() != nil || r.ctx.Err() != nil || isEngineOther(err) || isSilent(err) || isEnded(err) {
 		return rec.Den, err
 	}
-	if derr := r.deleteStopped(step, be, rec, msgNotRestarted+err.Error(), true); derr != nil {
+	kept, derr := r.deleteStopped(step, be, rec, msgNotRestarted+err.Error(), true)
+	if derr != nil {
 		return rec.Den, errors.Join(err, derr)
+	}
+	if kept {
+		return rec.Den, err
 	}
 	return rec.Den, r.notFoundGone(step, rec.ID)
 }
@@ -588,14 +599,23 @@ func (r *Runner) notRestarted(step context.Context, be backend.Backend, rec stor
 // DeleteOnStop can be turned on only while the den runs: a stopped
 // den would be deleted at once. changed tells whether a setting changed.
 func (r *Runner) Update(ctx context.Context, id string, req model.UpdateDenRequest) (b model.Den, changed bool, err error) {
+	on := req.DeleteOnStop != nil && *req.DeleteOnStop
 	// A clone job that copies the den holds its lock; it must not see it become temporary.
-	if req.DeleteOnStop != nil && *req.DeleteOnStop {
+	if on {
 		if err := r.notSnapshotting(id, true); err != nil {
 			return model.Den{}, false, err
 		}
 	}
 	if err := r.refuseSilent(ctx, id); err != nil {
 		return model.Den{}, false, err
+	}
+	if req.DeleteOnStop != nil && !on {
+		if rec, err := r.saved(ctx, id); err != nil {
+			return rec.Den, false, err
+		} else if rec.DeleteOnStop {
+			b, err := r.keep(ctx, rec)
+			return b, err == nil, err
+		}
 	}
 	unlock, err := r.lockFor(ctx, id)
 	if err != nil {
@@ -609,38 +629,82 @@ func (r *Runner) Update(ctx context.Context, id string, req model.UpdateDenReque
 	if rec.EngineOther {
 		return rec.Den, false, engineOther(rec)
 	}
-	if req.DeleteOnStop == nil || *req.DeleteOnStop == rec.DeleteOnStop {
+	if !on || rec.DeleteOnStop {
 		return rec.Den, false, nil
 	}
-	on := *req.DeleteOnStop
 	if rec.State != model.StateRunning {
-		if on {
-			return rec.Den, false, conflict("den %s is %s: turn on Delete when stopped only while it runs, else it is deleted at once. Start it first, or delete it", rec.Name, rec.State)
-		}
-		return rec.Den, false, conflict("den %s is %s; wait until it runs", rec.Name, rec.State)
+		return rec.Den, false, conflict("den %s is %s: turn on Delete when stopped only while it runs, else it is deleted at once. Start it first, or delete it", rec.Name, rec.State)
 	}
 	be, err := r.denBackend(ctx, rec)
 	if err != nil {
 		return rec.Den, false, err
 	}
-	// The engine must not start a den again that is deleted when it stops.
+	if err := r.setDeleteOnStop(ctx, be, rec, true); err != nil {
+		return rec.Den, false, err
+	}
+	rec.DeleteOnStop = true
+	return rec.Den, true, nil
+}
+
+// keep turns DeleteOnStop of rec off. It works in each state of the den but creating, as long as the engine has the
+// container. It does not wait for the lock: a start or a restart holds it for some minutes, and a restart that does not work
+// deletes the den. It also does not sync the den first, because this can delete it.
+func (r *Runner) keep(ctx context.Context, rec store.Record) (model.Den, error) {
+	switch {
+	case rec.State == model.StateCreating:
+		return rec.Den, conflict("den %s is still being created. Wait until it runs", rec.Name)
+	case rec.ContainerID == "":
+		return rec.Den, conflict("den %s has no container", rec.Name)
+	}
+	be, err := r.denBackend(ctx, rec)
+	if err != nil {
+		return rec.Den, err
+	}
+	if err := r.setDeleteOnStop(ctx, be, rec, false); err != nil {
+		return rec.Den, err
+	}
+	rec.DeleteOnStop = false
+	if now, err := r.get(ctx, rec.ID); err == nil {
+		rec = now
+	}
+	return rec.Den, nil
+}
+
+// setDeleteOnStop changes the setting in the engine and then in knoll.db. When it turned the setting off without an error,
+// nothing deletes the den because of it any more, see claimDelete.
+func (r *Runner) setDeleteOnStop(ctx context.Context, be backend.Backend, rec store.Record, on bool) error {
+	l := r.denLock(rec.ID)
+	select { // two changes at the same time: the engine and knoll.db get the same one last
+	case l.setting <- struct{}{}:
+		defer func() { <-l.setting }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	ctx, end := r.whileAnswers(ctx, be)
 	defer end()
+	// The engine must not start a den again that is deleted when it stops.
 	if err := silentCause(ctx, be.SetRestart(ctx, rec.ContainerID, !on)); err != nil {
 		if errors.Is(err, backend.ErrNotFound) {
 			if err := r.provenGone(ctx, be, rec); err != nil {
-				return rec.Den, false, err
+				return err
 			}
-			return rec.Den, false, conflict("den %s: %s", rec.Name, msgContainerGone)
+			return conflict("den %s: %s", rec.Name, msgContainerGone)
 		}
-		return rec.Den, false, fmt.Errorf("set the restart policy of the container: %w", err)
+		return fmt.Errorf("set the restart policy of the container: %w", err)
 	}
-	rec.DeleteOnStop = on
-	if err := r.store.Update(ctx, rec); err != nil {
-		return rec.Den, false, err
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.deleting {
+		return conflict("den %s stopped, and Knoll deletes it now (Delete when stopped)", rec.Name)
 	}
-	r.log.Info("den setting", "den", id, "name", rec.Name, "delete_on_stop", on)
-	return rec.Den, true, nil
+	err := r.store.SetDeleteOnStop(context.WithoutCancel(ctx), rec.ID, on)
+	if errors.Is(err, store.ErrNotFound) {
+		return r.notFoundGone(ctx, rec.ID)
+	}
+	if err == nil {
+		r.log.Info("den setting", "den", rec.ID, "name", rec.Name, "delete_on_stop", on)
+	}
+	return err
 }
 
 type reachableOnlyKey struct{}
@@ -668,8 +732,8 @@ func DeleteCheck(ctx context.Context) error {
 	return nil
 }
 
-// deletable returns den id for a delete by the caller of ctx.
-func (r *Runner) deletable(ctx context.Context, id string) (store.Record, error) {
+// saved returns what knoll.db has of den id, when the caller of ctx can see the den. It asks no engine.
+func (r *Runner) saved(ctx context.Context, id string) (store.Record, error) {
 	if !model.ValidDenID(id) {
 		return store.Record{}, notFound("no den %q on this node", id)
 	}
@@ -681,7 +745,16 @@ func (r *Runner) deletable(ctx context.Context, id string) (store.Record, error)
 		return rec, err
 	}
 	if !visible(ctx, rec) {
-		return rec, notFound("no den %q on this node", id)
+		return store.Record{}, notFound("no den %q on this node", id)
+	}
+	return rec, nil
+}
+
+// deletable returns den id for a delete by the caller of ctx.
+func (r *Runner) deletable(ctx context.Context, id string) (store.Record, error) {
+	rec, err := r.saved(ctx, id)
+	if err != nil {
+		return rec, err
 	}
 	return rec, r.notSnapshotting(id, true)
 }

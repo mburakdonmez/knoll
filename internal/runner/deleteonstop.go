@@ -44,10 +44,36 @@ func (r *Runner) notFoundGone(ctx context.Context, id string) error {
 	return notFound("den %s was deleted when it stopped (Delete when stopped): %s", g.name, g.reason)
 }
 
+// claimDelete starts the delete of a den because of its DeleteOnStop, until release. It reports false when the user turned
+// the setting off, also after the caller read the den. While the delete runs, nobody can turn it off (setDeleteOnStop).
+func (r *Runner) claimDelete(ctx context.Context, id string) (release func(), ok bool, err error) {
+	l := r.denLock(id)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec, err := r.store.Get(ctx, id)
+	if err != nil || !rec.DeleteOnStop {
+		return nil, false, err
+	}
+	l.deleting = true
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.deleting = false
+	}, true, nil
+}
+
 // deleteStopped deletes a den with DeleteOnStop that stopped or did not
-// start, and keeps reason for notFoundGone. logEvent writes a den.delete
+// start, and keeps reason for notFoundGone. kept: the user turned the setting
+// off meanwhile, so the den stays. logEvent writes a den.delete
 // event (a stop call writes its own). Callers hold the lock of the den.
-func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec store.Record, reason string, logEvent bool) error {
+func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec store.Record, reason string, logEvent bool) (kept bool, err error) {
+	// A canceled call must not leave half a den.
+	ctx = context.WithoutCancel(ctx)
+	release, ok, err := r.claimDelete(ctx, rec.ID)
+	if err != nil || !ok {
+		return err == nil, err
+	}
+	defer release()
 	// Keep the reason before remove deletes the row: a Get after the row is
 	// gone must find it.
 	now := r.now()
@@ -59,14 +85,13 @@ func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec stor
 	}
 	r.gone[rec.ID] = goneDen{name: rec.Name, link: rec.LinkID, reason: reason, at: now}
 	r.mu.Unlock()
-	// A canceled call must not leave half a den.
-	if err := r.remove(context.WithoutCancel(ctx), be, rec); err != nil {
+	if err := r.remove(ctx, be, rec); err != nil {
 		// The row is still there: deleting it is the last step of remove.
 		r.mu.Lock()
 		delete(r.gone, rec.ID)
 		r.mu.Unlock()
 		r.log.Warn("delete a stopped den with delete_on_stop", "den", rec.ID, "name", rec.Name, "err", err)
-		return err
+		return false, err
 	}
 	if logEvent {
 		e := activity.NodeCaller().Event(rec.ID, model.ActivityGroupLifecycle, "den.delete")
@@ -75,7 +100,7 @@ func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec stor
 		r.LogEvent(e, nil)
 	}
 	r.log.Info("deleted a stopped den with delete_on_stop", "den", rec.ID, "name", rec.Name, "reason", reason)
-	return nil
+	return false, nil
 }
 
 // stoppedReason tells why a den with DeleteOnStop is deleted. c is its
@@ -185,7 +210,8 @@ func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id str
 			return false // the container can be in another engine
 		}
 	}
-	return r.deleteStopped(ctx, be, rec, stoppedReason(rec, c, ierr), true) == nil
+	kept, err := r.deleteStopped(ctx, be, rec, stoppedReason(rec, c, ierr), true)
+	return !kept && err == nil
 }
 
 // cloneJournalIDs returns each unfinished clone and its source: its recovery decides about them, not the sweep.
