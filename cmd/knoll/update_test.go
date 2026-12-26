@@ -9,11 +9,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/apiclient"
 	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/roothelper"
 	"github.com/mburakdonmez/knoll/internal/update"
 )
 
@@ -127,6 +130,11 @@ func (e exitStatus) ExitCode() int { return int(e) }
 
 func (h *updateHost) update(t *testing.T) (stderr string, err error) {
 	t.Helper()
+	return h.updateIn(t, context.Background())
+}
+
+func (h *updateHost) updateIn(t *testing.T, ctx context.Context) (stderr string, err error) {
+	t.Helper()
 	cmd, _, err := rootCmd.Find([]string{"update"})
 	if err != nil {
 		t.Fatal(err)
@@ -138,8 +146,28 @@ func (h *updateHost) update(t *testing.T) (stderr string, err error) {
 	c.SetErr(&errOut)
 	c.SetIn(strings.NewReader(""))
 	c.SetArgs([]string{"--version", "9.9.9", "--yes"})
-	err = c.ExecuteContext(context.Background())
+	err = c.ExecuteContext(ctx)
 	return errOut.String(), err
+}
+
+// signDeb gives the release a package and a signature, so that an update gets to its install.
+func (h *updateHost) signDeb(t *testing.T) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const deb = "knoll_9.9.9_amd64.deb"
+	sum := sha256.Sum256([]byte("package"))
+	sums := []byte(hex.EncodeToString(sum[:]) + "  " + deb + "\n")
+	h.files = map[string][]byte{deb: []byte("package"), "SHA256SUMS": sums, "SHA256SUMS.sig": []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sums)))}
+	prev := cliSource
+	t.Cleanup(func() { cliSource = prev })
+	cliSource = func(s update.Settings) *update.Source {
+		src := update.NewSource(s)
+		src.Keys = []ed25519.PublicKey{pub}
+		return src
+	}
 }
 
 var debPlan = update.Plan{Method: model.UpdateMethodDeb, Kind: update.KindDeb, Target: "/usr/bin/knoll", GOOS: "linux", GOARCH: "amd64"}
@@ -269,31 +297,64 @@ func TestUpdateLooksForJobsAfterTheDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const deb = "knoll_9.9.9_amd64.deb"
-	sum := sha256.Sum256([]byte("package"))
-	sums := []byte(hex.EncodeToString(sum[:]) + "  " + deb + "\n")
-	h.files = map[string][]byte{deb: []byte("package"), "SHA256SUMS": sums, "SHA256SUMS.sig": []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sums)))}
+	h.signDeb(t)
 	h.jobs = []model.Job{}
 	h.onDownload = func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.jobs = []model.Job{{Kind: model.JobImageBuild, Title: "Build Desktop image", State: model.JobRunning, CreatedAt: time.Now()}}
 	}
-	prevSource, prevAccess := cliSource, cliDebAccess
-	t.Cleanup(func() { cliSource, cliDebAccess = prevSource, prevAccess })
-	cliSource = func(s update.Settings) *update.Source {
-		src := update.NewSource(s)
-		src.Keys = []ed25519.PublicKey{pub}
-		return src
-	}
+	prevAccess := cliDebAccess
+	t.Cleanup(func() { cliDebAccess = prevAccess })
 	cliDebAccess = func(*cobra.Command) update.DebAccess { return update.DebAccess{Way: update.DebRootHelper} }
 	stderr, err := h.update(t)
 	if err == nil || !strings.Contains(err.Error(), "Build Desktop image") || !strings.Contains(stderr, "checksum OK") {
 		t.Fatalf("update: %v\n%s", err, stderr)
+	}
+}
+
+// A signal while sudo sets up the root helper ends `knoll update` as at a question: before the install, with the exit
+// code of the signal.
+func TestSignalDuringTheRootSetupOfAnUpdate(t *testing.T) {
+	catchInterrupts(t)
+	target := filepath.Join(tempDir(t), "knoll")
+	if err := os.WriteFile(target, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prevRoot, prevAccess := cliRoot, cliDebAccess
+	t.Cleanup(func() { cliRoot, cliDebAccess = prevRoot, prevAccess })
+	cliDebAccess = func(*cobra.Command) update.DebAccess { return update.DebAccess{Way: update.DebSetup} }
+	for _, plan := range []update.Plan{debPlan, {Method: model.UpdateMethodSystem, Target: target, GOOS: "linux", GOARCH: "amd64"}} {
+		for setupErr, text := range map[error]string{
+			roothelper.ErrQuestionEnded:   "knoll root-helper status",
+			roothelper.ErrEndedAfterSetup: "the root helper is set up",
+		} {
+			t.Run(plan.Method+"/"+setupErr.Error(), func(t *testing.T) {
+				h := newUpdateHost(t, plan, false)
+				h.signDeb(t)
+				ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+				defer stop()
+				setups := 0
+				cliRoot = &update.Root{
+					Client: &roothelper.Client{Path: filepath.Join(h.home, "no-helper")},
+					System: func(context.Context) roothelper.SetupSystem { return roothelper.SetupSystem{Root: true} },
+					Setup: func(ctx context.Context, _ roothelper.SetupOptions) (string, error) {
+						setups++
+						interruptSelf(t)
+						<-ctx.Done()
+						return "", setupErr
+					},
+				}
+				stderr, err := h.updateIn(t, ctx)
+				ee, ok := errors.AsType[*exitError](err)
+				if !ok || ee.code != exitInterrupted || !strings.Contains(err.Error(), text) {
+					t.Errorf("got %v, want the exit code %d and %q", err, exitInterrupted, text)
+				}
+				if setups != 1 || strings.Contains(stderr, "Installing") {
+					t.Errorf("%d setups, output %q", setups, stderr)
+				}
+			})
+		}
 	}
 }
 

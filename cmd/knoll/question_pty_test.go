@@ -90,7 +90,7 @@ const (
 	pollEvery = 5 * time.Millisecond
 )
 
-// knollRun is a knoll process with its own terminal, below a shell.
+// knollRun is a knoll process, or a shell that runs knoll, with its own terminal.
 type knollRun struct {
 	t      *testing.T
 	user   *os.File    // the side of the user of the terminal
@@ -107,13 +107,18 @@ type knollRun struct {
 // startKnoll runs knoll on a new terminal, with a new home and no other environment than env.
 func startKnoll(t *testing.T, env []string, args ...string) *knollRun {
 	t.Helper()
+	return startOnTerminal(t, env, append([]string{os.Args[0]}, args...)...)
+}
+
+func startOnTerminal(t *testing.T, env []string, argv ...string) *knollRun {
+	t.Helper()
 	user, command := openPTY(t)
 	reports, reportsEnd := testPipe(t)
 	holdEnd, hold := testPipe(t)
 	k := &knollRun{t: t, user: user, ended: make(chan struct{}), code: -1}
 	k.before = k.state()
 	home := tempDir(t)
-	sh := exec.Command("/bin/sh", append([]string{"-c", shell, "sh", os.Args[0]}, args...)...)
+	sh := exec.Command("/bin/sh", append([]string{"-c", shell, "sh"}, argv...)...)
 	sh.Env = append([]string{asKnoll + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + home, "KNOLL_HOME=" + home,
 		"KNOLL_LISTEN=127.0.0.1:1", "KNOLL_SUDO=/nonexistent/knoll-test-sudo"}, env...)
 	sh.Stdin, sh.Stdout, sh.Stderr = command, command, command
@@ -482,6 +487,66 @@ func TestSignalAtTheCancelQuestion(t *testing.T) {
 	}
 }
 
+// After Ctrl-Z, the shell shows the input again. A hidden question hides it again after fg.
+func TestHiddenQuestionAfterCtrlZ(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("this test needs bash for Ctrl-Z and fg")
+	}
+	const ready = "ready> "
+	for name, tc := range map[string]struct {
+		types string
+		code  int
+		value string
+	}{
+		"value":  {"hunter2\n", 0, "hunter2"},
+		"Ctrl-C": {"hunter2" + ctrlC, 130, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hub := relay(t)
+			team := hub.AddTeam("ops", "ann@example.com")
+			script := filepath.Join(tempDir(t), "ask")
+			line := "exec '" + strings.Join([]string{os.Args[0], "secret", "--url", hub.URL(), "--token",
+				hub.Session("ann@example.com"), "--team", team, "set", "db"}, "' '") + "'\n"
+			if err := os.WriteFile(script, []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			k := startOnTerminal(t, []string{"ASK=" + script}, bash, "--norc", "--noprofile", "--noediting", "-i")
+			prompts := 0
+			prompt := func() {
+				t.Helper()
+				prompts++
+				k.until("prompt of the shell", func() bool { return strings.Count(k.output(), ready) >= prompts })
+			}
+			k.types("PS1='rea''dy> '\n") // not the text of the prompt, because the terminal shows it
+			prompt()
+			k.types("sh \"$ASK\"\n")
+			k.shows("Value (hidden): ")
+			k.hidden()
+			for range 2 {
+				k.types("\x1a")
+				prompt()
+				if !reflect.DeepEqual(k.state(), k.before) {
+					t.Fatal("the shell did not show the input again: this test shows nothing")
+				}
+				k.types("fg\n")
+				k.hidden()
+			}
+			k.types(tc.types)
+			prompt()
+			k.types("exit\n") // with the exit code of knoll. After such an end, bash keeps the state that knoll left
+			k.endsWith(tc.code, "")
+			if strings.Contains(k.output(), "hunter2") {
+				t.Errorf("the terminal shows the value: %q", k.output())
+			}
+			if v, _ := hub.SecretValue(team, "db"); string(v) != tc.value {
+				t.Errorf("value %q, want %q", v, tc.value)
+			}
+		})
+	}
+}
+
 // startSudo runs a setup of the root helper with script as sudo, and waits for its password question.
 func startSudo(t *testing.T, script string) *knollRun {
 	t.Helper()
@@ -501,6 +566,9 @@ func startSudo(t *testing.T, script string) *knollRun {
 	return k
 }
 
+// partsStay is the text after a sudo that failed: knoll does not know if the root step began.
+const partsStay = "Parts of the root helper can be there. To see if it answers, run: knoll root-helper status\r\n"
+
 // sudo asks for the password in the terminal of knoll. A signal there ends knoll as at its own questions.
 func TestSignalAtThePasswordOfSudo(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -518,13 +586,14 @@ func TestSignalAtThePasswordOfSudo(t *testing.T) {
 			tc.end(k)
 			k.endsWith(tc.code, "")
 			k.shows("\r\nknoll: ")
+			k.shows(partsStay)
 		})
 	}
 }
 
 // Knoll cannot end a sudo that runs as root. It then waits for sudo, and the password stays hidden.
 func TestSignalThatDoesNotEndSudo(t *testing.T) {
-	const isSetUp = "the root helper is set up"
+	const isSetUp = "the root helper is set up\r\n"
 	for name, tc := range map[string]struct {
 		signal   func(*knollRun)
 		sudoExit string
@@ -551,6 +620,9 @@ func TestSignalThatDoesNotEndSudo(t *testing.T) {
 			}
 			if got, want := strings.Contains(out, isSetUp), tc.sudoExit == "0"; got != want {
 				t.Errorf("%q in the output: %v, want %v. Output: %q", isSetUp, got, want, out)
+			}
+			if got, want := strings.Contains(out, partsStay), tc.sudoExit != "0"; got != want {
+				t.Errorf("%q in the output: %v, want %v. Output: %q", partsStay, got, want, out)
 			}
 		})
 	}

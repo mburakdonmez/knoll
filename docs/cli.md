@@ -120,9 +120,16 @@ Some commands ask a question on a terminal, or ask for a password or a secret va
 | SIGTERM from another process | It ends at once. | 143 |
 | An answer that is not `y` or `yes`, or only Enter, at a `[y/N]` question | It ends. | 1. At the question that cancels the install or start of a runtime: 0 |
 
+This is true for a command in the foreground. A command that is stopped (Ctrl-Z) or that runs in the background can miss SIGTERM at its question. To end it, bring it back with `fg`, or use `kill -9`. After Ctrl-Z and `fg`, a hidden question hides your input again.
+
 After Ctrl-C and SIGTERM, the command changes nothing more, and the terminal shows again what you type. Text that you typed without Enter is deleted, so it does not go to your shell. Changes from before the question stay. For example, `knoll den clone --prepare` can get an image before it asks if the den can stop.
 
-The same exit codes apply when sudo asks for the password in `knoll root-helper setup` or `knoll update`, and until sudo ends. There is one exception: Knoll cannot end a sudo that runs as root. If sudo still runs 1 second after the signal, Knoll says so and waits until sudo ends. Until then, sudo can still take the password and set up the root helper. If it does, Knoll says that the root helper is set up. The exit code stays 130 or 143, and `knoll update` does not install the update.
+The same exit codes apply when sudo asks for the password in `knoll root-helper setup` or `knoll update`, and until sudo ends. There is one exception: Knoll cannot end a sudo that runs as root. If sudo still runs 1 second after the signal, Knoll says so and waits until sudo ends. Until then, sudo can still take the password and set up the root helper. The exit code stays 130 or 143, and `knoll update` does not install the update.
+
+After the signal, Knoll says what sudo did:
+
+- sudo was successful: the root helper is set up.
+- sudo ended with an error: parts of the root helper can be there, for example its config or its service. Knoll does not know if the root step started. `knoll root-helper status` shows if the helper answers. To complete the setup, run `knoll root-helper setup` again. To remove the root helper, run `sudo knoll root-helper uninstall`.
 
 Ctrl-C while a runtime installs or starts asks if you want to cancel. At that question, a second Ctrl-C ends the command with exit code 130, and the answer no ends it with exit code 0. In both cases, the install or start goes on in the background. See [Runtimes](runtimes.md).
 

@@ -68,6 +68,31 @@ func TestCtrlCBeforeTheQuestion(t *testing.T) {
 	}
 }
 
+// On macOS, a signal ends the step that hides the input of a background job. The signal counts, not the error.
+func TestSignalWhileTheInputCannotHide(t *testing.T) {
+	catchInterrupts(t)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	noTerminal := strings.NewReader("")
+	var out strings.Builder
+	ask := func(ctx context.Context) error {
+		cmd := askingCommand(ctx, noTerminal)
+		cmd.SetErr(&out)
+		_, err := readAnswer(ctx, cmd, true)
+		return err
+	}
+	if err := ask(ctx); err == nil || out.String() != "\n" {
+		t.Errorf("without a signal: %v, output %q", err, out.String())
+	}
+	interruptSelf(t)
+	<-ctx.Done()
+	out.Reset()
+	wantExitCode(t, exitInterrupted, func() error { return ask(ctx) })
+	if out.String() != "\n" {
+		t.Errorf("output %q, want a new line", out.String())
+	}
+}
+
 // signalFirst is a terminal that gets Ctrl-C and an answer together: it sends the signal, then it gives the line.
 type signalFirst struct{ signal func() }
 

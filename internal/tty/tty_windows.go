@@ -28,6 +28,9 @@ func Save(in io.Reader) (*State, error) {
 	return s, nil
 }
 
+// HiddenLineEnd ends a line after HideInput: without line input, Enter sends no line feed.
+const HiddenLineEnd = '\r'
+
 // HideInput stops the echo of the console.
 func (s *State) HideInput() error {
 	// No line input, as in x/term: the length of the value has no limit then.

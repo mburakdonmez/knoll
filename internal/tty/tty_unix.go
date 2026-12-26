@@ -31,6 +31,9 @@ func Save(in io.Reader) (*State, error) {
 	return &State{fd, *t}, nil
 }
 
+// HiddenLineEnd ends a line after HideInput.
+const HiddenLineEnd = '\n'
+
 // HideInput stops the echo of the terminal.
 func (s *State) HideInput() error {
 	hidden := s.termios

@@ -1,9 +1,12 @@
 package main
 
-import "time"
+import (
+	"os"
+	"time"
+)
 
-// hiddenLineEnd is Enter: without line input, the console sends no line feed.
-const hiddenLineEnd = '\r'
+// notifyResume does nothing: Windows has no Ctrl-Z that stops a process.
+func notifyResume(chan<- os.Signal) {}
 
 // signalDelay is how long a signal can come after the end of the read that it ended.
 var signalDelay = time.Second

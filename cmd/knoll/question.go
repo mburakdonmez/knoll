@@ -109,7 +109,7 @@ func readHidden(in io.Reader) typed {
 		case n == 0 && err != nil:
 			return typed{line, err}
 		case n == 0:
-		case buf[0] == hiddenLineEnd:
+		case buf[0] == tty.HiddenLineEnd:
 			return typed{line, nil}
 		case buf[0] == '\r' || buf[0] == '\n':
 		case buf[0] == '\b': // the Windows console leaves this key to the reader
@@ -147,11 +147,19 @@ func readAnswer(ctx context.Context, cmd *cobra.Command, hidden bool) ([]byte, e
 	})()
 
 	terminal, err := tty.Save(cmd.InOrStdin())
+	resumed := make(chan os.Signal, 1)
 	if hidden {
+		notifyResume(resumed) // before the input is hidden, so that no resume is lost
+		defer signal.Stop(resumed)
 		if err == nil {
 			err = terminal.HideInput()
 		}
 		if err != nil {
+			s := signalWith(sig, nil) // on macOS, a signal ends HideInput of a background job
+			sayln(cmd.ErrOrStderr())
+			if s != nil {
+				return nil, signalError(s, "canceled")
+			}
 			return nil, err
 		}
 	}
@@ -166,10 +174,16 @@ func readAnswer(ctx context.Context, cmd *cobra.Command, hidden bool) ([]byte, e
 			r := lineReader(cmd)
 			go func() { got <- readTyped(r) }()
 		}
-		select {
-		case s = <-sig:
-		case a = <-got:
-			s = signalWith(sig, a.err)
+		for open := true; open; {
+			select {
+			case s = <-sig:
+				open = false
+			case a = <-got:
+				s = signalWith(sig, a.err)
+				open = false
+			case <-resumed: // the shell showed the input again
+				_ = terminal.HideInput() // when it stops this process again, the next resume repeats it
+			}
 		}
 	}
 	if hidden || s != nil {
@@ -205,7 +219,7 @@ func sudoError(ctx context.Context, err error) error {
 	switch {
 	case s == nil:
 	case errors.Is(err, roothelper.ErrQuestionEnded):
-		return signalError(s, "canceled")
+		return signalError(s, "canceled. Parts of the root helper can be there. To see if it answers, run: knoll root-helper status")
 	case errors.Is(err, roothelper.ErrEndedAfterSetup):
 		return signalError(s, "canceled, but sudo was successful: the root helper is set up")
 	}
