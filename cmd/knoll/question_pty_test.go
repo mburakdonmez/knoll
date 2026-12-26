@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +24,6 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
-	"github.com/mburakdonmez/knoll/internal/apiclient/apiclienttest"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
@@ -262,7 +263,14 @@ type changes struct {
 	url  string
 }
 
-func countChanges(t *testing.T, hub *apiclienttest.Hub) *changes {
+// countChanges gives a second address, in url, for the hub at hubURL.
+func countChanges(t *testing.T, hubURL string) *changes {
+	t.Helper()
+	target, err := url.Parse(hubURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }}
 	c := &changes{}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -270,7 +278,7 @@ func countChanges(t *testing.T, hub *apiclienttest.Hub) *changes {
 			c.list = append(c.list, r.Method+" "+r.URL.Path)
 			c.mu.Unlock()
 		}
-		hub.Server.Config.Handler.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(s.Close)
 	c.url = s.URL
@@ -289,39 +297,50 @@ func (c *changes) want(t *testing.T, want ...string) {
 // A signal at a question ends the command at once. Nothing changes, the terminal is as before, and the text that the
 // user typed without Enter does not go to the shell.
 func TestSignalAtAQuestion(t *testing.T) {
+	// Each command gives the URL of its hub, and its arguments. The last one is the flag for that URL.
+	onRelay := func(args func(session string) []string) func(*testing.T) (string, []string) {
+		return func(t *testing.T) (string, []string) {
+			hub := relay(t)
+			return hub.URL(), args(hub.Session("ann@example.com"))
+		}
+	}
 	for _, tc := range []struct {
 		name     string
-		hub      func(*testing.T) *apiclienttest.Hub
-		args     func(hub *apiclienttest.Hub, url string) []string
+		command  func(*testing.T) (hubURL string, args []string)
 		question string
 		hidden   bool
 	}{
-		{"confirm", newHub, func(hub *apiclienttest.Hub, url string) []string {
-			return []string{"den", "--url", url, "--token", hub.Token, "rm", "dev"}
+		{"confirm", func(t *testing.T) (string, []string) {
+			hub := newHub(t)
+			return hub.URL(), []string{"den", "rm", "dev", "--token", hub.Token, "--url"}
 		}, "[y/N] ", false},
-		{"node", multiNodeHub, func(hub *apiclienttest.Hub, url string) []string {
-			return []string{"den", "--url", url, "--token", hub.Token, "create", "--kind", "shell"}
+		{"node", func(t *testing.T) (string, []string) {
+			hub := multiNodeHub(t)
+			return hub.URL(), []string{"den", "create", "--kind", "shell", "--token", hub.Token, "--url"}
 		}, "Node [1-2]: ", false},
-		{"prompt", relay, func(_ *apiclienttest.Hub, url string) []string {
-			return []string{"login", "--relay", url, "--password"}
-		}, "Email: ", false},
-		{"typed name", relay, func(hub *apiclienttest.Hub, url string) []string {
-			return []string{"secret", "--url", url, "--token", hub.Session("ann@example.com"), "rm", "db"}
-		}, "to confirm: ", false},
-		{"password", relay, func(_ *apiclienttest.Hub, url string) []string {
-			return []string{"login", "--relay", url, "--password", "--email", "ann@example.com"}
-		}, "Password for ann@example.com: ", true},
-		{"secret value", relay, func(hub *apiclienttest.Hub, url string) []string {
-			return []string{"secret", "--url", url, "--token", hub.Session("ann@example.com"), "--team", "anns-team", "set", "db"}
-		}, "Value (hidden): ", true},
-		{"passphrase", relay, func(hub *apiclienttest.Hub, url string) []string {
-			return []string{"admin", "--url", url, "--token", hub.Session("ann@example.com"), "secrets", "unlock"}
-		}, "(hidden): ", true},
+		{"this machine or a team", func(t *testing.T) (string, []string) {
+			return newImportHub(t, false, "ops").url, []string{"den", "create", "--kind", "shell", "--url"}
+		}, "not usable now: sign in first\r\nNode [1-2]: ", false},
+		{"prompt", onRelay(func(string) []string {
+			return []string{"login", "--password", "--relay"}
+		}), "Email: ", false},
+		{"typed name", onRelay(func(session string) []string {
+			return []string{"secret", "rm", "db", "--token", session, "--url"}
+		}), "to confirm: ", false},
+		{"password", onRelay(func(string) []string {
+			return []string{"login", "--password", "--email", "ann@example.com", "--relay"}
+		}), "Password for ann@example.com: ", true},
+		{"secret value", onRelay(func(session string) []string {
+			return []string{"secret", "set", "db", "--team", "anns-team", "--token", session, "--url"}
+		}), "Value (hidden): ", true},
+		{"passphrase", onRelay(func(session string) []string {
+			return []string{"admin", "secrets", "unlock", "--token", session, "--url"}
+		}), "(hidden): ", true},
 	} {
 		start := func(t *testing.T) (*knollRun, *changes) {
-			hub := tc.hub(t)
-			seen := countChanges(t, hub)
-			k := startKnoll(t, nil, tc.args(hub, seen.url)...)
+			hubURL, args := tc.command(t)
+			seen := countChanges(t, hubURL)
+			k := startKnoll(t, nil, append(args, seen.url)...)
 			k.shows(tc.question)
 			if tc.hidden {
 				k.hidden()
@@ -356,7 +375,7 @@ func TestSignalAtAQuestion(t *testing.T) {
 // A paste can have Ctrl-C and an answer in one block. The answer never counts.
 func TestAnswerTogetherWithCtrlC(t *testing.T) {
 	hub := newHub(t)
-	seen := countChanges(t, hub)
+	seen := countChanges(t, hub.URL())
 	for range 10 {
 		k := startKnoll(t, nil, "den", "--url", seen.url, "--token", hub.Token, "rm", "dev")
 		k.shows("[y/N] ")
@@ -380,7 +399,7 @@ func TestAnswerTogetherWithCtrlC(t *testing.T) {
 func TestAnswersAtATerminal(t *testing.T) {
 	t.Run("no", func(t *testing.T) {
 		hub := newHub(t)
-		seen := countChanges(t, hub)
+		seen := countChanges(t, hub.URL())
 		for _, answer := range []string{"n\n", "\n", "\x04"} {
 			k := startKnoll(t, nil, "den", "--url", seen.url, "--token", hub.Token, "rm", "dev")
 			k.shows("[y/N] ")
@@ -439,7 +458,7 @@ func TestSignalAtTheCancelQuestion(t *testing.T) {
 				{ID: model.EngineBuiltin, Name: "Built-in (gVisor)", Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionCancel}},
 			})
 			hub.KeepEnginesBusy()
-			seen := countChanges(t, hub)
+			seen := countChanges(t, hub.URL())
 			k := startKnoll(t, nil, "runtime", "--url", seen.url, "--token", hub.Token, "install", "builtin")
 			k.shows("builtin: installing")
 			k.types(ctrlC)
