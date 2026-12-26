@@ -17,6 +17,7 @@ import (
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/backend/docker"
 	"github.com/mburakdonmez/knoll/internal/configfile"
+	"github.com/mburakdonmez/knoll/internal/engine"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
 )
@@ -641,6 +642,19 @@ func TestCheckAgainInASlowEngine(t *testing.T) {
 	}
 }
 
+// lateManager is a built-in engine whose ping gives no answer when late is set.
+type lateManager struct {
+	*fakeEngine
+	late atomic.Bool
+}
+
+func (m *lateManager) DockerHost(ctx context.Context) (string, error) {
+	if m.late.Load() {
+		return "", engine.ErrNoAnswer
+	}
+	return m.fakeEngine.DockerHost(ctx)
+}
+
 // The built-in engine is late, and its manager cannot say that it runs. Its card does not say "stopped".
 func TestSlowBuiltinIsNotStopped(t *testing.T) {
 	shortLimits(t, time.Minute)
@@ -653,17 +667,14 @@ func TestSlowBuiltinIsNotStopped(t *testing.T) {
 		}
 		return inner(host)
 	}
-	m := &silentManager{fakeEngine: &fakeEngine{status: model.EngineRunning}, silent: make(chan struct{})}
-	close(m.silent)
+	m := &lateManager{fakeEngine: &fakeEngine{status: model.EngineRunning}}
 	d.builtin = m
 	r := newEngineTestRunner(t, tempHome(t), d, Config{})
 	b := denIn(t, r, "far", model.EngineBuiltin)
+	m.late.Store(true)
 	m.fakeEngine.mu.Lock()
-	m.fakeEngine.status = model.EngineStopped // the ping gave no answer
+	m.fakeEngine.status = model.EngineStopped // what the manager shows then
 	m.fakeEngine.mu.Unlock()
-	r.engineMu.Lock()
-	r.deps.builtin = &silentManager{fakeEngine: m.fakeEngine, silent: make(chan struct{})}
-	r.engineMu.Unlock()
 	expireInfo(r)
 	if e := engineByID(t, mustEngines(t, r), model.EngineBuiltin); e.Status != model.EngineRunning {
 		t.Errorf("card %+v", e)

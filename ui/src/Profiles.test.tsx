@@ -486,7 +486,7 @@ describe('links', () => {
     fireEvent.change(within(del).getByRole('textbox'), { target: { value: 'x2' } })
     fireEvent.click(confirm)
     expect(await within(del).findByText(/link x2 has new dens/i)).toBeTruthy()
-    expect(await within(notice).findByText(/deletes 1 of its dens, when the engine that has their containers is in use, and keeps the others/)).toBeTruthy()
+    expect(await within(notice).findByText(/deletes 1 of its dens when the engine that has their containers is in use, and keeps the others/)).toBeTruthy()
     fireEvent.click(within(del).getByRole('button', { name: 'Delete the dens' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Dens without a link' })).toBeNull())
     expect(sent).toEqual(['c', 'c,d'])
