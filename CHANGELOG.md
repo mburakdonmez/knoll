@@ -75,6 +75,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - UI: the controls of the top bar do not cover each other and do not leave the screen, from 320 px, also with an update, with jobs and with long names. On a phone screen they go to a second line when they do not fit. The same applies to the relay UI, where the name of the current team stays readable. A click on the update button, or a link to **Shared with**, shows that part below the bar (#56).
 - UI: a long den name in the title of a dialog breaks, so it does not make the dialog scroll sideways on a phone screen. In **Add an entrance**, the route options, the direction of a den entrance and the choices of **Who can use it** also fit the screen (#68).
 - UI: the **Ports** tab shows the full address of a relay port on a phone screen. A route at its limit shows a part of its address, and its **Open** button works. Before, the state of the entrance could leave no room for the address and cover **Open**. Now the state goes to the next line when both do not fit on one line (#68).
+- A den that you delete while Knoll creates it does not come back. Before, the runtime could make the container after the delete, and the den was in the list again as `stopped` after the next start of Knoll. Knoll now removes such a container and its volume, also after a restart. The same applies to a clone, an import and a temporary den (#120).
 
 ## [0.3.2] - 2026-12-25
 

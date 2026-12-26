@@ -104,7 +104,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + engineEndpointSchema + forgottenSchema); err != nil {
+	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + engineEndpointSchema + forgottenSchema + lateSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}

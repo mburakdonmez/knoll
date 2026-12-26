@@ -673,7 +673,7 @@ func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Recor
 			return err
 		}
 	}
-	if err := be.RemoveVolumes(ctx, map[string]string{backend.LabelNode: r.nodeID, backend.LabelDen: id}); err != nil {
+	if err := be.RemoveVolumes(ctx, r.volumeLabels(id)); err != nil {
 		return err
 	}
 	// Another engine at the same endpoint has no such volume and says nothing. Then the record stays for the next delete.
@@ -688,7 +688,7 @@ func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Recor
 		removeImage(ctx, r, be, rec.ContainerImage)
 	}
 	r.closePortConns(id, 0, "", "", ReasonStopped)
-	if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := r.deleteRecord(ctx, rec, len(conts) > 0); err != nil {
 		return err
 	}
 	r.entrancesDenDeleted(id)

@@ -110,6 +110,7 @@ type Runner struct {
 	inputs    map[string]*inputLock // see lockInput
 	started   map[string]time.Time  // container -> last start (see startedBefore)
 	gone      map[string]goneDen    // dens deleted when they stopped, for goneKeep (see deleteStopped)
+	late      chan struct{}         // wakes watchLate
 	now       func() time.Time
 	vnc       map[string]int // den -> open VNC connections (see openVNC)
 	sessions  sessions       // open terminals and VNC connections of each den (see closeSessions)
@@ -208,7 +209,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		cloneMu: make(chan struct{}, 1),
 		conns:   map[string]*engineConn{},
 		jobs:    cfg.Jobs,
-		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, now: time.Now,
+		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, late: make(chan struct{}, 1), now: time.Now,
 		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{}, resumed: make(chan struct{}),
 		vnc: map[string]int{}, sessions: sessions{}, inputs: map[string]*inputLock{}, metrics: newMetrics(),
 	}
@@ -239,6 +240,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 	r.loadEntrances(ctx)
 	r.watchEntrances()
 	r.watchDeleteOnStop()
+	r.watchLate()
 	if !cfg.MetricsOff {
 		r.startMetrics()
 	}

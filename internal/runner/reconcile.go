@@ -151,6 +151,13 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 			recs = append(recs, rec)
 		}
 	}
+	late, err := r.store.LateContainers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range late {
+		known[c.ID] = true // watchLate removes its container
+	}
 	conts, err := ask(ctx, limit, func(ctx context.Context) ([]backend.Container, error) {
 		return provenList(ctx, be, identity, r.nodeLabels())
 	})
@@ -188,7 +195,7 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 	r.scheduleSecretSweep(be, running)
 	for _, c := range adopt {
 		if known[c.Labels[backend.LabelDen]] {
-			continue // a den of another engine with the same id
+			continue // a den of another engine with the same id, or a deleted den
 		}
 		if err := r.adopt(ctx, be, c, engine, identity); isSilent(err) {
 			if _, err := ask(ctx, limit, be.Info); err != nil {

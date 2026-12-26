@@ -348,7 +348,7 @@ func (b *Backend) Create(ctx context.Context, spec backend.Spec) (string, error)
 	}
 	res, err := b.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Name: spec.Name, Config: cfg, HostConfig: hc})
 	if err != nil {
-		return "", mapErr(err)
+		return "", createErr(err)
 	}
 	for _, w := range res.Warnings {
 		slog.Warn("docker create", "container", spec.Name, "warning", w)
@@ -548,6 +548,26 @@ func envMap(list []string) map[string]string {
 }
 
 // mapErr wraps engine errors into the backend sentinels, keeping the message.
+// createErr is mapErr for a create call: an error without an answer of the engine wraps backend.ErrUnavailable. This is
+// also an answer that ends in the middle, and a 503.
+func createErr(err error) error {
+	if mapped := mapErr(err); errors.Is(mapped, backend.ErrUnavailable) || refused(err) {
+		return mapped
+	}
+	return fmt.Errorf("%w: %w", backend.ErrUnavailable, err)
+}
+
+// refused reports whether err is a status of the engine that says that it does not do the call.
+func refused(err error) bool {
+	for _, is := range []func(error) bool{cerrdefs.IsInvalidArgument, cerrdefs.IsUnauthorized, cerrdefs.IsPermissionDenied, cerrdefs.IsNotFound,
+		cerrdefs.IsConflict, cerrdefs.IsInternal, cerrdefs.IsNotImplemented, cerrdefs.IsResourceExhausted} {
+		if is(err) {
+			return true
+		}
+	}
+	return false
+}
+
 func mapErr(err error) error {
 	switch {
 	case err == nil:

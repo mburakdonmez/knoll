@@ -637,8 +637,11 @@ func (r *Runner) answered(l *engineLook, c *engineConn, be backend.Backend, info
 	if connected {
 		r.engineConnected(e)
 	}
-	if (first || connected || switched || wasDown) && r.cfg.EngineBack != nil {
-		r.cfg.EngineBack()
+	if first || connected || switched || wasDown {
+		r.lateSoon()
+		if r.cfg.EngineBack != nil {
+			r.cfg.EngineBack()
+		}
 	}
 	return e, nil
 }

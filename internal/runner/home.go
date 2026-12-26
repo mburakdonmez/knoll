@@ -139,7 +139,11 @@ func (r *Runner) createContainer(ctx context.Context, be backend.Backend, rec *s
 	}
 	id, err := be.Create(ctx, spec)
 	if err != nil {
-		// After a cancel, ctx ends this list too: the engine can still finish the call, so a list proves nothing.
+		// Only an answer of the engine proves that no container comes. After a cancel or a lost connection the engine can
+		// still finish the call, so a list proves nothing.
+		if errors.Is(err, backend.ErrUnavailable) || ctx.Err() != nil {
+			return fmt.Errorf("create container: %w", err)
+		}
 		if conts, lerr := provenList(ctx, be, info.Identity, r.denLabels(rec.ID)); lerr == nil && len(conts) == 0 && ctx.Err() == nil {
 			r.saveNoHome(ctx, rec)
 		}

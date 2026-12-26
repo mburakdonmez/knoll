@@ -286,7 +286,7 @@ func (r *Runner) removePartialClone(ctx context.Context, be backend.Backend, id 
 			return fmt.Errorf("remove the clone container: %w", err)
 		}
 	}
-	if err := be.RemoveVolumes(ctx, map[string]string{backend.LabelNode: r.nodeID, backend.LabelDen: id}); err != nil {
+	if err := be.RemoveVolumes(ctx, r.volumeLabels(id)); err != nil {
 		return err
 	}
 	rec, err := r.store.Get(ctx, id)
@@ -298,7 +298,7 @@ func (r *Runner) removePartialClone(ctx context.Context, be backend.Backend, id 
 	if rec.ContainerImage != "" {
 		removeImage(ctx, r, be, rec.ContainerImage)
 	}
-	if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := r.deleteRecord(ctx, rec, len(conts) > 0); err != nil {
 		return err
 	}
 	r.entrancesDenDeleted(id)

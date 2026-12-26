@@ -27,13 +27,18 @@ func (s *Store) Forget(ctx context.Context, id string) error {
 		id, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return err
 	}
+	// Such a den can come back. It has a row here only when an older Knoll found its container.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM late_containers WHERE id=?`, id); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-// Forgotten reports whether a user removed den id from Knoll only.
+// Forgotten reports whether a container of den id can still come although the den has no record: a user removed the den
+// from Knoll only, or deleted it during the create call (DeleteLate). Then no new den can have the id.
 func (s *Store) Forgotten(ctx context.Context, id string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM forgotten_dens WHERE id=?`, id).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM forgotten_dens WHERE id=?1) + (SELECT COUNT(*) FROM late_containers WHERE id=?1)`, id).Scan(&n)
 	return n > 0, err
 }
 
