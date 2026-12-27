@@ -43,6 +43,7 @@ func startServer(ctx context.Context, cfg config, windows launch.WindowHandlers,
 		return nil, nil, err
 	}
 	slog.Warn("server did not start; using the Knoll server that already runs", "url", running.Base(), "start_err", err)
-	hub, err = launch.ServeFront(ctx, running, windows)
+	// The front keeps its port until the process ends: the windows close after ctx, and they still send the token.
+	hub, err = launch.ServeFront(context.WithoutCancel(ctx), running, windows)
 	return hub, nil, err
 }
