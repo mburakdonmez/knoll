@@ -172,10 +172,8 @@ func insert(ctx context.Context, ex execer, r Record) error {
 	return err
 }
 
-// Update replaces every field of an existing den. It is for a den that Knoll creates: later, a narrow write (SetState,
-// SetContainer, SetDeleteOnStop and so on) undoes no other change. It leaves out last_active_at:
-// only Insert and Touch write that, so an Update with an older copy of the
-// record never moves it back.
+// Update replaces every field of an existing den but last_active_at. A copy of the record that is older undoes other
+// changes, so the runner uses the narrow writes (SetState, SetCreated and so on). Only tests use Update.
 func (s *Store) Update(ctx context.Context, r Record) error {
 	args, err := values(r)
 	if err != nil {
@@ -196,6 +194,11 @@ func (s *Store) Update(ctx context.Context, r Record) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, r.ID)
 	}
 	return nil
+}
+
+// SetCreated changes only what the creation of a den finds out: its container, the image of the container, and Managed.
+func (s *Store) SetCreated(ctx context.Context, r Record) error {
+	return s.setOne(ctx, r.ID, `UPDATE dens SET container_id=?, container_image=?, managed=? WHERE id=?`, r.ContainerID, r.ContainerImage, r.Managed, r.ID)
 }
 
 // SetState changes only the state and error of a den.
@@ -223,8 +226,7 @@ func (s *Store) SetHomeEngine(ctx context.Context, id, identity string) error {
 	return err
 }
 
-// SetDeleteOnStop changes only delete_on_stop of a den. It needs no lock of the den: each other write to a den that is
-// not new changes other columns.
+// SetDeleteOnStop changes only delete_on_stop of a den. It needs no lock of the den: each other write changes other columns.
 func (s *Store) SetDeleteOnStop(ctx context.Context, id string, on bool) error {
 	return s.setOne(ctx, id, `UPDATE dens SET delete_on_stop=? WHERE id=?`, on, id)
 }

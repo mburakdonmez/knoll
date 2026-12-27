@@ -183,6 +183,9 @@ func (r *Runner) sweepStopped(ctx context.Context, be backend.Backend, cands []s
 // deleteIfStopped reads the den again under its lock and deletes it
 // when it has DeleteOnStop and its container does not run.
 func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id string) bool {
+	if r.denLock(id).startOpen() {
+		return false // the engine still starts it: a time limit of Knoll is no proof that it does not run
+	}
 	rec, err := r.store.Get(ctx, id)
 	if err != nil || !rec.DeleteOnStop || rec.State == model.StateCreating {
 		return false

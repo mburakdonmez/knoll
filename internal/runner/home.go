@@ -150,7 +150,7 @@ func (r *Runner) createContainer(ctx context.Context, be backend.Backend, rec *s
 		return fmt.Errorf("create container: %w", err)
 	}
 	rec.ContainerID = id
-	return r.store.Update(ctx, *rec)
+	return r.store.SetCreated(ctx, *rec)
 }
 
 // saveNoHome stores that no engine has a container of rec.

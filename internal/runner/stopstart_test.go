@@ -47,8 +47,8 @@ func (e *stepEngine) pause(step string) (in chan struct{}, open func()) {
 	return e.in, sync.OnceFunc(func() { close(gate) })
 }
 
-// reach returns the gate of step, or nil when the engine does not stop there.
-func (e *stepEngine) reach(step string) chan struct{} {
+// reach returns the gate of step, or nil when the engine does not stop there. It runs first before the test knows.
+func (e *stepEngine) reach(step string, first ...func()) chan struct{} {
 	e.smu.Lock()
 	defer e.smu.Unlock()
 	if e.at != step {
@@ -59,6 +59,9 @@ func (e *stepEngine) reach(step string) chan struct{} {
 		return nil
 	default:
 	}
+	for _, f := range first {
+		f()
+	}
 	select {
 	case e.in <- struct{}{}:
 	default:
@@ -68,7 +71,7 @@ func (e *stepEngine) reach(step string) chan struct{} {
 
 // finishes runs call at the end of step, also when the client goes away before that.
 func (e *stepEngine) finishes(ctx context.Context, step string, call func() error) error {
-	gate := e.reach(step)
+	gate := e.reach(step, func() { e.late.Add(1) })
 	if gate == nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -76,7 +79,6 @@ func (e *stepEngine) finishes(ctx context.Context, step string, call func() erro
 		return call()
 	}
 	done := make(chan error, 1)
-	e.late.Add(1)
 	go func() {
 		defer e.late.Done()
 		<-gate
@@ -117,6 +119,17 @@ func (e *stepEngine) Stop(ctx context.Context, id string, grace time.Duration) e
 	return e.finishes(ctx, "stop", func() error { return e.fakeBackend.Stop(context.Background(), id, grace) })
 }
 
+func (e *stepEngine) SetRestart(ctx context.Context, id string, on bool) error {
+	return e.finishes(ctx, "setting", func() error { return e.fakeBackend.SetRestart(context.Background(), id, on) })
+}
+
+func (e *stepEngine) Inspect(ctx context.Context, id string) (backend.Container, error) {
+	if err := waitCall(ctx, e.reach("inspect")); err != nil {
+		return backend.Container{}, err
+	}
+	return e.fakeBackend.Inspect(ctx, id)
+}
+
 func (e *stepEngine) List(ctx context.Context, labels map[string]string) ([]backend.Container, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -148,7 +161,14 @@ func (e *stepEngine) Exec(ctx context.Context, id string, o backend.ExecOptions)
 		if err := waitCall(ctx, e.reach("injection")); err != nil {
 			return backend.ExecResult{}, err
 		}
+	case len(o.Cmd) > 2 && o.Cmd[2] == secretsWrite:
+		if err := waitCall(ctx, e.reach("write")); err != nil {
+			return backend.ExecResult{}, err
+		}
 	case len(o.Cmd) > 2 && o.Cmd[2] == secretUseSweep && o.Cmd[len(o.Cmd)-1] == "0":
+		if err := waitCall(ctx, e.reach("sweep")); err != nil {
+			return backend.ExecResult{}, err
+		}
 		e.smu.Lock()
 		delete(e.disk, o.Cmd[4])
 		e.smu.Unlock()
@@ -236,7 +256,7 @@ func waitsForLock(t *testing.T, r *Runner, id string) {
 		l := r.denLock(id)
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		return l.endedLocked() != nil
+		return len(l.waits) > 0
 	})
 }
 
@@ -619,7 +639,8 @@ func TestStopWhoseCallerGoesAway(t *testing.T) {
 					within(t, "the stop of the container", in)
 				}
 				cancel()
-				if err := within(t, by, byEnd); !errors.Is(err, context.Canceled) {
+				// A call that ended the start did something: it gets an entry in the activity log.
+				if err := within(t, by, byEnd); SkipEvent(err) != (step == "start") || step == "injection" && !strings.Contains(err.Error(), "the "+by+" ended a start") {
 					t.Fatalf("%s: %v", by, err)
 				}
 				open()

@@ -1078,8 +1078,8 @@ func TestStopOfAStoppedDenAsksTheEngine(t *testing.T) {
 	}
 }
 
-// The restart does not delete the den itself after its limit: an engine that hangs would hold the lock. The
-// sweep that deletes it must know the reason.
+// The restart does not delete the den itself after its limit: an engine that hangs would hold the lock, and it can still
+// start the container. The sweep that deletes it after the end of the start call must know the reason.
 func TestRestartLimitKeepsTheReasonOfTheDelete(t *testing.T) {
 	for during, want := range map[string][]string{"start": {"stop"}, "injection": {"stop", "start", "stop"}} {
 		for _, state := range []model.DenState{model.StateError, model.StateRunning} {
@@ -1110,6 +1110,13 @@ func TestRestartLimitKeepsTheReasonOfTheDelete(t *testing.T) {
 				}
 				wantCalls(t, f, want...)
 				r.sweepDeleteOnStop(context.Background())
+				if during == "start" {
+					getDen(t, r, b.ID)
+					close(f.startBlock)
+					waitFor(t, "the end of the start call", func() bool { return !r.denLock(b.ID).startOpen() })
+					f.exit(b.ID)
+					waitFor(t, "the delete", func() bool { r.sweepDeleteOnStop(context.Background()); return isGone(r, b.ID) })
+				}
 				wantGone(t, r, f, b.ID, reason)
 				r.act.Flush()
 				page, err := r.act.Query(context.Background(), b.ID, activity.Query{Groups: []string{model.ActivityGroupLifecycle}})

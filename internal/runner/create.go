@@ -362,7 +362,7 @@ func (r *Runner) provisionSteps(ctx context.Context, be backend.Backend, rec *st
 	}
 	if !rec.Managed && hasKnollUser(ctx, be, rec.ContainerID) {
 		rec.Managed = true
-		return r.store.Update(ctx, *rec)
+		return r.store.SetCreated(ctx, *rec)
 	}
 	return nil
 }

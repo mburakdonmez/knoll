@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -234,6 +235,57 @@ func TestKeepDuringAStop(t *testing.T) {
 		t.Fatalf("stop: %+v, %v", got, err)
 	}
 	e.wantKept(t, r, b.ID)
+}
+
+// A den that is kept already has nothing to change, so the call does not wait for a start.
+func TestSecondKeepDoesNotWait(t *testing.T) {
+	noSweep(t)
+	e := newStepEngine()
+	r := e.runner(t, tempHome(t))
+	b := e.stepDen(t, r, "restart", true, false)
+	if err := keepDen(r, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	defer r.lock(b.ID)()
+	off := false
+	if err := within(t, "the second keep", async(func() error {
+		den, changed, err := r.Update(linkedCtx(), b.ID, model.UpdateDenRequest{DeleteOnStop: &off})
+		if err == nil && (changed || den.DeleteOnStop) {
+			err = fmt.Errorf("changed %v, delete_on_stop %v", changed, den.DeleteOnStop)
+		}
+		return err
+	})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The caller goes away while the engine changes the restart policy. The policy and the setting still agree.
+func TestSettingWhoseCallerGoesAway(t *testing.T) {
+	noSweep(t)
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("on %v", on), func(t *testing.T) {
+			e := newStepEngine()
+			r := e.runner(t, tempHome(t))
+			b := e.stepDen(t, r, "restart", !on, false)
+			in, open := e.pause("setting")
+			defer open()
+			ctx, cancel := context.WithCancel(linkedCtx())
+			end := async(func() error {
+				_, _, err := r.Update(ctx, b.ID, model.UpdateDenRequest{DeleteOnStop: &on})
+				return err
+			})
+			within(t, "the change in the engine", in)
+			cancel()
+			time.Sleep(20 * time.Millisecond) // the old code ended the call here
+			open()
+			_ = within(t, "the change", end)
+			e.late.Wait()
+			c := denContainer(e.fakeBackend, b.ID)
+			if rec := stored(t, r, b.ID); rec.DeleteOnStop != on || c.restart == on {
+				t.Fatalf("delete_on_stop %v, the engine starts the container again: %v", rec.DeleteOnStop, c.restart)
+			}
+		})
+	}
 }
 
 // A change of the secrets that read the den before the keep does not turn the setting on again.

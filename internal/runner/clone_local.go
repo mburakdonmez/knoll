@@ -110,7 +110,7 @@ func (r *Runner) cloneLocalSteps(ctx context.Context, clone store.Record, p clon
 	if !sameEngine {
 		if d.CommitRef != "" {
 			clone.ContainerImage = d.CommitRef
-			if err := r.store.Update(ctx, clone); err != nil {
+			if err := r.store.SetCreated(ctx, clone); err != nil {
 				return err
 			}
 			if err := steps.run("image", func() error {
@@ -210,6 +210,7 @@ func (r *Runner) snapshotSource(ctx context.Context, clone store.Record, run *cl
 	r.mu.Lock()
 	r.snapshotting[src.ID] = cloneSnap{job: run.job, clone: clone.ID, live: !stopCopy, export: run.export}
 	r.mu.Unlock()
+	r.denLock(src.ID).refuseStops(r.notSnapshotting(src.ID, true))
 	defer func() {
 		r.mu.Lock()
 		delete(r.snapshotting, src.ID)
@@ -403,7 +404,10 @@ func (r *Runner) startClone(ctx context.Context, be backend.Backend, clone *stor
 		clone.Managed = true
 	}
 	clone.State, clone.Error = model.StateRunning, ""
-	if err := r.store.Update(ctx, *clone); err != nil {
+	if err := r.store.SetCreated(ctx, *clone); err != nil {
+		return err
+	}
+	if err := r.store.SetState(ctx, clone.ID, clone.State, ""); err != nil {
 		return err
 	}
 	r.touch(clone.ID)

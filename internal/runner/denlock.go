@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mburakdonmez/knoll/internal/store"
 )
 
 // denLock puts the work on one den in order. The callers get the lock in the order of their calls.
@@ -20,15 +22,15 @@ type denLock struct {
 	setting chan struct{} // has a value while somebody changes delete_on_stop (setDeleteOnStop)
 
 	mu       sync.Mutex
-	waits    map[string]int                        // "stop" and "delete": the calls that wait for the lock (lockToStop)
+	waits    map[*stopWaiter]struct{}              // the stops and deletes that wait for the lock (lockToStop)
 	ends     map[*context.CancelCauseFunc]struct{} // the contexts of untilStop
-	now      string                                // the step of a start or restart that runs now, "" for none
+	now      string                                // the engine call of a start or restart that runs now, "" for none
 	open     chan struct{}                         // the last start call to the engine, closed at its end (startContainer)
 	deleting bool                                  // the holder deletes the den because of its DeleteOnStop (claimDelete)
 }
 
 func newDenLock() *denLock {
-	return &denLock{held: make(chan struct{}, 1), setting: make(chan struct{}, 1), waits: map[string]int{}, ends: map[*context.CancelCauseFunc]struct{}{}}
+	return &denLock{held: make(chan struct{}, 1), setting: make(chan struct{}, 1), waits: map[*stopWaiter]struct{}{}, ends: map[*context.CancelCauseFunc]struct{}{}}
 }
 
 func (l *denLock) unlock() {
@@ -36,9 +38,19 @@ func (l *denLock) unlock() {
 	<-l.held
 }
 
-// stopWait is how long a stop or a delete waits for a step of a start or restart that it cannot end. It is longer than
-// stopGrace. Tests make it shorter.
+// stopWait is how long a stop or a delete waits for an engine call of a start or restart that it cannot end. It is longer
+// than stopGrace. Tests make it shorter.
 var stopWait = 17 * time.Second
+
+// stopWaiter is a stop or a delete (by) that waits for the lock.
+type stopWaiter struct {
+	by    string
+	end   context.CancelCauseFunc // ends the wait with the error of the call
+	limit time.Duration           // of the wait for an engine call of a start or restart, 0: the call waits for all work
+	late  func(what string) error // the error after limit
+	timer *time.Timer             // runs while the engine call does
+	ended bool                    // it ended a start or other work
+}
 
 // endedError ends the start or restart of a den because of a stop or a delete.
 type endedError struct{ by string }
@@ -58,29 +70,64 @@ func endedBy(ctx context.Context) error {
 	return nil
 }
 
-// endedLocked is the error of a start or restart while a stop or a delete waits. Callers hold l.mu.
+// endedLocked ends a start or restart when a stop or a delete waits: then it returns the error. Callers hold l.mu.
 func (l *denLock) endedLocked() error {
-	for _, by := range []string{"delete", "stop"} {
-		if l.waits[by] > 0 {
-			return &endedError{by}
+	var first *stopWaiter
+	for w := range l.waits {
+		if first == nil || w.by == "delete" {
+			first = w
 		}
 	}
-	return nil
+	if first == nil {
+		return nil
+	}
+	first.ended = true
+	return &endedError{first.by}
 }
 
-// stopComes tells that a stop or a delete (by) waits for the lock, until gone. It ends each start and restart that holds
-// the lock or waits for it, also one that comes later.
-func (l *denLock) stopComes(by string) (gone func()) {
+// stopComes tells that w waits for the lock, until gone. It ends each start and restart that holds the lock or waits for
+// it, also one that comes later.
+func (l *denLock) stopComes(w *stopWaiter) (gone func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.waits[by]++
+	l.waits[w] = struct{}{}
 	for end := range l.ends {
-		(*end)(&endedError{by})
+		(*end)(&endedError{w.by})
+		delete(l.ends, end)
+		w.ended = true
 	}
+	l.timeLocked(w)
 	return func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		l.waits[by]--
+		delete(l.waits, w)
+		if w.timer != nil {
+			w.timer.Stop()
+		}
+	}
+}
+
+// timeLocked starts the limit of w when an engine call of a start or restart runs, and stops it when none runs. Callers
+// hold l.mu.
+func (l *denLock) timeLocked(w *stopWaiter) {
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+	if what := l.now; what != "" && w.limit > 0 {
+		w.timer = time.AfterFunc(w.limit, func() { w.end(w.late(what)) })
+	}
+}
+
+// refuseStops ends the wait of each stop and delete with err: the holder of the lock copies the den. A delete of a removed
+// link (no limit) waits, because nobody tries it again.
+func (l *denLock) refuseStops(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for w := range l.waits {
+		if w.limit > 0 {
+			w.end(err)
+		}
 	}
 }
 
@@ -102,7 +149,7 @@ func (l *denLock) untilStop(ctx context.Context) (context.Context, context.Cance
 	}
 }
 
-// step runs a step of a start or restart that must not end early: the engine can finish its call after a cancel. It does
+// step runs an engine call of a start or restart that must not end early: the engine can finish it after a cancel. It does
 // not begin while a stop or a delete waits. what completes "a start or restart that ... now".
 func (l *denLock) step(what string, fn func() error) error {
 	l.mu.Lock()
@@ -120,27 +167,35 @@ func (l *denLock) setStep(what string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.now = what
+	for w := range l.waits {
+		l.timeLocked(w)
+	}
 }
 
-func (l *denLock) stepNow() string {
+// startOpen reports whether the engine did not end the last start call yet. A call that Knoll gave up can still start the
+// container.
+func (l *denLock) startOpen() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.now
+	if l.open == nil {
+		return false
+	}
+	select {
+	case <-l.open:
+		return false
+	default:
+		return true
+	}
 }
 
-// startEnds waits until the engine ended the last start call. A call that Knoll gave up can still start the container.
+// startEnds waits until the engine ended the last start call, see startOpen.
 func (l *denLock) startEnds(ctx context.Context) error {
+	if !l.startOpen() {
+		return nil
+	}
 	l.mu.Lock()
 	open := l.open
 	l.mu.Unlock()
-	if open == nil {
-		return nil
-	}
-	select {
-	case <-open:
-		return nil
-	default:
-	}
 	select {
 	case <-open:
 		return nil
@@ -172,7 +227,7 @@ func (r *Runner) lock(id string) func() {
 // lockFor is lock for a caller that can go away: then it does not get the lock. The wait also ends when the runner closes.
 func (r *Runner) lockFor(ctx context.Context, id string) (func(), error) {
 	l := r.denLock(id)
-	if err := r.take(ctx, l, nil); err != nil {
+	if err := r.take(ctx, l); err != nil {
 		return nil, err
 	}
 	l.changes.Store(true)
@@ -183,16 +238,14 @@ func (r *Runner) lockFor(ctx context.Context, id string) (func(), error) {
 // true state meanwhile: the holder must not write a state that it read before (see store.SetRunningError).
 func (r *Runner) lockQuiet(ctx context.Context, id string) (func(), error) {
 	l := r.denLock(id)
-	if err := r.take(ctx, l, nil); err != nil {
+	if err := r.take(ctx, l); err != nil {
 		return nil, err
 	}
 	return l.unlock, nil
 }
 
-var errStopWait = errors.New("the wait for the lock of a den took too long")
-
-// take takes l, or gives an error when ctx or the runner ends, or errStopWait when limit comes.
-func (r *Runner) take(ctx context.Context, l *denLock, limit <-chan time.Time) error {
+// take takes l, or gives an error when ctx or the runner ends.
+func (r *Runner) take(ctx context.Context, l *denLock) error {
 	select {
 	case l.held <- struct{}{}:
 		if ctx.Err() != nil || r.ctx.Err() != nil {
@@ -202,8 +255,6 @@ func (r *Runner) take(ctx context.Context, l *denLock, limit <-chan time.Time) e
 		return nil
 	case <-ctx.Done():
 	case <-r.ctx.Done():
-	case <-limit:
-		return errStopWait
 	}
 	if r.ctx.Err() != nil {
 		return errClosing
@@ -215,7 +266,7 @@ func (r *Runner) take(ctx context.Context, l *denLock, limit <-chan time.Time) e
 func (r *Runner) tryLock(id string) (func(), bool) {
 	l := r.denLock(id)
 	l.mu.Lock()
-	waits := l.endedLocked() != nil
+	waits := len(l.waits) > 0
 	l.mu.Unlock()
 	if waits || !l.try() {
 		return nil, false
@@ -233,43 +284,40 @@ func (l *denLock) try() bool {
 	}
 }
 
-// lockToStop is lockFor for a stop or a delete (by). It ends a start or restart of the den. Before that, refuse makes the
-// checks that refuse the call: a refused call ends nothing. The wait for a step of a start or restart that cannot end
-// early has a limit (0: none), and the wait for other work has none.
-func (r *Runner) lockToStop(ctx context.Context, id, by string, limit time.Duration, refuse func() error) (func(), error) {
-	l := r.denLock(id)
+// lockToStop is lockFor for a stop or a delete (by) of den rec that ends a start or restart, after refuse. limit is for an
+// engine call that cannot end early (0: none). ended: the call ended a start or other work, see callerLeft.
+func (r *Runner) lockToStop(ctx context.Context, rec store.Record, by string, limit time.Duration, refuse func() error) (unlock func(), ended bool, err error) {
+	l := r.denLock(rec.ID)
 	if l.try() {
-		return l.unlock, nil
+		return l.unlock, false, nil
 	}
 	if err := refuse(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	defer l.stopComes(by)()
-	var late <-chan time.Time
-	if limit > 0 {
-		t := time.NewTimer(limit)
-		defer t.Stop()
-		late = t.C
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	w := &stopWaiter{by: by, end: end, limit: limit, late: func(what string) error {
+		return conflict("The %s of den %s waits for a start or restart that %s now. The runtime did not end this step in %s, so the %s ended. Try again.",
+			by, rec.Name, what, limit, by)
+	}}
+	gone := l.stopComes(w)
+	if copies := r.notSnapshotting(rec.ID, true); copies != nil { // the copy began after refuse
+		l.refuseStops(copies)
 	}
-	err := r.take(ctx, l, late)
-	if err == errStopWait {
-		if what := l.stepNow(); what != "" {
-			return nil, conflict("The %s of den %s waits for a start or restart that %s now. The runtime did not end this step in %s, so the %s ended. Try again.",
-				by, r.denName(id), what, limit, by)
-		}
-		err = r.take(ctx, l, nil) // no step of a start holds the lock, and no start can get it now
-	}
+	err = r.take(ctx, l)
+	gone()
 	if err != nil {
-		return nil, err
+		return nil, w.ended, err
 	}
 	l.changes.Store(true)
-	return l.unlock, nil
+	return l.unlock, w.ended, nil
 }
 
-// denName is the name of den id for a text, or the id when the den is gone.
-func (r *Runner) denName(id string) string {
-	if rec, err := r.store.Get(r.ctx, id); err == nil {
-		return rec.Name
+// callerLeft is err of a stop or a delete (by) of a den. When its caller went away after the call ended a start, the call
+// did something: this error says so, and the activity log gets an entry (SkipEvent).
+func callerLeft(by, name string, ended bool, err error) error {
+	if !ended || !errors.Is(err, context.Canceled) {
+		return err
 	}
-	return id
+	return conflict("The caller of the %s of den %s went away. Before that, the %s ended a start or other work of Knoll on the den.", by, name, by)
 }
