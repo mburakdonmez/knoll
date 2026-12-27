@@ -102,11 +102,17 @@ type Updater struct {
 	written time.Time
 	from    Version
 	to      Version
-	backup  string // the kept copy of the old version; "" when none
-	changed bool   // the install touched the old version
-	app     string // cask: where brew put the new app
-	started bool   // the new app was started
-	rate    rate   // the speed of the download step
+	disk    Version // the version of the files on the disk before the run
+	backup  string  // their copy; "" when none
+	// back is the version that takes over when the new one does not start, and backFile its file ("": backup). It is to
+	// when no other version is there.
+	back     Version
+	backFile string
+	alone    bool   // the new version did not answer, and no other version is there
+	changed  bool   // the install touched the old version
+	app      string // cask: where brew put the new app
+	started  bool   // the new app was started
+	rate     rate   // the speed of the download step
 	// unitsRestarted: the system services of a system install restarted on the new version.
 	unitsRestarted bool
 	// restartAsked: the server was asked to restart into the new version (StartServer).
@@ -165,6 +171,9 @@ func runSteps(r RunRequest) []model.ProgressStep {
 		add(StepInstall, "Run the setup of v"+r.To, 40)
 	default:
 		add(StepInstall, "Install v"+r.To, 20)
+	}
+	if r.Installed {
+		steps = slices.DeleteFunc(steps, func(s model.ProgressStep) bool { return s.ID != StepBackup })
 	}
 	add(StepVerify, "Check v"+r.To, 10)
 	if r.Kind == KindBrewCask {
@@ -429,6 +438,8 @@ func (u *Updater) Run(ctx context.Context) error {
 	}
 	r.fill()
 	u.Req = r
+	u.findWayBack()
+	r = u.Req
 	u.f = *NewRunFile(r, u.Sys.Now())
 	u.f.UpdaterPID, u.f.UpdaterVersion = os.Getpid(), u.Version
 	if testMark != nil && testMark() {
@@ -437,8 +448,8 @@ func (u *Updater) Run(ctx context.Context) error {
 		}
 		u.f.Run.Progress.Step = u.f.Run.Progress.Steps[0].Label
 	}
-	u.write(true)
 	u.Log.Info("update run", "id", r.ID, "from", r.From, "to", r.To, "kind", r.Kind, "start", r.Start, "updater", u.Version)
+	u.write(true)
 	if r.Fallback != "" {
 		u.note("The updater of v%s does not run (%s): the updater of this installation (%s) runs", r.To, r.Fallback, u.Version)
 	}
@@ -488,14 +499,35 @@ func (u *Updater) run(ctx context.Context) error {
 		u.end(StepWait, model.StepDone)
 	}
 	if hasBackup(r) {
+		saved := u.disk
+		if r.Installed {
+			saved = u.back
+		}
+		u.mu.Lock()
+		u.f.Run.Progress.Steps[u.stepIndex(StepBackup)].Label = "Save a copy of v" + saved.String()
+		u.mu.Unlock()
 		u.begin(StepBackup, -1)
 		if err := u.saveBackup(ctx); err != nil {
 			u.end(StepBackup, model.StepFailed)
-			return fmt.Errorf("save a copy of v%s: %w", r.From, err)
+			return fmt.Errorf("save a copy of v%s: %w", saved, err)
 		}
 		u.end(StepBackup, model.StepDone)
+		if r.Installed && u.backFile == "" {
+			u.dropStep(StepBackup)
+		}
+		if starts(r) && u.back == u.to {
+			u.note("There is no way back: v%s is on the disk already, and Knoll has no copy of another version to go back to", u.to)
+		}
 	}
-	if err := u.install(ctx); err != nil {
+	if r.Installed {
+		u.begin(StepVerify, -1)
+		if err := u.verifyFiles(ctx); err != nil {
+			u.failStep()
+			return err
+		}
+		u.end(StepVerify, model.StepDone)
+		u.changed = true // the way back replaces it
+	} else if err := u.install(ctx); err != nil {
 		return err
 	}
 	if r.Root != nil && len(r.Root.Units) > 0 {
@@ -513,9 +545,37 @@ func (u *Updater) run(ctx context.Context) error {
 	u.begin(StepStart, -1)
 	if err := u.startNew(ctx); err != nil {
 		u.end(StepStart, model.StepFailed)
+		if u.back == u.to {
+			return u.startAgain(ctx, err)
+		}
 		return err
 	}
 	u.end(StepStart, model.StepDone)
+	return nil
+}
+
+// startAgain starts the new version a second time after err: Knoll has no copy of another version to go back to. It
+// returns err when the new version does not answer again, or when the server did not restart and still runs the old version.
+func (u *Updater) startAgain(ctx context.Context, err error) error {
+	u.alone = true
+	if me, herr := u.health(ctx); u.Req.Start == StartServer && herr == nil {
+		if v, ok := ParseVersion(me.Version); ok && v == u.from {
+			u.left = true
+			return err
+		}
+	}
+	u.addSteps(model.ProgressStep{ID: StepStartOld, Label: "Start v" + u.to.String() + " again", State: model.StepPending})
+	u.begin(StepStartOld, -1)
+	if u.Req.Start == StartApp {
+		u.stopApp(ctx)
+	}
+	if again := u.startOld(ctx, u.to); again != nil {
+		u.note("The second start failed too: %v", again)
+		u.end(StepStartOld, model.StepFailed)
+		return err
+	}
+	u.left = false // startOld sets it when the new version answers after all
+	u.left = u.userStopped()
 	return nil
 }
 
@@ -619,6 +679,8 @@ func (u *Updater) verifyFiles(ctx context.Context) error {
 		return verifyApp(ctx, u.Sys.Run, r.Target, u.to)
 	case KindCLI, KindAppImage:
 		return checkVersionRun(ctx, u.Sys.Run, r.Target, u.to)
+	case KindBrewFormula:
+		return checkVersionRun(ctx, u.Sys.Run, r.Brew.FormulaBin(), u.to)
 	case KindWindowsPortable, KindWindowsSetup:
 		return checkVersionRun(ctx, u.Sys.Run, filepath.Join(r.Target, "knoll.exe"), u.to)
 	}
@@ -658,6 +720,7 @@ func (u *Updater) startNew(ctx context.Context) error {
 		now := u.Sys.Now().UTC()
 		u.mu.Lock()
 		u.f.RestartAt = &now
+		u.f.Run.From = u.back.String() // a `knoll serve` that does not start names it in the terminal
 		u.restartAsked = true
 		u.mu.Unlock()
 		u.note("Asking the server (process %d) to restart into v%s", r.PID, r.To)
@@ -754,7 +817,7 @@ func (u *Updater) waitHealthy(ctx context.Context, v Version) (model.Me, error) 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	last := ""
-	for v == u.from || !u.userStopped() { // on the way back, only startOld looks at the mark
+	for v != u.to || !u.userStopped() { // on the way back, only startOld looks at the mark
 		me, err := u.health(ctx)
 		if err == nil {
 			if gv, ok := ParseVersion(me.Version); ok && gv == v {
@@ -778,6 +841,7 @@ func (u *Updater) waitHealthy(ctx context.Context, v Version) (model.Me, error) 
 func (u *Updater) finish(err error) {
 	ctx := context.Background()
 	r := u.Req
+	from := r.From
 	state, result, errText := model.UpdateRunSucceeded, "Updated to v"+r.To, ""
 	command, note, listed := "", "", ""
 	switch {
@@ -800,20 +864,20 @@ func (u *Updater) finish(err error) {
 		reason := firstLine(errText)
 		state, result = model.UpdateRunFailed, "Update failed, still on v"+r.From+": "+reason
 		switch {
+		case u.alone:
+			result = "Update failed: " + reason + ". Knoll has no copy of another version to go back to"
 		case u.changed && hasBackup(r):
 			if rerr := u.rollback(ctx); rerr != nil {
 				result = "Update failed: " + reason + ". The rollback failed too: " + firstLine(rerr.Error())
 				errText += "\nrollback: " + rerr.Error()
 			} else {
-				state, result = model.UpdateRunRolledBack, "Update failed, back on v"+r.From+": "+reason
-				if u.background > 0 {
-					result += fmt.Sprintf(". v%s now runs in the background (process %d)", r.From, u.background)
-				}
+				from = u.wentBack().String()
+				state, result = model.UpdateRunRolledBack, "Update failed, back on v"+from+": "+reason
 			}
 			if r.Method == model.UpdateMethodHomebrew {
 				command = u.plan().Command("")
 				listed = u.brewListed(ctx)
-				note = brewNote(listed, r.From, r.To, state == model.UpdateRunRolledBack) + ", run this command"
+				note = brewNote(listed, from, r.To, state == model.UpdateRunRolledBack) + ", run this command"
 			}
 		case u.changed:
 			result = "Update failed: " + reason // the package manager cannot go back
@@ -825,19 +889,33 @@ func (u *Updater) finish(err error) {
 				}
 			}
 		}
-		if r.Start == StartServer && (!u.restartAsked || u.left) {
+		switch {
+		case r.Start == StartServer && (!u.restartAsked || u.left):
 			result += u.serverLeft(ctx)
+		case r.Start == StartNone && from != r.From:
+			result += ". Knoll still runs v" + r.From
 		}
+	}
+	if u.background > 0 {
+		v := from
+		if state == model.UpdateRunSucceeded { // after its second start
+			v = r.To
+		}
+		result += fmt.Sprintf(". v%s now runs in the background (process %d)", v, u.background)
 	}
 	if u.stuck > 0 {
 		result += fmt.Sprintf(". The server (process %d) did not end", u.stuck)
 	}
-	if state == model.UpdateRunSucceeded || state == model.UpdateRunRolledBack || (isSystem(r) && !u.changed) {
+	if state == model.UpdateRunSucceeded {
+		u.keepPrevious(ctx)
+	}
+	if state == model.UpdateRunSucceeded || state == model.UpdateRunRolledBack || !u.changed || u.alone {
 		u.removeBackup()
 	}
 	now := u.Sys.Now().UTC()
 	u.mu.Lock()
 	u.f.Run.State, u.f.Run.Result, u.f.Run.Error, u.f.Run.Command, u.f.Run.PkgVersion, u.f.Run.FinishedAt = state, result, errText, command, listed, &now
+	u.f.Run.From = from
 	if note != "" {
 		u.f.Run.Log = append(u.f.Run.Log, note+": "+command)
 	}
@@ -892,16 +970,27 @@ func brewNote(listed, from, to string, back bool) string {
 	return "Homebrew lists v" + listed + ". To try again"
 }
 
-// rollback puts the kept copy back and starts the old version again. A server that was not asked to restart stays as it is.
+// wentBack is the version that rollback restores: before the restart request the one that was on the disk, then u.back.
+func (u *Updater) wentBack() Version {
+	if u.restartAsked {
+		return u.back
+	}
+	return u.disk
+}
+
+// rollback puts the copy of version wentBack back and starts it. A server that was not asked to restart stays as it is.
 func (u *Updater) rollback(ctx context.Context) error {
-	r := u.Req
+	r, old := u.Req, u.wentBack()
+	if u.restartAsked && u.backFile != "" {
+		u.backup = u.backFile
+	}
 	start := starts(r) && (r.Start != StartServer || u.restartAsked)
-	steps := []model.ProgressStep{{ID: StepRestore, Label: "Restore v" + r.From, State: model.StepPending}}
+	steps := []model.ProgressStep{{ID: StepRestore, Label: "Restore v" + old.String(), State: model.StepPending}}
 	if u.unitsRestarted {
-		steps = append(steps, model.ProgressStep{ID: StepServicesOld, Label: "Restart " + unitNames(r.Root.Units) + " on v" + r.From, State: model.StepPending})
+		steps = append(steps, model.ProgressStep{ID: StepServicesOld, Label: "Restart " + unitNames(r.Root.Units) + " on v" + old.String(), State: model.StepPending})
 	}
 	if start {
-		steps = append(steps, model.ProgressStep{ID: StepStartOld, Label: "Start v" + r.From, State: model.StepPending})
+		steps = append(steps, model.ProgressStep{ID: StepStartOld, Label: "Start v" + old.String(), State: model.StepPending})
 	}
 	u.addSteps(steps...)
 	u.begin(StepRestore, -1)
@@ -910,16 +999,16 @@ func (u *Updater) rollback(ctx context.Context) error {
 	}
 	if u.backup == "" {
 		u.end(StepRestore, model.StepFailed)
-		return fmt.Errorf("no copy of v%s to restore", r.From)
+		return fmt.Errorf("no copy of v%s to restore", old)
 	}
 	if err := u.restore(ctx); err != nil {
 		u.end(StepRestore, model.StepFailed)
-		return fmt.Errorf("restore v%s: %w", r.From, err)
+		return fmt.Errorf("restore v%s: %w", old, err)
 	}
 	u.end(StepRestore, model.StepDone)
 	if u.unitsRestarted {
 		u.begin(StepServicesOld, -1)
-		if err := u.restartUnits(ctx, u.from); err != nil {
+		if err := u.restartUnits(ctx, old); err != nil {
 			u.end(StepServicesOld, model.StepFailed)
 			return err
 		}
@@ -929,7 +1018,7 @@ func (u *Updater) rollback(ctx context.Context) error {
 		return nil
 	}
 	u.begin(StepStartOld, -1)
-	if err := u.startOld(ctx); err != nil {
+	if err := u.startOld(ctx, old); err != nil {
 		u.end(StepStartOld, model.StepFailed)
 		return err
 	}
@@ -937,13 +1026,13 @@ func (u *Updater) rollback(ctx context.Context) error {
 	return nil
 }
 
-// startOld starts the restored old version and waits until it answers.
-func (u *Updater) startOld(ctx context.Context) error {
+// startOld starts the restored version old and waits until it answers.
+func (u *Updater) startOld(ctx context.Context, old Version) error {
 	r := u.Req
 	switch r.Start {
 	case StartApp:
 		if err := u.startApp(ctx); err != nil {
-			return fmt.Errorf("start v%s: %w", r.From, err)
+			return fmt.Errorf("start v%s: %w", old, err)
 		}
 	case StartServer:
 		if len(r.Service) > 0 {
@@ -961,10 +1050,10 @@ func (u *Updater) startOld(ctx context.Context) error {
 		}
 		me, err := u.health(ctx)
 		v, ok := ParseVersion(me.Version)
-		old := err == nil && ok && v == u.from
+		answers := err == nil && ok && (v == u.from || v == old)
 		// The server ran in a terminal and became the new version in place (exec): stop it, start the old one. When the old
 		// version answers, the server never restarted, or the user started another one next to a new version that hangs.
-		if r.PID > 0 && u.Sys.Alive(r.PID) && !(old && (me.PID == 0 || me.PID == r.PID)) {
+		if r.PID > 0 && u.Sys.Alive(r.PID) && !(answers && (me.PID == 0 || me.PID == r.PID)) {
 			u.note("Stopping the new server (process %d)", r.PID)
 			u.Sys.Stop(r.PID)
 			if !u.Sys.WaitPID(r.PID, serverStop) { // it can hold the port, and then no Knoll answers
@@ -975,7 +1064,7 @@ func (u *Updater) startOld(ctx context.Context) error {
 				}
 			}
 		}
-		if old {
+		if answers {
 			u.left = true
 			u.dropStep(StepStartOld)
 			return nil
@@ -986,25 +1075,25 @@ func (u *Updater) startOld(ctx context.Context) error {
 		if r.Kind == KindBrewFormula {
 			path = r.Brew.FormulaBin()
 		}
-		u.note("Starting v%s in the background: %s", r.From, path)
+		u.note("Starting v%s in the background: %s", old, path)
 		pid, err := u.Sys.Start(Launch{Path: path, Args: r.Args})
 		if err != nil {
-			return fmt.Errorf("start v%s: %w", r.From, err)
+			return fmt.Errorf("start v%s: %w", old, err)
 		}
 		if pid > 0 {
-			u.note("Started v%s as process %d", r.From, pid)
+			u.note("Started v%s as process %d", old, pid)
 		}
-		me, err = u.waitHealthy(ctx, u.from)
+		me, err = u.waitHealthy(ctx, old)
 		if err != nil {
 			return err
 		}
 		// Another Knoll can have the port: then this process ends. Knoll 0.3.2 and older do not tell their process id.
 		if pid > 0 && (me.PID == pid || me.PID == 0 && !u.Sys.WaitPID(pid, 3*time.Second)) {
 			u.background = pid
-			u.note("v%s runs in the background with the process id %d. To stop it, run: %s", r.From, pid, StopCommand(pid))
+			u.note("v%s runs in the background with the process id %d. To stop it, run: %s", old, pid, StopCommand(pid))
 		}
 		return nil
 	}
-	_, err := u.waitHealthy(ctx, u.from)
+	_, err := u.waitHealthy(ctx, old)
 	return err
 }

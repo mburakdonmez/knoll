@@ -188,7 +188,7 @@ func upgradeAllSummary(w io.Writer, run *model.UpgradeAll) error {
 		}
 	}
 	if failed > 0 {
-		return &exitError{code: 1, err: fmt.Errorf("the upgrade failed on %s. Run knoll upgrade --all again to try them again", strings.Join(names, ", "))}
+		return &exitError{code: 1, err: fmt.Errorf("the upgrade failed on %s. Read the reasons above, then run knoll upgrade --all again", strings.Join(names, ", "))}
 	}
 	return nil
 }

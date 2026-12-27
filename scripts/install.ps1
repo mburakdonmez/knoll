@@ -108,6 +108,7 @@ param(
         } else {
             Check-Owner
             Remove-Item -LiteralPath $Target -Force
+            Remove-Item -LiteralPath (Join-Path $BinDir ".knoll.exe.previous") -Force -ErrorAction SilentlyContinue # an update keeps the version that it replaced
             Write-Host "Removed $Target. Your data in $env:USERPROFILE\.knoll is kept; delete that folder to remove it too."
         }
         if (-not $NoPath) {

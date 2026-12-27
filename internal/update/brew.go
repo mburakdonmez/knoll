@@ -628,7 +628,7 @@ func lastLine(s string) string {
 func checkVersionRun(ctx context.Context, run Runner, bin string, v Version) error {
 	got, err := output(ctx, run, Command{Path: bin, Args: []string{"--version"}})
 	if err != nil {
-		return fmt.Errorf("the new knoll (%s) does not run: %v", bin, err)
+		return fmt.Errorf("%s does not run: %v", bin, err)
 	}
 	if want := "knoll version v" + v.String(); strings.TrimSpace(got) != want {
 		return fmt.Errorf("%s reports %q, want %q", bin, got, want)

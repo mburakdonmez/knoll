@@ -54,6 +54,23 @@ func fakeSudo(t *testing.T) sudoFake {
 	return f
 }
 
+// An update leaves the version that it replaced next to the binary: --uninstall removes both.
+func TestInstallShUninstall(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"knoll", ".knoll.previous", "other"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := runInstallSh(t, t.TempDir(), "--uninstall", "--bin-dir", dir); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	left, _ := os.ReadDir(dir)
+	if len(left) != 1 || left[0].Name() != "other" {
+		t.Errorf("left: %v", left)
+	}
+}
+
 func TestInstallShShellcheck(t *testing.T) {
 	sc, err := exec.LookPath("shellcheck")
 	if err != nil {

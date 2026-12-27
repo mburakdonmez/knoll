@@ -265,7 +265,11 @@ func goesBackNotice(w io.Writer, home string, failed bool) bool {
 	if f == nil {
 		return false
 	}
-	say(w, "The update to v%s failed. Knoll goes back to v%s, which then runs in the background, not in this terminal.\n", f.Run.To, f.Run.From)
+	if f.Run.From == f.Run.To {
+		say(w, "The update to v%s failed, and Knoll has no copy of another version to go back to. Knoll starts v%[1]s again in the background, not in this terminal.\n", f.Run.To)
+	} else {
+		say(w, "The update to v%s failed. Knoll goes back to v%s, which then runs in the background, not in this terminal.\n", f.Run.To, f.Run.From)
+	}
 	say(w, "To find its process id, run knoll ui --open and select Settings, Updates, or read %s\n", update.UpdaterLog(home))
 	return true
 }

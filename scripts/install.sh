@@ -166,7 +166,7 @@ if [ "$uninstall" = 1 ]; then
 	fi
 	check_owner
 	need_sudo
-	$SUDO rm -f "$target"
+	$SUDO rm -f "$target" "$bin_dir/.knoll.previous" # an update keeps the version that it replaced
 	say "Removed $target. Your data in ~/.knoll is kept; delete that folder to remove it too."
 	exit 0
 fi

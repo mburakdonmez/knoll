@@ -95,7 +95,7 @@ type Manager struct {
 	file      string // the verified download of rel
 	staged    *Staged
 	waiting   *waiting // the install waits for a job or a runtime: the state is error with the reason, and the download is ready
-	installed bool     // the new version is in place; a restart runs it
+	installed bool     // the new version (rel, not nil) is in place; a restart runs it
 	verified  bool     // homebrew: the signed SHA256SUMS of rel lists the formula or cask file
 	run       *RunFile // the running or the last run of the updater
 	debAccess *DebAccess
@@ -412,7 +412,7 @@ func (m *Manager) check(ctx context.Context) error {
 	}
 	m.err, m.auth, m.waiting = "", false, nil
 	if rel == nil || rel.Version.Compare(m.current) <= 0 {
-		m.state, m.rel, m.sums, m.file, m.staged, m.updater = model.UpdateIdle, nil, nil, "", nil, updaterFile{}
+		m.state, m.rel, m.sums, m.file, m.staged, m.installed, m.updater = model.UpdateIdle, nil, nil, "", nil, false, updaterFile{}
 		return nil
 	}
 	if same {
@@ -554,7 +554,7 @@ func (m *Manager) upgrade(ctx context.Context, by Caller) (model.UpgradeResponse
 	switch {
 	case busy:
 		return fail(errUpdating)
-	case installed:
+	case installed && !m.goesBack():
 		return fail(m.restart(ctx))
 	}
 	if !hasRel {
@@ -720,8 +720,26 @@ func (m *Manager) stopped() {
 	}
 }
 
+// goesBack reports whether the updater can restart this server into the version that is installed already: it is still on
+// the disk, and there is another version to go back to.
+func (m *Manager) goesBack() bool {
+	m.mu.Lock()
+	rel := m.rel
+	m.mu.Unlock()
+	p := m.cfg.Plan
+	disk, ok := p.diskVersion()
+	if rel == nil || !ok || disk != rel.Version || m.cfg.Restart == nil || m.cfg.Desktop {
+		return false
+	}
+	back, _ := p.wayBack(m.cfg.Home, m.current, disk, disk)
+	return back != disk
+}
+
 // prepared reports whether prepare has nothing to do: the files of the update are here and checked. Caller holds m.mu.
 func (m *Manager) prepared() bool {
+	if m.installed {
+		return true
+	}
 	switch m.cfg.Plan.Method {
 	case model.UpdateMethodDeb:
 		return m.file != ""

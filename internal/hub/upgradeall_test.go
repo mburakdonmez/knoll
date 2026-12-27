@@ -232,6 +232,19 @@ func TestUpgradeAllCancel(t *testing.T) {
 	}
 }
 
+// An installed version is the end only when no update runs: the update of the version that mode Auto installed can go back.
+func TestUpgradeAllWaitsForTheUpdateOfAnInstalledVersion(t *testing.T) {
+	for state, want := range map[string]bool{model.UpdateDownloading: false, model.UpdateInstalling: false, model.UpdateReady: true} {
+		for _, command := range []string{"", "knoll restart"} {
+			st := model.UpdateStatus{Current: "0.2.30", State: state, Installed: true, Command: command}
+			done, err := statusDone(st, model.UpgradeAllTarget{Kind: model.UpgradeAllLocal, To: "0.2.31"}, "", func(*model.Progress) {})
+			if done != (want && command == "") || (err != nil) != (want && command != "") {
+				t.Errorf("%s, command %q: done %v, %v", state, command, done, err)
+			}
+		}
+	}
+}
+
 func TestUpgradeAllPlan(t *testing.T) {
 	st := func(latest string) *model.UpdateStatus {
 		return &model.UpdateStatus{Current: "0.2.30", Latest: latest, Channel: model.UpdateChannelStable, State: model.UpdateAvailable, Method: model.UpdateMethodSelf}

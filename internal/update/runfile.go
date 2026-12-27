@@ -56,6 +56,8 @@ type RunRequest struct {
 	HelperArchive string `json:"helper_archive,omitempty"`
 	// Prepared: the manager downloaded and checked the release in the same job; the run shows those steps as done.
 	Prepared bool `json:"prepared,omitempty"`
+	// Installed: To is on the disk already, and the run only starts it (StartServer) and goes back when it does not answer.
+	Installed bool `json:"installed,omitempty"`
 
 	PID      int      `json:"pid,omitempty"`      // the process that asked; StartApp waits until it exits
 	Start    string   `json:"start"`              // StartApp, StartServer or StartNone

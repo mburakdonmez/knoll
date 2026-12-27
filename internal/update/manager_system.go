@@ -106,6 +106,7 @@ func (m *Manager) setPlanned(mode runMode) {
 	}
 	req := NewRequest(m.cfg.Plan, m.cfg.Home, "planned", m.current, m.rel.Version)
 	req.Prepared, req.Start, req.Relaunch, req.PID = true, mode.start, mode.relaunch, os.Getpid()
+	req.Installed = m.installed
 	if mode.start == StartApp {
 		req.Launch = &Launch{}
 	}

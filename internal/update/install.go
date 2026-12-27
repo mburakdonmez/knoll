@@ -312,7 +312,8 @@ func TakeWaitFlag(args []string) (pid int, rest []string) {
 	return pid, rest
 }
 
-func copyFile(from, to string, mode os.FileMode) error {
+// copyFile copies from to to. After an error, no partial copy stays.
+func copyFile(from, to string, mode os.FileMode) (err error) {
 	in, err := os.Open(from)
 	if err != nil {
 		return err
@@ -322,6 +323,11 @@ func copyFile(from, to string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			os.Remove(to)
+		}
+	}()
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
 		return err
