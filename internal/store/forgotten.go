@@ -27,10 +27,6 @@ func (s *Store) Forget(ctx context.Context, id string) error {
 		id, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return err
 	}
-	// Such a den can come back. It has a row here only when an older Knoll found its container.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM late_containers WHERE id=?`, id); err != nil {
-		return err
-	}
 	return tx.Commit()
 }
 

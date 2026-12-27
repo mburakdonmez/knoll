@@ -23,6 +23,7 @@ type lateEngine struct {
 	mu        sync.Mutex
 	holds     bool
 	specs     []backend.Spec
+	volumes   int           // RemoveVolumes calls
 	lost      chan struct{} // closed: the connection of the create call breaks
 	removeErr error
 }
@@ -71,6 +72,11 @@ func (e *lateEngine) Remove(ctx context.Context, id string) error {
 		return err
 	}
 	return e.fakeBackend.Remove(ctx, id)
+}
+
+func (e *lateEngine) RemoveVolumes(ctx context.Context, labels map[string]string) error {
+	e.set(func() { e.volumes++ })
+	return e.fakeBackend.RemoveVolumes(ctx, labels)
 }
 
 // finish makes the containers of the create calls that ran.
@@ -308,6 +314,100 @@ func TestLateRemovalTouchesNothingElse(t *testing.T) {
 	getDen(t, r, back.ID)
 }
 
+// An older Knoll does not know late_containers. It adopted a late container, and there the user removed the den from Knoll
+// only, or kept it. The den is not deleted, so Knoll never removes its container, and no row stays.
+func TestLateContainerThatAnOlderKnollAdopted(t *testing.T) {
+	for _, tc := range []string{"removed from Knoll only", "kept"} {
+		t.Run(tc, func(t *testing.T) {
+			shortLate(t)
+			ctx := context.Background()
+			f := seedImages(newFake())
+			d := twoEngines(nil, f)
+			home := tempHome(t)
+			r := newEngineTestRunner(t, home, d, Config{})
+			b := shellDen(t, r, "dev")
+			rec := stored(t, r, b.ID)
+			r.Close()
+			s, err := store.Open(home + "/knoll.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			steps := []error{s.DeleteLate(ctx, b.ID), s.Insert(ctx, rec)}
+			if tc == "removed from Knoll only" { // the old Forget leaves the row of late_containers
+				steps = append(steps, s.Forget(ctx, b.ID), s.Insert(ctx, rec), s.DeleteLate(ctx, b.ID))
+			}
+			if err := errors.Join(append(steps, s.Close())...); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				r = newEngineTestRunner(t, home, d, Config{})
+				r.lateSoon()
+				time.Sleep(5 * lateFirst) // for some looks, which must do nothing
+				if got := getDen(t, r, b.ID); got.State != model.StateRunning {
+					t.Fatalf("the den shows %s %q", got.State, got.Error)
+				}
+				if got := leftIn(f); got != "1 containers, 1 volumes" {
+					t.Fatal(got)
+				}
+				r.Close()
+			}
+			r = newEngineTestRunner(t, home, d, Config{})
+			if err := r.Delete(ctx, b.ID); err != nil {
+				t.Fatal(err)
+			}
+			if waits, err := r.store.Forgotten(ctx, b.ID); err != nil || waits {
+				t.Fatalf("the id waits after the delete: %v, %v", waits, err)
+			}
+			wantNothing(t, r, d, f)
+		})
+	}
+}
+
+func lists(f *fakeBackend) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lists
+}
+
+// The look for volumes costs one engine call for each den. An old den gets it one time after a start of Knoll, and a new
+// delete does not repeat it.
+func TestLooksForOldVolumes(t *testing.T) {
+	shortLate(t)
+	old := lateVolumes
+	lateVolumes = 0
+	t.Cleanup(func() { lateVolumes = old })
+	ctx := context.Background()
+	f := seedImages(newFake())
+	e := newLateEngine(f)
+	e.holds = false
+	home := tempHome(t)
+	r := newEngineTestRunner(t, home, twoEngines(nil, e), Config{})
+	rec := stored(t, r, shellDen(t, r, "dev").ID)
+	wait := func(id string) {
+		rec.ID, rec.Name, rec.ContainerID = id, "den-"+id, ""
+		if err := errors.Join(r.store.Insert(ctx, rec), r.store.DeleteLate(ctx, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := func() (n int) { e.set(func() { n = e.volumes }); return n }
+	for _, id := range []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"} {
+		wait(id)
+	}
+	for _, want := range []int{3, 4} {
+		if want == 4 {
+			wait("dddddddddddd")
+		}
+		for range 3 {
+			r.lateSoon()
+			from := lists(f)
+			waitFor(t, "two more looks", func() bool { return lists(f) >= from+2 })
+		}
+		if got := calls(); got != want {
+			t.Fatalf("%d looks for volumes, want %d", got, want)
+		}
+	}
+}
+
 // Knoll tries a removal that failed again, and never adopts the container meanwhile.
 func TestFailedLateRemovalIsTriedAgain(t *testing.T) {
 	shortLate(t)
@@ -423,7 +523,7 @@ func TestLateContainerOfAClone(t *testing.T) {
 		if err := within(t, "the end of the clone", done); err == nil {
 			t.Fatal("the clone worked")
 		}
-		if _, err := r.PrepareCloneIn(in, m); Code(err) != model.ErrConflict || !strings.Contains(err.Error(), "can come back") {
+		if _, err := r.PrepareCloneIn(in, m); Code(err) != model.ErrConflict || !strings.Contains(err.Error(), "can still come") {
 			t.Fatalf("a new clone with the id of a late container: %v", err)
 		}
 		e.finish(t)

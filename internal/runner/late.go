@@ -20,6 +20,8 @@ import (
 var (
 	lateFirst = time.Second     // from the delete to the second look
 	lateLast  = 5 * time.Minute // the longest time between two looks
+	// How long after the delete each look also asks for volumes without a container: one engine call for each den.
+	lateVolumes = 10 * time.Minute
 )
 
 // deleteRecord deletes the record of a den whose containers and volumes are deleted. found tells that the engine showed
@@ -54,13 +56,14 @@ func (r *Runner) watchLate() {
 	if !ok {
 		return
 	}
-	first, last := lateFirst, lateLast
+	first, last, young := lateFirst, lateLast, lateVolumes
 	go func() {
 		defer done()
+		looked := map[string]bool{} // the dens whose volumes this process looked for
 		wait := first
 		for {
 			var next <-chan time.Time
-			if r.removeLate(r.ctx, wait < last) {
+			if r.removeLate(r.ctx, young, looked) {
 				next = time.After(wait)
 			}
 			select {
@@ -75,52 +78,54 @@ func (r *Runner) watchLate() {
 	}()
 }
 
-// removeLate removes the late containers that came. It reports whether one can still come. volumes: it also removes the
-// volumes of a create call that made no container.
-func (r *Runner) removeLate(ctx context.Context, volumes bool) bool {
+// removeLate removes the late containers that came. It reports whether one can still come. It also removes volumes without
+// a container, but only for a den that was deleted less than young ago or is not in looked.
+func (r *Runner) removeLate(ctx context.Context, young time.Duration, looked map[string]bool) bool {
 	late, err := r.store.LateContainers(ctx)
 	if err != nil {
 		r.log.Warn("read the late containers", "err", err)
 		return ctx.Err() == nil
 	}
-	ids := map[string][]string{}
+	byEngine := map[string][]store.LateContainer{}
 	for _, c := range late {
-		ids[c.Engine] = append(ids[c.Engine], c.ID)
+		byEngine[c.Engine] = append(byEngine[c.Engine], c)
 	}
-	for engine, dens := range ids {
-		if err := r.removeLateIn(ctx, engine, dens, volumes); err != nil {
+	for engine, mine := range byEngine {
+		if err := r.removeLateIn(ctx, engine, mine, young, looked); err != nil {
 			r.log.Debug("look for late containers", "engine", engine, "err", err)
 		}
 	}
 	return len(late) > 0
 }
 
-func (r *Runner) removeLateIn(ctx context.Context, engine string, dens []string, volumes bool) error {
+func (r *Runner) removeLateIn(ctx context.Context, engine string, late []store.LateContainer, young time.Duration, looked map[string]bool) error {
 	e, err := r.readyEngine(ctx, engine)
 	if err != nil {
 		return err
 	}
 	ctx, end := r.whileAnswers(ctx, e.be)
 	defer end()
-	came := func(c backend.Container) bool { return slices.Contains(dens, c.Labels[backend.LabelDen]) }
 	conts, err := listDens(ctx, e.be, r.nodeLabels())
-	if err == nil && slices.ContainsFunc(conts, came) {
+	has := containerDens(conts)
+	if err == nil && slices.ContainsFunc(late, func(c store.LateContainer) bool { return has[c.ID] }) {
 		conts, err = provenList(ctx, e.be, e.info.Identity, r.nodeLabels())
 	}
 	if err != nil {
 		return err
 	}
 	var errs error
-	for _, id := range dens {
-		mine := slices.DeleteFunc(slices.Clone(conts), func(c backend.Container) bool { return c.Labels[backend.LabelDen] != id })
+	for _, l := range late {
+		mine := slices.DeleteFunc(slices.Clone(conts), func(c backend.Container) bool { return c.Labels[backend.LabelDen] != l.ID })
 		if len(mine) > 0 {
-			if err := r.removeLateDen(ctx, e, id, mine); err != nil {
-				r.log.Warn("remove the container of a deleted den; Knoll tries again", "den", id, "err", err)
+			if err := r.removeLateDen(ctx, e, l.ID, mine); err != nil {
+				r.log.Warn("remove the container of a deleted den; Knoll tries again", "den", l.ID, "err", err)
 			}
-		} else if volumes {
-			if err := e.be.RemoveVolumes(ctx, r.volumeLabels(id)); err != nil {
+		} else if !looked[l.ID] || time.Since(l.DeletedAt) < young {
+			if err := e.be.RemoveVolumes(ctx, r.volumeLabels(l.ID)); err != nil {
 				errs = errors.Join(errs, err) // for example the create call still uses the volume
+				continue
 			}
+			looked[l.ID] = true
 		}
 	}
 	return errs

@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLateContainers(t *testing.T) {
@@ -28,11 +30,11 @@ func TestLateContainers(t *testing.T) {
 	if s, err = Open(path); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { s.Close() }()
 	want := func(when string, late int, forgotten bool) {
 		t.Helper()
 		rows, err := s.LateContainers(ctx)
-		if err != nil || len(rows) != late || late == 1 && rows[0] != (LateContainer{two.ID, "builtin"}) {
+		if err != nil || len(rows) != late || late == 1 && (rows[0].ID != two.ID || rows[0].Engine != "builtin" || time.Since(rows[0].DeletedAt) > time.Minute) {
 			t.Fatalf("%s: %+v, %v", when, rows, err)
 		}
 		if got, err := s.Forgotten(ctx, two.ID); err != nil || got != forgotten {
@@ -54,20 +56,33 @@ func TestLateContainers(t *testing.T) {
 		t.Fatal("a second delete works")
 	}
 	want("after a second delete", 1, true)
-	// An older version adopted the container. The den has a record: its container is not late.
+	reopen := func() {
+		t.Helper()
+		s.Close()
+		if s, err = Open(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopen()
+	want("after a restart", 1, true)
+	// An older version adopted the container. The den has a record: its container is not late, and the row goes.
 	if err := s.Insert(ctx, two); err != nil {
 		t.Fatal(err)
 	}
 	want("with a record", 0, true)
-	if err := s.Forget(ctx, two.ID); err != nil {
+	reopen()
+	want("with a record, after a restart", 0, false)
+	// The older version then removed the den from Knoll only, and left the row.
+	if err := errors.Join(s.Forget(ctx, two.ID), s.Insert(ctx, two), s.DeleteLate(ctx, two.ID)); err != nil {
 		t.Fatal(err)
 	}
 	want("after a removal from Knoll only", 0, true)
-	if err := s.Adopt(ctx, two); err != nil {
+	reopen()
+	if _, err := s.db.Exec(`DELETE FROM forgotten_dens`); err != nil {
 		t.Fatal(err)
 	}
-	want("after the return", 0, false)
-	if err := s.DeleteLate(ctx, two.ID); err != nil {
+	want("after a removal from Knoll only and a restart", 0, false)
+	if err := errors.Join(s.Insert(ctx, two), s.DeleteLate(ctx, two.ID)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DropLate(ctx, two.ID); err != nil {

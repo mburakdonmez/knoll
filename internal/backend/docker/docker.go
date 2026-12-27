@@ -547,7 +547,6 @@ func envMap(list []string) map[string]string {
 	return m
 }
 
-// mapErr wraps engine errors into the backend sentinels, keeping the message.
 // createErr is mapErr for a create call: an error without an answer of the engine wraps backend.ErrUnavailable. This is
 // also an answer that ends in the middle, and a 503.
 func createErr(err error) error {
@@ -568,6 +567,7 @@ func refused(err error) bool {
 	return false
 }
 
+// mapErr wraps engine errors into the backend sentinels, keeping the message.
 func mapErr(err error) error {
 	switch {
 	case err == nil:
