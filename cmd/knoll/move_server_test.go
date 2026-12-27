@@ -372,7 +372,7 @@ func TestMoveServerRefuses(t *testing.T) {
 			for bin := range f.versions {
 				f.versions[bin] = "v0.3.4"
 			}
-		}, "the service has Knoll v0.3.3, and the app has v0.3.4. Run `knoll update --version 0.3.4`"},
+		}, "the service has Knoll v0.3.3, and the app has v0.3.4. Run `/bin/knoll update --version 0.3.4`"},
 		{"no app", func(f *fakeMac) { f.m.app += "x" }, "Knoll.app is not at"},
 		{"no desktop login", func(f *fakeMac) { f.m.gui = func() bool { return false } }, "nobody is logged in"},
 		{"another folder", func(f *fakeMac) { f.args = append(f.args, "--home", "/srv/knoll") }, "Set KNOLL_HOME to the folder of the service"},
@@ -467,6 +467,20 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 		}
 		f.check("app", "quit bootstrap bootout open", false)
 	})
+	t.Run("an installed service does not start, and the app ran the server", func(t *testing.T) {
+		f := newFakeMac(t)
+		f.start("app")
+		f.broken["service"], f.m.answerWait = true, 200*time.Millisecond
+		if err := f.m.toService(t.Context()); err == nil || !strings.Contains(err.Error(), "the app runs the server again") {
+			t.Fatalf("error %v", err)
+		}
+		f.check("app", "quit bootstrap bootout open", false)
+		for _, want := range []string{"The service is off now, also at the next login. Its file is " + f.m.user.OffPlist(), "Start at login: Allow Knoll in Login Items."} {
+			if !strings.Contains(f.out.String(), want) {
+				t.Errorf("the output has no %q:\n%s", want, f.out.String())
+			}
+		}
+	})
 	t.Run("an installed service does not start, and no app ran", func(t *testing.T) {
 		f := newFakeMac(t)
 		f.broken["service"], f.m.answerWait = true, 50*time.Millisecond
@@ -486,7 +500,7 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.start("app")
-		for version, want := range map[string]string{"v0.3.2": "Run `knoll update --version 0.3.3`", "v0.3.4": "Update the app"} {
+		for version, want := range map[string]string{"v0.3.2": "Run `/bin/knoll update --version 0.3.3`", "v0.3.4": "Update the app"} {
 			f.versions["/bin/knoll"] = version
 			if err := f.m.toService(t.Context()); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("a service with %s: %v, want %q", version, err, want)
@@ -507,6 +521,16 @@ func TestMoveServerAfterAnInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.check("app", "bootout open", false)
+
+	f = newFakeMac(t)
+	if err := os.Rename(f.m.user.Plist(), f.m.user.OffPlist()); err != nil {
+		t.Fatal(err)
+	}
+	f.start("service") // the same state, and the user wants the service back
+	if err := f.m.toService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.check("service", "", true)
 
 	f = newFakeMac(t)
 	if err := os.Rename(f.m.user.Plist(), f.m.user.OffPlist()); err != nil {

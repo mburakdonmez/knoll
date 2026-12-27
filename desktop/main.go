@@ -523,7 +523,7 @@ func (d *desktop) start(cfg config, cfgErr error) {
 		return
 	}
 	d.mu.Lock()
-	if d.closed {
+	if d.closed || d.ctx.Err() != nil { // the app quits: SetURL would wait for the main thread
 		d.mu.Unlock()
 		if srv != nil {
 			srv.Quit()

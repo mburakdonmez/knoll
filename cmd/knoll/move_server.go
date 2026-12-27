@@ -373,7 +373,7 @@ func (m *serverMove) sameVersion(ctx context.Context, st state) (err error) {
 	case strings.TrimPrefix(service, "v") == strings.TrimPrefix(app, "v"):
 		return nil
 	case sok && aok && s.Compare(a) < 0:
-		todo = "Run `knoll update --version " + a.String() + "`"
+		todo = "Run `" + st.svc.Program + " update --version " + a.String() + "`" // the PATH can have the knoll of the app
 	case sok && aok && s.Compare(a) > 0:
 		todo = "Update the app"
 	}
@@ -558,7 +558,10 @@ func (m *serverMove) toService(ctx context.Context) error {
 	case now.pid == 0 && st.appOpen:
 		return errAppOpen
 	case now.pid == 0 || now.settings.InApp:
-	case st.on && m.ofService(ctx, now):
+	case m.ofService(ctx, now):
+		if err := move(m.user.OffPlist(), m.user.Plist()); err != nil { // off after an interrupted move to the app
+			return err
+		}
 		say(m.out, "The service runs the server already.\n")
 		return nil
 	default:
@@ -576,7 +579,7 @@ func (m *serverMove) toService(ctx context.Context) error {
 
 	if st.now.pid != 0 {
 		if err := m.waitEnd(ctx, true); err != nil {
-			return m.backToApp(ctx, err, st.now.pid)
+			return m.backToApp(ctx, err, st)
 		}
 		say(m.out, "The app gave the server up.\n")
 	}
@@ -585,15 +588,15 @@ func (m *serverMove) toService(ctx context.Context) error {
 		return m.serviceDown(ctx, err)
 	}
 	if err != nil {
-		return m.backToApp(ctx, err, st.now.pid)
+		return m.backToApp(ctx, err, st)
 	}
 	say(m.out, "The service runs the server now (process %d).\n", a.pid)
 	say(m.out, "You can open Knoll again: the app then uses the server of the service.\n")
 	return nil
 }
 
-// backToApp puts the app back after a move to the service failed with cause. old is the process of its server.
-func (m *serverMove) backToApp(ctx context.Context, cause error, old int) error {
+// backToApp puts the app back after a move to the service failed with cause. st is the state before the move.
+func (m *serverMove) backToApp(ctx context.Context, cause error, st state) error {
 	ctx = context.WithoutCancel(ctx)
 	say(m.out, "The move failed. Putting the app back.\n")
 	stopErr := m.stopService(ctx)
@@ -601,12 +604,16 @@ func (m *serverMove) backToApp(ctx context.Context, cause error, old int) error 
 	fc, err := server.ReadFileConfig(m.home)
 	if err == nil {
 		appCfg, _ := launchd.FileOnly(m.home, fc) // the options of the app can be other ones
-		_, err = m.openApp(ctx, old, appCfg)
+		_, err = m.openApp(ctx, st.now.pid, appCfg)
 	}
 	if err != nil {
 		return withHint(fmt.Errorf("the move failed (%w), and the app does not run the server again (%w)", cause, oneLine(err, stopErr, endErr)),
 			"To start the server in the app:\n1. launchctl bootout %s\n2. If this file is there, rename it: mv %s %s\n3. Quit Knoll if it is open, then open it.",
 			m.user.Target(), m.user.Plist(), m.user.OffPlist())
+	}
+	if st.on {
+		say(m.out, "The service is off now, also at the next login. Its file is %s.\n", m.user.OffPlist())
+		m.loginState(ctx)
 	}
 	return fmt.Errorf("the move failed, and the app runs the server again: %w", cause)
 }

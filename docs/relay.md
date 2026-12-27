@@ -56,7 +56,7 @@ What the command does:
 
 While the service is installed, the app waits for it and uses its server. When launchd does not have the service, the app runs the server itself only when `config.json` has the options of the service. Else the window names the options and tells how to start the service. When you remove the service, quit Knoll and open it again: an open app does not start a server in its place. The log of the service is `~/Library/Logs/Knoll/serve.log`.
 
-The way back is `knoll move-server --to service`. It needs the `.plist.off` file, and a `knoll` with the version of the app. When the `knoll` of the service is older, run `knoll update --version <version>` with the version of the app. When it is newer, update the app. The separate `knoll` of `install.sh` stays on the disk after the move, and it does not update with the app. An older version cannot open the `relay.db` of a newer one.
+The way back is `knoll move-server --to service`. It needs the `.plist.off` file, and a `knoll` with the version of the app. When the `knoll` of the service is older, run `knoll update --version <version>` with the version of the app. For a `knoll` from Homebrew, run `brew upgrade knoll`. When it is newer, update the app. The separate `knoll` of `install.sh` stays on the disk after the move, and it does not update with the app. An older version cannot open the `relay.db` of a newer one.
 
 When you run `knoll move-server --to app` again and the service is off, the options of the service replace the ones in `config.json`. The command names the ones that differ before its question.
 
