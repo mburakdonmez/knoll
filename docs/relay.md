@@ -53,9 +53,11 @@ What the command does:
 - It renames the file of the service, `~/Library/LaunchAgents/com.mburakdonmez.knoll.serve.plist`, to `….plist.off`, and stops the service.
 - It opens the app, waits until the server and the relay answer, and compares the relay options. When this fails, it starts the service again.
 
-While the service is installed, the app waits for it and uses its server. When launchd does not have the service, the app runs the server itself only when `config.json` has the options of the service. Else the window names the options and tells how to start the service. The log of the service is `~/Library/Logs/Knoll/serve.log`.
+While the service is installed, the app waits for it and uses its server. When launchd does not have the service, the app runs the server itself only when `config.json` has the options of the service. Else the window names the options and tells how to start the service. The same rule applies when you remove the service while the app is open. The log of the service is `~/Library/Logs/Knoll/serve.log`.
 
 The way back is `knoll move-server --to service`. It needs the `.plist.off` file, and a `knoll` with the version of the app. When the `knoll` of the service is older, run `knoll update --version <version>` with the version of the app. When it is newer, update the app. The separate `knoll` of `install.sh` stays on the disk after the move, and it does not update with the app. An older version cannot open the `relay.db` of a newer one.
+
+When you run `knoll move-server --to app` again and the service is off, the options of the service replace the ones in `config.json`. The command names the ones that differ before its question.
 
 The options of the service win again after the way back. The command names the ones that you changed in the app. The keys stay in `config.json`.
 
@@ -120,7 +122,7 @@ The desktop app gets no flags. It reads the options from `config.json` in `$KNOL
 
 The other options, for example SMTP, the plan limits and Stripe, have no key.
 
-While the relay is on, **Settings**, **Host a relay** changes the listener, the public URL, the trusted proxy and the routes URL. **Save** starts the relay again, and nodes and people connect again after some seconds. It writes only the options that you changed. For the other keys, quit Knoll, change the file, and start Knoll again.
+While the relay is on, **Settings**, **Host a relay** changes the listener, the public URL, the trusted proxy and the routes URL. **Save** starts the relay again, and nodes and people connect again after some seconds. It does not write the value of a flag or a variable that you did not change. For the other keys, quit Knoll, change the file, and start Knoll again.
 
 ## How a node joins a team
 

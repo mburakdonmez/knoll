@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,12 +41,14 @@ type fakeMac struct {
 	public   string          // the public URL that the server says, "" for the one of config.json
 	refuse   int             // launchd refuses so many bootstraps
 	bootout  func()          // the end of the service
+	noNode   string          // the server of "app" or "service" has no node
 
 	mu     sync.Mutex
 	did    []string // the changes: bootout, bootstrap, open, quit
 	runs   string   // "app", "service", "terminal" or "" for no server
 	loaded bool     // launchd has the service
 	pid    int      // of the last server
+	ending int      // the process of a server that ends: it must not get the token
 	srv    *httptest.Server
 	unlock func()
 }
@@ -67,7 +71,7 @@ func newFakeMac(t *testing.T) *fakeMac {
 	f.bootout = f.stop
 	t.Setenv("KNOLL_PUBLIC_URL", "https://terminal.example.com") // no variable of the terminal gets into the app
 	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
-	f.m = &serverMove{out: &f.out, confirm: func(string) error { return nil }, user: launchd.User{Home: user, UID: 501, Run: f.run}, run: f.run,
+	f.m = &serverMove{out: &f.out, confirm: func(string) error { return nil }, user: launchd.User{Home: user, UID: 501, Run: f.run},
 		home: filepath.Join(user, ".knoll"), app: filepath.Join(user, "Applications", "Knoll.app"), gui: func() bool { return true },
 		poll: time.Millisecond, stopWait: 20 * time.Second, answerWait: 40 * time.Second}
 	appKnoll := filepath.Join(f.m.app, "Contents", "Resources", "bin", "knoll")
@@ -147,6 +151,9 @@ func (f *fakeMac) setLoaded(to *bool) (was bool) {
 	return was
 }
 
+// end marks the server that runs now as one that ends.
+func (f *fakeMac) end() { f.mu.Lock(); defer f.mu.Unlock(); f.ending = f.pid }
+
 func (f *fakeMac) running() string { f.mu.Lock(); defer f.mu.Unlock(); return f.runs }
 
 // start is a server of who. As the real one, it locks the home and writes its address into config.json.
@@ -171,6 +178,11 @@ func (f *fakeMac) start(who string) {
 	mux := http.NewServeMux()
 	reply := func(pattern string, v any) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			f.mu.Lock()
+			if f.ending == pid {
+				f.t.Errorf("%s of %s goes to a server that ends", pattern, who)
+			}
+			f.mu.Unlock()
 			if r.Header.Get("Authorization") != "Bearer "+moveToken {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -181,11 +193,14 @@ func (f *fakeMac) start(who string) {
 	public := cmp.Or(f.public, fc.PublicURL)
 	reply("GET /api/v1/me", model.Me{Version: "v0.3.3", PID: pid})
 	reply("GET /api/v1/settings", model.Settings{InApp: who == "app", PublicURL: &public, RoutesURL: &fc.RoutesURL, TrustedProxy: &fc.TrustedProxy})
-	reply("GET /api/v1/nodes/node1/api/v1/node", model.NodeInfo{})
+	if f.noNode != who {
+		reply("GET /api/v1/nodes/node1/api/v1/node", model.NodeInfo{})
+	}
 	if who == "app" {
 		reply("GET /api/v1/desktop/start-at-login", map[string]string{"state": "approval", "message": "Allow Knoll in Login Items."})
 		mux.HandleFunc("POST /api/v1/desktop/quit", func(w http.ResponseWriter, _ *http.Request) {
 			f.note("quit")
+			f.end()
 			w.WriteHeader(http.StatusAccepted)
 			go f.stop()
 		})
@@ -269,7 +284,7 @@ func TestMoveServerToAppAndBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.check("app", "", false)
-	if strings.Contains(f.out.String(), "different") {
+	if strings.Contains(f.out.String(), "are different") {
 		t.Errorf("the same options:\n%s", f.out.String())
 	}
 
@@ -281,12 +296,12 @@ func TestMoveServerToAppAndBack(t *testing.T) {
 	if err := f.m.toApp(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if out := f.out.String(); !strings.Contains(out, "different in config.json: --public-url\n") {
+	if out := f.out.String(); !strings.Contains(out, "a move uses the ones of the service: --public-url\n") {
 		t.Errorf("the output does not name the option:\n%s", out)
 	}
 	f.out.Reset()
 	f.m.confirm = func(string) error {
-		if out := f.out.String(); !strings.Contains(out, "the ones of the service win: --public-url\n") || strings.Contains(out, "example.com") {
+		if out := f.out.String(); !strings.Contains(out, "a move uses the ones of the service: --public-url\n") || strings.Contains(out, "example.com") {
 			t.Errorf("the output before the question:\n%s", out)
 		}
 		return nil
@@ -403,7 +418,7 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 		f := newFakeMac(t)
 		f.start("service")
 		ctx, cancel := context.WithCancel(t.Context())
-		f.bootout = func() { cancel(); time.AfterFunc(20*time.Millisecond, f.stop) }
+		f.bootout = func() { f.end(); cancel(); time.AfterFunc(20*time.Millisecond, f.stop) }
 		f.refuse = 2 // launchd is not ready at once
 		if err := f.m.toApp(ctx); err == nil || !strings.Contains(err.Error(), "the service runs again") {
 			t.Fatalf("error %v", err)
@@ -445,6 +460,19 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 			t.Fatalf("error %v", err)
 		}
 		f.check("app", "quit bootstrap bootout open", false)
+	})
+	t.Run("an installed service does not start, and no app ran", func(t *testing.T) {
+		f := newFakeMac(t)
+		f.broken["service"], f.m.answerWait = true, 50*time.Millisecond
+		before := f.config()
+		err := f.m.toService(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "launchctl kickstart -k gui/501/"+launchd.Label) || !strings.Contains(err.Error(), f.m.user.Log()) {
+			t.Fatalf("error %v, want the log and the start command", err)
+		}
+		f.check("", "bootstrap", true)
+		if after := f.config(); after != before {
+			t.Errorf("config.json = %s", after)
+		}
 	})
 	t.Run("the versions differ on the way back", func(t *testing.T) {
 		f := newFakeMac(t)
@@ -490,6 +518,84 @@ func TestMoveServerAfterAnInterruption(t *testing.T) {
 	f.check("service", "bootstrap", true)
 }
 
+// The user moved to the app, changed an option there and quit it: the command names the option before it asks.
+func TestMoveServerToAppNamesChangedOptions(t *testing.T) {
+	f := newFakeMac(t)
+	f.start("service")
+	if err := f.m.toApp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.stop()
+	if err := configfile.Set(f.m.home, "public_url", "https://new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	before := f.config()
+	f.out.Reset()
+	f.m.confirm = func(string) error { return errors.New("canceled") }
+	if err := f.m.toApp(t.Context()); err == nil || err.Error() != "canceled" {
+		t.Fatalf("error %v", err)
+	}
+	if out := f.out.String(); !strings.Contains(out, "a move uses the ones of the service: --public-url\n") || strings.Contains(out, "example.com") {
+		t.Errorf("the output before the question:\n%s", out)
+	}
+	if after := f.config(); after != before {
+		t.Errorf("config.json = %s, want no change", after)
+	}
+}
+
+// An app whose node did not start can give the server back. The node of the new server must answer.
+func TestMoveServerAsksTheNodeOfTheNewServer(t *testing.T) {
+	f := newFakeMac(t)
+	if err := os.Rename(f.m.user.Plist(), f.m.user.OffPlist()); err != nil {
+		t.Fatal(err)
+	}
+	f.noNode = "app"
+	f.start("app")
+	if err := f.m.toService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.check("service", "quit bootstrap", true)
+
+	f.did, f.m.answerWait = nil, 200*time.Millisecond
+	if err := f.m.toApp(t.Context()); err == nil || !strings.Contains(err.Error(), "the node of this Mac does not answer") {
+		t.Fatalf("error %v", err)
+	}
+	f.check("service", "bootout open open quit bootstrap", true)
+}
+
+// A closed output does not end the command: the write gives an error.
+func TestMoveServerClosedOutput(t *testing.T) {
+	if os.Getenv("KNOLL_TEST_CLOSED_OUTPUT") == "1" {
+		cmd := moveServerCommand()
+		cmd.SetArgs([]string{}) // not nil: cobra then takes the flags of this test binary
+		cmd.SetErr(io.Discard)
+		cmd.SetOut(io.Discard)
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--to app or --to service") {
+			t.Errorf("without --to: %v", err)
+		}
+		if _, err := os.Stdout.WriteString("text\n"); err == nil {
+			t.Error("the output is not closed")
+		}
+		return
+	}
+	if os.Getuid() == 0 {
+		t.Skip("the command refuses root")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	defer w.Close()
+	home := tempDir(t)
+	child := exec.Command(os.Args[0], "-test.run=^TestMoveServerClosedOutput$")
+	child.Env = append(os.Environ(), "KNOLL_TEST_CLOSED_OUTPUT=1", "HOME="+home, "KNOLL_HOME="+filepath.Join(home, ".knoll"))
+	child.Stdout = w
+	if err := child.Run(); err != nil {
+		t.Errorf("the process with a closed output: %v", err)
+	}
+}
+
 // The wait for the end looks at the port and at the lock of the folder.
 func TestMoveServerWaitsForTheEnd(t *testing.T) {
 	f := newFakeMac(t)
@@ -501,7 +607,7 @@ func TestMoveServerWaitsForTheEnd(t *testing.T) {
 	if err := configfile.Set(f.m.home, "listen", ln.Addr().String()); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.m.waitEnd(t.Context()); err == nil || !strings.Contains(err.Error(), "still listens") {
+	if err := f.m.waitEnd(t.Context(), false); err == nil || !strings.Contains(err.Error(), "still listens") {
 		t.Errorf("with the port in use: %v", err)
 	}
 	ln.Close()
@@ -509,11 +615,11 @@ func TestMoveServerWaitsForTheEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.m.waitEnd(t.Context()); err == nil || !strings.Contains(err.Error(), "did not end") {
+	if err := f.m.waitEnd(t.Context(), false); err == nil || !strings.Contains(err.Error(), "did not end") {
 		t.Errorf("with the lock in use: %v", err)
 	}
 	unlock()
-	if err := f.m.waitEnd(t.Context()); err != nil {
+	if err := f.m.waitEnd(t.Context(), false); err != nil {
 		t.Errorf("after the end: %v", err)
 	}
 }
