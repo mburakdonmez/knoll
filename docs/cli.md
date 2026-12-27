@@ -839,6 +839,17 @@ A node that cannot read the releases gets the release files of this machine. The
 
 When a command needs an endpoint that the node does not have, the CLI names the Knoll version it needs and the command that upgrades the node, in place of a raw 404.
 
+### Move the server into the app (macOS)
+
+```sh
+knoll move-server --to app        # the desktop app runs the server in place of the launchd service
+knoll move-server --to service    # the way back
+```
+
+The command moves the server of this Mac between the launchd service of `install.sh --service` and Knoll.app. It checks all conditions first, and then asks one time (`--yes` skips the question). When a step fails, it puts the old server back and exits with 1. When the command was interrupted, run it again.
+
+`--app <path>` gives the path of Knoll.app. The default is `/Applications/Knoll.app`, then `~/Applications/Knoll.app`. The command works only with the state folder `~/.knoll`, because the app always uses this one. See [Run the relay in the desktop app](relay.md#run-the-relay-in-the-desktop-app).
+
 ### Dens without a link
 
 Knoll keeps the links in `config.json`. When this file is gone, empty, old or changed by hand, a link can be missing there while its dens are still on the machine. Such a link is a lost link. Knoll keeps its dens: only `knoll link rm`, a sign-out or **Remove** in the UI deletes the dens of a link. The log of `knoll serve` has a warning for each lost link at each start, and `knoll den ls` shows `lost link` in the column `TEAM`.

@@ -22,7 +22,7 @@ const hubStuckExitWait = 30 * time.Second
 // hubStuck starts a new copy of the app that waits for this process, and exits.
 // A new process also clears a stuck Go runtime or toolkit, which a server restart alone would keep.
 func (d *desktop) hubStuck(_ *server.Server, dump string) {
-	if l, err := selfRelaunch(os.Getpid()); err != nil {
+	if l, err := selfRelaunch(os.Getpid(), true); err != nil {
 		go slog.Error("hub stuck: cannot start the app again; quitting", "err", err, "goroutine_dump", dump)
 	} else if _, err := update.StartDetached(l); err != nil {
 		go slog.Error("hub stuck: cannot start the app again; quitting", "err", err, "goroutine_dump", dump)
@@ -72,7 +72,7 @@ func logWatcher(err error) {
 
 // newWatcher is nil when the app cannot find its own executable.
 func newWatcher() *launch.Watcher {
-	l, err := selfRelaunch(os.Getpid())
+	l, err := selfRelaunch(os.Getpid(), true)
 	if err != nil {
 		slog.Warn("no start after a crash: cannot find this app", "err", err)
 		return nil
@@ -96,9 +96,9 @@ func (d *desktop) syncWatcher() {
 	}
 }
 
-// selfRelaunch is the command that starts this app again in the background
-// once process pid has exited.
-func selfRelaunch(pid int) (update.Launch, error) {
+// selfRelaunch is the command that starts this app again once process pid
+// has exited. background: without its window.
+func selfRelaunch(pid int, background bool) (update.Launch, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return update.Launch{}, err
@@ -110,6 +110,9 @@ func selfRelaunch(pid int) (update.Launch, error) {
 	if ai := os.Getenv("APPIMAGE"); runtime.GOOS == "linux" && filepath.IsAbs(ai) {
 		exe = ai
 	}
-	args := append([]string{update.WaitFlag + "=" + strconv.Itoa(pid), autostart.BackgroundFlag}, relaunchArgs()...)
-	return update.Launch{Path: exe, Args: args}, nil
+	args := []string{update.WaitFlag + "=" + strconv.Itoa(pid)}
+	if background {
+		args = append(args, autostart.BackgroundFlag)
+	}
+	return update.Launch{Path: exe, Args: append(args, relaunchArgs()...)}, nil
 }

@@ -32,6 +32,33 @@ Set `--public-url` (or `KNOLL_PUBLIC_URL`) to the address that people use. Knoll
 
 Behind a reverse proxy, set `--trusted-proxy` (or `KNOLL_TRUSTED_PROXY`) to the address of the proxy, for example `127.0.0.1`. You can give IP addresses and CIDRs, separated by commas. The relay reads `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` only from these addresses. Without it, the relay ignores these headers: rate limits, IP allowlists and the activity log then see the address of the proxy.
 
+### Run the relay in the desktop app
+
+On a Mac, the desktop app can do the job of the launchd service of `install.sh --service`: one app with a tray icon that starts at login. The app uses the same `~/.knoll`, so the relay, the users, the nodes, the dens and the secrets stay the same.
+
+Before you start:
+
+- Install Knoll.app with the version of the service. **Settings**, **Updates** of the app and `knoll --version` show the versions.
+- Log in to the desktop of the Mac as the user of the service.
+
+Then move the server:
+
+1. Run `knoll move-server --to app`. The command shows its question one time. The relay and the node are away for some seconds, and running jobs stop.
+2. When the command says that macOS waits for your permission, allow Knoll in **System Settings**, **General**, **Login Items**.
+3. Check the result: `knoll node ls` shows the nodes online, `knoll admin secrets status` shows the health `ok`, and **Settings**, **Start at login** is on.
+
+What the command does:
+
+- It writes the flags and variables of the service into `config.json` (see [Options in config.json](#options-in-configjson)) and turns **Start at login** on. When an option has no key, for example `--smtp-url`, the command names it and changes nothing.
+- It renames the file of the service, `~/Library/LaunchAgents/com.mburakdonmez.knoll.serve.plist`, to `….plist.off`, and stops the service.
+- It opens the app and waits until the server and the relay answer. When this fails, it starts the service again.
+
+While the service is installed, the app never starts its own server. It waits for the service and uses it.
+
+The way back is `knoll move-server --to service`. It needs the `.plist.off` file, and a `knoll` with the version of the app: `knoll update` updates it. The separate `knoll` of `install.sh` stays on the disk after the move, and it does not update with the app. An older version cannot open the `relay.db` of a newer one.
+
+The relay operator updates the app with **Upgrade relay** on the **Relays** page, or with `knoll relay upgrade`. The app asks before you quit it, and it starts again after a crash. See [Desktop app](desktop-app.md#run-a-relay-in-the-app).
+
 ### The first account: the owner setup code
 
 A new relay has no owner. The account that becomes the relay operator needs the **owner setup code**. This stops a stranger who reaches the relay first from taking it.

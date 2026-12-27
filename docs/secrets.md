@@ -242,7 +242,7 @@ The relay operator chooses the store on the relay details page (**Relays** → *
 | Store | Where | Use it for |
 |---|---|---|
 | `auto` (default) | macOS: `keychain`. Windows: `dpapi`. Linux: `systemd-creds` under systemd when the relay can use it (as root, with systemd 256 or later, or with a credential from the unit), else `file`. | Most relays |
-| `keychain` | A generic password item in the macOS Keychain of the user that runs the relay (`knoll-relay-secrets`) | A relay in the desktop app or under launchd on a Mac |
+| `keychain` | A generic password item in the macOS Keychain of the user that runs the relay (`knoll-relay-secrets`). Knoll makes and reads the item with `/usr/bin/security`, so the item trusts that program and not `knoll`: the desktop app and a `knoll serve` of the same user read the same key. | A relay in the desktop app or under launchd on a Mac |
 | `dpapi` | `$KNOLL_HOME/relay/secrets.key.dpapi`, encrypted with Windows DPAPI for the account that runs the relay | A relay on Windows. DPAPI works for a service account without an interactive logon. Credential Manager does not always do that. |
 | `secret-service` | The default collection of the Secret Service of the desktop session (GNOME Keyring, KWallet) | A relay in a Linux desktop session |
 | `systemd-creds` | As root or with systemd 256 or later: `$KNOLL_HOME/relay/secrets.key.cred`, encrypted by systemd with the TPM2 or the host key. Else: `$KNOLL_HOME/relay/secrets.key.wrapped`, sealed with the credential `knoll-relay-wrap` that root makes one time (see below). | A Linux relay that runs as a systemd service |

@@ -10,6 +10,13 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `config.json` takes `trusted_proxy` and `plans` (`on` or `off`). `docs/relay.md`, "Options in config.json", lists each option of a relay with its flag, its environment variable and its key.
 - The desktop app asks "Quit Knoll and stop the relay?" when you quit it while it runs a relay. It does not ask at a logout, restart or shutdown, at a signal, or when an update restarts it.
 - The desktop app starts again after a crash while it runs a relay, at most one time a minute. A **Force Quit** counts as a crash. See `docs/desktop-app.md`, "Run a relay in the app".
+- macOS: `knoll move-server --to app` moves the server of the launchd service into the desktop app, with its options, relay, nodes, dens and secrets. `knoll move-server --to service` is the way back. See `docs/relay.md`, "Run the relay in the desktop app".
+- macOS: while the launchd service of `install.sh --service` is installed, the desktop app waits for its server and uses it. Before, an app that started first at login took the port of the service. When the service is removed, the app runs the server itself.
+
+### Changed
+
+- Only one Knoll server can use a state folder (`KNOLL_HOME`). A second one waits at most 10 seconds for the first one to end, then it stops with a clear error. Before, two servers with two ports shared one database.
+- macOS does not slow the desktop app down any more while its window is hidden (App Nap).
 
 ### Fixed
 

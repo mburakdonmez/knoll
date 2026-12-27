@@ -66,6 +66,8 @@ type Server struct {
 	token  string
 	nodeID string
 
+	unlock func() // frees cfg.Home for another server
+
 	agentCommand func() string // Config.AgentCommand
 	agentsMu     sync.Mutex    // one agents change at a time
 
@@ -127,6 +129,7 @@ type hostRelay struct {
 
 // Start opens the state in cfg.Home, migrates a phase-1 config.json,
 // starts listening and applies cfg. A runner that cannot start is logged.
+// A HomeInUseError: another server has the lock of cfg.Home.
 func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.NodeName == "" {
 		cfg.NodeName = defaultNodeName()
@@ -137,6 +140,20 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
 		return nil, fmt.Errorf("create home %s: %w", cfg.Home, err)
 	}
+	unlock, err := lockHome(ctx, cfg.Home)
+	if err != nil {
+		return nil, err
+	}
+	s, err := startLocked(ctx, cfg, unlock)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return s, nil
+}
+
+// startLocked is Start for a caller that has the lock of cfg.Home. Close of the server calls unlock.
+func startLocked(ctx context.Context, cfg Config, unlock func()) (*Server, error) {
 	if update.BrokenForTest(buildinfo.Version) {
 		return nil, fmt.Errorf("this update test build (%s) is broken on purpose", buildinfo.Version)
 	}
@@ -180,6 +197,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		engineBack:   make(chan struct{}, 1),
 		jobs:         jobs.New(nodeID),
 		agentCommand: cfg.AgentCommand,
+		unlock:       unlock,
 	}
 	s.removeCtx, s.stopRemovals = context.WithCancel(sctx)
 	s.linkMu.Lock() // until findOrphans ends: no link change comes before it
@@ -300,6 +318,7 @@ func (s *Server) Close() error {
 	}
 	s.closed = true
 	s.mu.Unlock()
+	defer s.unlock()
 	s.stopRemovals()
 
 	if s.hub != nil {
@@ -1434,17 +1453,12 @@ func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.S
 		return model.Settings{}, hub.Conflict("%v", err)
 	}
 	if err := UpdateFileConfig(s.home, func(f *FileConfig) error {
-		save := func(dst *string, was, is string) {
-			if is != was {
-				*dst = is
-			}
-		}
-		save(&f.NodeName, old.NodeName, next.NodeName)
-		save(&f.RelayListen, old.RelayListen, next.RelayListen) // no change: it can come from a flag, or startHost saved it
-		save(&f.PublicURL, old.Relay.PublicURL, next.Relay.PublicURL)
-		save(&f.RoutesURL, old.Relay.RoutesURL, next.Relay.RoutesURL)
-		save(&f.TrustedProxy, old.Relay.TrustedProxy, next.Relay.TrustedProxy)
-		save(&f.Runtime, old.Runtime, next.Runtime)
+		setChanged(&f.NodeName, old.NodeName, next.NodeName)
+		setChanged(&f.RelayListen, old.RelayListen, next.RelayListen) // no change: it can come from a flag, or startHost saved it
+		setChanged(&f.PublicURL, old.Relay.PublicURL, next.Relay.PublicURL)
+		setChanged(&f.RoutesURL, old.Relay.RoutesURL, next.Relay.RoutesURL)
+		setChanged(&f.TrustedProxy, old.Relay.TrustedProxy, next.Relay.TrustedProxy)
+		setChanged(&f.Runtime, old.Runtime, next.Runtime)
 		if next.RelayHost != old.RelayHost {
 			f.RelayHost = next.RelayHost
 		}

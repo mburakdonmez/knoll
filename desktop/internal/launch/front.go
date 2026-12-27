@@ -37,6 +37,7 @@ type WindowHandlers struct {
 	ScreenWindow      http.Handler
 	CloseScreenWindow http.Handler
 	Clipboard         http.Handler
+	Quit              http.Handler
 }
 
 // windowPrefix starts the path of every window endpoint.
@@ -54,6 +55,7 @@ func (h WindowHandlers) Routes() map[string]http.Handler {
 		"POST " + windowPrefix + "screen-window/close":          h.CloseScreenWindow,
 		"GET " + windowPrefix + "clipboard":                     h.Clipboard,
 		"PUT " + windowPrefix + "clipboard":                     h.Clipboard,
+		"POST " + windowPrefix + "quit":                         h.Quit,
 	}
 }
 

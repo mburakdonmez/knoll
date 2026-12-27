@@ -484,7 +484,11 @@ func (d *desktop) start(cfg config, cfgErr error) {
 	}
 	slog.Info("update method", "method", plan.Method, "kind", plan.Kind, "target", plan.Target, "detail", plan.Detail)
 	cfg.AgentCommand = d.agentCommand
-	hub, srv, err := startServer(d.ctx, cfg, launch.WindowHandlers{
+	service := d.waitForService(cfg)
+	if d.ctx.Err() != nil {
+		return // the app quits
+	}
+	hub, srv, err := startServer(d.ctx, cfg, service, launch.WindowHandlers{
 		CLI:               d.cliHandler(),
 		StartAtLogin:      d.loginHandler(),
 		OpenLoginItems:    d.openLoginItemsHandler(),
@@ -493,6 +497,7 @@ func (d *desktop) start(cfg config, cfgErr error) {
 		ScreenWindow:      d.screenWindowHandler(),
 		CloseScreenWindow: d.closeScreenWindowHandler(),
 		Clipboard:         d.clipboardHandler(),
+		Quit:              d.quitHandler(),
 	}, &update.Config{Plan: plan, Desktop: true, Args: relaunchArgs(), Quit: d.quit, UpdaterExe: clipath.Bundled()}, d.wake, d.hubStuck)
 	if err != nil {
 		d.fail("Knoll cannot start its server", err)
@@ -517,7 +522,7 @@ func (d *desktop) start(cfg config, cfgErr error) {
 	d.status.Store(&pageStatus{Text: "Opening Knoll…"})
 	d.window.SetURL(launch.WindowURL(hub.Base(), hub.Token(), runtime.GOOS, "/"))
 	d.notch = newNotchView(d, hub)
-	go d.statusLoop(hub)
+	go d.statusLoop(hub, service != nil)
 	go d.firstRootSetup()
 	d.autoQuit()
 }
@@ -554,16 +559,25 @@ func (d *desktop) labelled(title, msg string) (string, string) {
 
 // statusLoop refreshes the tray lines, the notch view and the knoll command
 // every 5 s, and at once after a settings change (notch_view, install_cli).
-func (d *desktop) statusLoop(hub *launch.Hub) {
+// service: hub is the server of the launchd service.
+func (d *desktop) statusLoop(hub *launch.Hub, service bool) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	var last launch.Status
 	first := true
+	loss := launch.ServiceLoss{Attached: service, Installed: d.serviceInstalled}
 	for {
 		d.syncWatcher()
 		ctx, cancel := context.WithTimeout(d.ctx, 5*time.Second)
 		snap, err := hub.Snapshot(ctx)
 		cancel()
+		if gone := loss.Poll(err); gone && d.ctx.Err() == nil {
+			if err := d.takeOver(); err != nil {
+				slog.Error("cannot start the app again", "err", err)
+			} else {
+				return
+			}
+		}
 		var st launch.Status
 		if err != nil {
 			if d.ctx.Err() != nil {
