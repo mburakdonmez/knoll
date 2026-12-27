@@ -252,9 +252,10 @@ code,
   background: var(--surface-2);
 }
 .topbar-end {
-  margin-left: auto;
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.5rem;
   min-width: 0;
 }
@@ -263,12 +264,22 @@ code,
 .topbar-end > * {
   flex: none;
 }
-.topbar-end > .profile-switcher {
+.topbar-end > :is(.profile-switcher, .account) {
   flex: 0 1 auto;
   min-width: 0;
 }
-.profile-switcher .menu-button {
+/* The current team stays readable: the width has room for the start of its name, and the button grows to its text. */
+.topbar-end > .team-switcher {
+  flex: 1 0 auto;
+  width: 7.5rem;
+  max-width: max-content;
+}
+:is(.profile-switcher, .team-switcher) .menu-button {
   max-width: 100%;
+}
+.team-switcher .menu-label strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .profile-switcher .menu-label .ellipsis {
   max-width: 22ch;
@@ -299,6 +310,37 @@ code,
 @media (max-width: 720px) {
   .profile-switcher .menu-label .ellipsis {
     max-width: 10ch;
+  }
+}
+/*
+ * Phones: the profile button gets narrower down to its dot and its arrow. When that is not sufficient, the controls go to
+ * a second line. The width is for the line break: the button then grows to its text.
+ */
+@media (max-width: 620px) {
+  .topbar,
+  .topbar-end {
+    flex-wrap: wrap;
+  }
+  .topbar-end {
+    position: relative;
+  }
+  .topbar-end > .profile-switcher {
+    flex-grow: 1;
+    width: 3.75rem;
+    max-width: max-content;
+  }
+  /* The menu opens at the right edge of the bar: below its button, it goes past the screen. */
+  .topbar-end > .menu {
+    position: static;
+  }
+}
+/* The smallest phones: without the word "Team", the bar needs no third line. */
+@media (max-width: 360px) {
+  .topbar-end > .team-switcher {
+    width: 5rem;
+  }
+  .team-switcher .menu-label > .muted {
+    display: none;
   }
 }
 .account {
@@ -2174,13 +2216,21 @@ a.tab {
 .update-pill:hover {
   background: color-mix(in srgb, var(--primary) 22%, var(--surface));
 }
-.update-card {
+/* A link to these parts scrolls them below the top bar, which has two lines on a phone. */
+.update-card,
+.shared-with {
   scroll-margin-top: 4.5rem;
 }
 .update-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+@media (max-width: 620px) {
+  .update-card,
+  .shared-with {
+    scroll-margin-top: 6.75rem;
+  }
+}
   gap: 0.5rem 0.75rem;
 }
 .update-versions {
@@ -5698,10 +5748,6 @@ label.check {
     width: auto;
     max-width: none;
     transform: none;
-  }
-  /* The buttons of the top bar get a second line when they do not fit. Issue #56 has the other pages. */
-  .app:has(.den-page) .topbar {
-    flex-wrap: wrap;
   }
 }
 /* The download menu opens below the file actions, at the right edge: beside its button it goes past the screen. */
