@@ -5,7 +5,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -32,6 +31,7 @@ import (
 	"github.com/mburakdonmez/knoll/desktop/internal/launch"
 	"github.com/mburakdonmez/knoll/desktop/internal/session"
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
+	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/roothelper"
 	"github.com/mburakdonmez/knoll/internal/server"
@@ -126,6 +126,12 @@ func run() int {
 		if !update.WaitPID(pid, time.Minute) {
 			slog.Warn("the previous version still runs", "pid", pid)
 		}
+	}
+	// While the app is open, `knoll move-server` moves no server into it.
+	if unlock, err := configfile.TryLock(server.DesktopLockPath(home)); err != nil {
+		slog.Warn("cannot lock the state folder for the app", "err", err)
+	} else {
+		defer unlock()
 	}
 	// os.Args keeps the flag: the single-instance handoff sends it to a running copy.
 	background := autostart.HasBackgroundFlag(os.Args[1:])
@@ -484,12 +490,14 @@ func (d *desktop) start(cfg config, cfgErr error) {
 		slog.Warn("updates are off: cannot find this app", "err", err)
 	}
 	slog.Info("update method", "method", plan.Method, "kind", plan.Kind, "target", plan.Target, "detail", plan.Detail)
-	service, loss := d.waitForService(cfg)
+	service, waited := d.waitForService(cfg)
 	if d.ctx.Err() != nil {
 		return // the app quits
 	}
-	if loss != nil && service == nil { // config.json can be a new one
-		loss = nil
+	if waited && service == nil { // config.json can be a new one, and the wait compared only that file with the service
+		for _, k := range launch.OptionVars(os.Environ()) {
+			os.Unsetenv(k)
+		}
 		if cfg, cfgErr = loadConfig(); cfgErr != nil {
 			d.fail("Knoll cannot read its configuration", cfgErr)
 			return
@@ -508,6 +516,9 @@ func (d *desktop) start(cfg config, cfgErr error) {
 		Quit:              d.quitHandler(),
 	}, &update.Config{Plan: plan, Desktop: true, Args: relaunchArgs(), Quit: d.quit, UpdaterExe: clipath.Bundled()}, d.wake, d.hubStuck)
 	if err != nil {
+		if d.ctx.Err() != nil {
+			return // the app quits: fail would wait for the main thread, which waits for this function
+		}
 		d.fail("Knoll cannot start its server", err)
 		return
 	}
@@ -530,7 +541,7 @@ func (d *desktop) start(cfg config, cfgErr error) {
 	d.status.Store(&pageStatus{Text: "Opening Knoll…"})
 	d.window.SetURL(launch.WindowURL(hub.Base(), hub.Token(), runtime.GOOS, "/"))
 	d.notch = newNotchView(d, hub)
-	go d.statusLoop(hub, loss)
+	go d.statusLoop(hub)
 	go d.firstRootSetup()
 	d.autoQuit()
 }
@@ -578,51 +589,24 @@ func (d *desktop) showStatus(st launch.Status) {
 	d.tray.SetTooltip(tip + "\n" + st.Engine)
 }
 
-// showBlocked shows the startup page with why this app does not run the server, or the UI again for "".
-func (d *desktop) showBlocked(hub *launch.Hub, why string) {
-	if why == "" {
-		d.hub.Store(hub)
-		d.window.SetURL(launch.WindowURL(hub.Base(), hub.Token(), runtime.GOOS, "/"))
-		return
-	}
-	slog.Warn("the launchd service is gone, and this app does not run the server", "why", why)
-	d.hub.Store(nil) // the tray items then only open the window
-	d.status.Store(&pageStatus{Text: launch.GoneText(why), Error: true})
-	d.window.SetURL("/")
-}
-
 // statusLoop refreshes the tray lines, the notch view and the knoll command
 // every 5 s, and at once after a settings change (notch_view, install_cli).
-// loss is not nil when hub is the server of the launchd service.
-func (d *desktop) statusLoop(hub *launch.Hub, loss *launch.ServiceLoss) {
+func (d *desktop) statusLoop(hub *launch.Hub) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	var last launch.Status
 	first := true
-	blocked := "" // why this app does not run the server in place of the service
 	for {
 		d.syncWatcher()
 		ctx, cancel := context.WithTimeout(d.ctx, 5*time.Second)
 		snap, err := hub.Snapshot(ctx)
 		cancel()
-		takeOver, why := loss.Poll(d.ctx, err)
-		if takeOver && d.ctx.Err() == nil {
-			if err := d.takeOver(); err != nil {
-				slog.Error("cannot start the app again", "err", err)
-			} else {
-				return
-			}
-		}
-		if why != blocked && d.ctx.Err() == nil {
-			blocked = why
-			d.showBlocked(hub, why)
-		}
 		var st launch.Status
 		if err != nil {
 			if d.ctx.Err() != nil {
 				return
 			}
-			st = launch.Status{Engine: cmp.Or(why, "Knoll server not answering")}
+			st = launch.Status{Engine: "Knoll server not answering"}
 			slog.Warn("status poll failed", "err", err)
 		} else {
 			st = launch.Describe(snap)

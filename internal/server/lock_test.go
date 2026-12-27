@@ -80,8 +80,9 @@ func TestFailedStartReleasesTheHome(t *testing.T) {
 		t.Fatal("started a relay on a port that is in use")
 	}
 	s := start(t, cfg)
+	lockWait = time.Hour // the end of the caller ends the wait
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	time.AfterFunc(10*time.Millisecond, cancel)
 	if _, err := Start(ctx, cfg); !errors.Is(err, context.Canceled) {
 		t.Fatalf("start of a caller that left = %v", err)
 	}
