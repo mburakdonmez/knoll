@@ -187,7 +187,13 @@ func TestFrontPassesTheRestToTheRunningServer(t *testing.T) {
 		t.Errorf("the CSP does not permit WebSockets to the front: %s", csp)
 	}
 
-	// Port links name the address that the window uses.
+	// Settings opens the license files in the browser, at the address of the window.
+	_, _, license := call(t, "GET", running.Base()+"/licenses/LICENSE", nil)
+	if code, _, body := call(t, "GET", front.Base()+"/licenses/LICENSE", nil); code != http.StatusOK || body != license {
+		t.Errorf("license = %d", code)
+	}
+
+	// The running server owns the port links and outlives the front, so they name the server.
 	req, err := http.NewRequest("POST", front.Base()+"/api/v1/port-urls", strings.NewReader(`{"node":"me:team:node","den":"dev","port":3000}`))
 	if err != nil {
 		t.Fatal(err)
@@ -202,19 +208,37 @@ func TestFrontPassesTheRestToTheRunningServer(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&link); err != nil {
 		t.Fatal(err)
 	}
-	_, port, _ := net.SplitHostPort(addr)
-	if !strings.HasPrefix(link.URL, front.Base()+"/p/") || !strings.HasSuffix(link.BrowserURL, ".localhost:"+port+"/") {
-		t.Errorf("port link = %+v, want the address %s", link, addr)
-	}
-
-	// On the host of a port link, each path belongs to the app in the den.
-	h := bearer(token)
-	h["Host"] = "p3000-unknown.localhost:" + port
-	if code, _, body := call(t, "GET", front.Base()+"/api/v1/desktop/clipboard", h); code != http.StatusNotFound || !strings.Contains(body, "port link expired") {
-		t.Errorf("window path on the host of a port link = %d %s", code, body)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(running.Base(), "http://"))
+	if !strings.HasPrefix(link.URL, running.Base()+"/p/") || !strings.HasSuffix(link.BrowserURL, ".localhost:"+port+"/") {
+		t.Errorf("port link = %+v, want the address %s", link, running.Base())
 	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("a window handler ran %d times", n)
+	}
+}
+
+func TestFrontRefusesOtherHosts(t *testing.T) {
+	var passed atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { passed.Add(1) }))
+	defer upstream.Close()
+	windows, calls := fakeWindows()
+	front, _ := frontOf(t, NewHub(upstream.URL, "good"), windows)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(front.Base(), "http://"))
+
+	for _, host := range []string{"p3000-abc.localhost:" + port, "localhost:" + port, "127.0.0.1", "relay.example.com"} {
+		for _, path := range []string{"/", "/p/abc/", "/api/v1/settings", "/api/v1/desktop/clipboard"} {
+			h := bearer("good")
+			h["Host"] = host
+			if code, _, body := call(t, "GET", front.Base()+path, h); code != http.StatusMisdirectedRequest {
+				t.Errorf("%s on the host %s = %d %s, want 421", path, host, code, body)
+			}
+		}
+	}
+	if passed.Load() != 0 || calls.Load() != 0 {
+		t.Errorf("%d requests went to the running server and %d to a window handler", passed.Load(), calls.Load())
+	}
+	if code, _, _ := call(t, "GET", front.Base()+"/", nil); code != http.StatusOK || passed.Load() != 1 {
+		t.Errorf("the own host = %d, %d requests passed", code, passed.Load())
 	}
 }
 
@@ -340,13 +364,37 @@ func TestFrontOfAStoppedServer(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadGateway || apiErr.Code != model.ErrUnavailable || apiErr.Message == "" {
 		t.Fatalf("settings of a stopped server: %v", err)
 	}
+
+	page := map[string]string{"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+	code, hdr, body := call(t, "GET", front.Base()+"/?shell=desktop&os=darwin", page)
+	if code != http.StatusBadGateway || !strings.HasPrefix(hdr.Get("Content-Type"), "text/html") ||
+		!strings.Contains(body, "The Knoll server does not answer. This page tries again.") {
+		t.Errorf("page load = %d %s %s", code, hdr.Get("Content-Type"), body)
+	}
+	// Not a page load: JSON.
+	for _, c := range []struct {
+		method  string
+		headers map[string]string
+	}{{"POST", page}, {"GET", nil}, {"GET", map[string]string{"Accept": "application/json"}}} {
+		code, hdr, body := call(t, c.method, front.Base()+"/api/v1/settings", c.headers)
+		if code != http.StatusBadGateway || hdr.Get("Content-Type") != "application/json" || !strings.Contains(body, model.ErrUnavailable) {
+			t.Errorf("%s with %v = %d %s", c.method, c.headers, code, body)
+		}
+	}
 }
 
 func TestFrontPort(t *testing.T) {
+	// On macOS, a listener on 127.0.0.1 can hide one on all interfaces.
+	for _, bind := range []string{"127.0.0.1", "0.0.0.0"} {
+		t.Run(bind, func(t *testing.T) { testFrontPort(t, bind) })
+	}
+}
+
+func testFrontPort(t *testing.T, bind string) {
 	windows, _ := fakeWindows()
 	// Another program can take the port between the two parts. Then the test tries another port.
 	for range 5 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		ln, err := net.Listen("tcp", bind+":0")
 		if err != nil {
 			t.Fatal(err)
 		}

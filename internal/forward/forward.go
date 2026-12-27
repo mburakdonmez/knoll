@@ -763,12 +763,12 @@ func listenProto(proto, bind string, port int) (io.Closer, error) {
 		// No probe: a dial cannot see a UDP listener. EADDRINUSE is the signal.
 		return net.ListenPacket("udp", net.JoinHostPort(bind, strconv.Itoa(port)))
 	}
-	return listenFree(bind, port)
+	return ListenFree(bind, port)
 }
 
-// listenFree listens on bind:port. It fails when a program already answers
+// ListenFree listens on bind:port. It fails when a program already answers
 // there: on macOS a listener on 127.0.0.1 can hide one on 0.0.0.0.
-func listenFree(bind string, port int) (net.Listener, error) {
+func ListenFree(bind string, port int) (net.Listener, error) {
 	probe := bind
 	if ip := net.ParseIP(bind); ip != nil && ip.IsUnspecified() {
 		probe = "127.0.0.1"

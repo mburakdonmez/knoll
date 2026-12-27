@@ -3,10 +3,10 @@ package launch
 import (
 	"context"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,8 +16,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mburakdonmez/knoll/internal/forward"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
+
+// unreachablePage is the answer to a page load while the running server does not answer.
+//
+//go:embed unreachable.html
+var unreachablePage []byte
 
 // WindowHandlers are the endpoints that only the desktop app has: they need its windows, dialogs and clipboard.
 // The server of this process mounts Routes as server.Config.ExtraHandlers. ServeFront serves them in front of a
@@ -83,7 +89,7 @@ func ServeFront(ctx context.Context, running *Hub, windows WindowHandlers) (*Hub
 // theme and the display preferences by origin, so the port must be the same at each start when possible.
 func listenFront(runningPort string) (net.Listener, error) {
 	if port, err := strconv.Atoi(runningPort); err == nil {
-		if ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port+1))); err == nil {
+		if ln, err := forward.ListenFree("127.0.0.1", port+1); err == nil {
 			return ln, nil
 		}
 	}
@@ -93,12 +99,15 @@ func listenFront(runningPort string) (net.Listener, error) {
 // frontHandler serves the front that listens on addr.
 func frontHandler(addr string, target *url.URL, token string, windows WindowHandlers) http.Handler {
 	proxy := &httputil.ReverseProxy{
-		// Host and Origin stay as the window sent them: the CSP of the UI and the port links use this address.
+		// Host and Origin stay as the window sent them: the CSP of the UI uses this address.
 		// The front adds no token and no X-Forwarded header.
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = target.Scheme
 			pr.Out.URL.Host = target.Host
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery // unchanged, also when Go cannot parse it
+			if pr.In.Method == http.MethodPost && pr.In.URL.Path == "/api/v1/port-urls" {
+				pr.Out.Host = target.Host // the link names this host, and it lives as long as the server
+			}
 		},
 		Transport: &http.Transport{ // no Proxy: running is on this machine
 			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
@@ -107,12 +116,17 @@ func frontHandler(addr string, target *url.URL, token string, windows WindowHand
 			DisableCompression:  true, // the window gets the encoding that it asked for
 		},
 		FlushInterval: -1,
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusBadGateway)
-			json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{
-				Code: model.ErrUnavailable, Message: "the Knoll server does not answer: " + err.Error()}})
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Security-Policy",
+					"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+				w.WriteHeader(http.StatusBadGateway)
+				w.Write(unreachablePage)
+				return
+			}
+			writeError(w, http.StatusBadGateway, model.ErrUnavailable, "the Knoll server does not answer: "+err.Error())
 		},
 	}
 	mux := http.NewServeMux()
@@ -121,13 +135,22 @@ func frontHandler(addr string, target *url.URL, token string, windows WindowHand
 	}
 	mux.Handle("/", proxy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Another host is a port link (p<port>-<token>.localhost): all its paths belong to the app in the den.
-		if r.Host == addr && strings.HasPrefix(r.URL.Path, windowPrefix) {
+		switch {
+		case r.Host != addr: // the windows use only addr, and port links name the running server
+			writeError(w, http.StatusMisdirectedRequest, model.ErrBadRequest, "this address serves only http://"+addr)
+		case strings.HasPrefix(r.URL.Path, windowPrefix):
 			mux.ServeHTTP(w, r)
-			return
+		default:
+			proxy.ServeHTTP(w, r)
 		}
-		proxy.ServeHTTP(w, r)
 	})
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(model.ErrorBody{Error: model.ErrorDetail{Code: code, Message: message}})
 }
 
 // requireToken lets only requests with the local token in the Authorization header through. The answer to others is
@@ -136,9 +159,7 @@ func requireToken(token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(tok)), []byte(token)) != 1 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			io.WriteString(w, `{"error":{"code":"unauthorized","message":"local token required"}}`+"\n")
+			writeError(w, http.StatusUnauthorized, model.ErrUnauthorized, "local token required")
 			return
 		}
 		next.ServeHTTP(w, r)
