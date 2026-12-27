@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -199,6 +200,9 @@ func (f *fakeNode) Close() error { f.mu.Lock(); f.closed = true; f.mu.Unlock(); 
 
 func (f *fakeNode) isClosed() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.closed }
 
+// bytesPath and a number is a path of a fakeNode whose answer has a body of that many bytes.
+const bytesPath = "/api/v1/bytes/"
+
 func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	link, scoped := runner.LinkFromContext(r.Context())
 	visible := func(l string) bool { return !scoped || l == link }
@@ -217,6 +221,12 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/dens/"); ok && r.Method == "DELETE" {
 		f.delete(w, r, id, visible)
+		return
+	}
+	if size, ok := strings.CutPrefix(r.URL.Path, bytesPath); ok {
+		n, _ := strconv.Atoi(size)
+		w.Header().Set("Content-Length", size)
+		w.Write(make([]byte, n))
 		return
 	}
 	f.mu.Lock()

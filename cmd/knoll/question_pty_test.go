@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -27,15 +28,52 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// asKnoll makes the test binary run as the real knoll: startKnoll sets it.
-const asKnoll = "KNOLL_TEST_AS_KNOLL"
+// asKnoll makes the test binary run as the real knoll: startKnoll sets it. asJob makes it run knollJob.
+const (
+	asKnoll = "KNOLL_TEST_AS_KNOLL"
+	asJob   = "KNOLL_TEST_AS_JOB"
+)
 
 func TestMain(m *testing.M) {
+	if os.Getenv(asJob) == "1" {
+		os.Exit(knollJob())
+	}
 	if os.Getenv(asKnoll) == "1" {
 		main()
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+// knollJob runs knoll as a job of a shell. It stops only after each thread of knoll stopped: before that, a read of knoll
+// can take the next input of the shell. At the end, it shows the state of the terminal that knoll left.
+func knollJob() int {
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGINT, syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU) // only for knoll
+	knoll := exec.Command(os.Args[0], os.Args[1:]...)
+	knoll.Env = append(os.Environ(), asJob+"=")
+	knoll.Stdin, knoll.Stdout, knoll.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := knoll.Start(); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	for {
+		var s syscall.WaitStatus
+		_, err := syscall.Wait4(knoll.Process.Pid, &s, syscall.WUNTRACED, nil)
+		switch {
+		case errors.Is(err, syscall.EINTR):
+		case err != nil:
+			fmt.Println(err)
+			return 1
+		case s.Exited() || s.Signaled():
+			fmt.Println("after knoll:")
+			stty := exec.Command("stty", "-a")
+			stty.Stdin, stty.Stdout, stty.Stderr = os.Stdin, os.Stdout, os.Stderr
+			_ = stty.Run()
+			return s.ExitStatus()
+		default: // knoll is stopped
+			_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP) // until fg
+		}
+	}
 }
 
 // shell runs its arguments as a shell script does. It writes the PID and the exit code to file 3. Then it keeps the
@@ -563,14 +601,13 @@ func TestQuestionAfterFg(t *testing.T) {
 			hub := relay(t)
 			team := hub.AddTeam("ops", "ann@example.com")
 			script := filepath.Join(tempDir(t), "ask")
-			// The script shows the state that knoll left. After fg, bash puts back its own.
-			text := "trap : INT\n'" + strings.Join(append([]string{os.Args[0], "secret", "--url", hub.URL(), "--token",
-				hub.Session("ann@example.com"), "--team", team}, tc.ask...), "' '") +
-				"'\ncode=$?\necho after knoll:\nstty -a\nexit $code\n"
+			// The job shows the state that knoll left. After fg, bash puts back its own.
+			text := "exec '" + strings.Join(append([]string{os.Args[0], "secret", "--url", hub.URL(), "--token",
+				hub.Session("ann@example.com"), "--team", team}, tc.ask...), "' '") + "'\n"
 			if err := os.WriteFile(script, []byte(text), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			b := startBash(t, bash, "ASK="+script)
+			b := startBash(t, bash, "ASK="+script, asJob+"=1")
 			if tc.background {
 				b.runs("stty -echo -icanon") // as the line editor of a shell
 				b.runs("sh \"$ASK\" &")

@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -39,9 +42,29 @@ func TestCanceledSecretUseIsInTheActivityLog(t *testing.T) {
 		{"no value", model.SecretUseType, context.Canceled, 0},
 	} {
 		ctx, cancel := context.WithCancel(context.Background())
+		stopped := make(chan struct{})
+		stop := sync.OnceFunc(func() { close(stopped) })
 		r := runner.NewFakeRunner(t, func(ctx context.Context, opts backend.ExecOptions) (backend.ExecResult, error) {
-			if opts.Stdin != nil { // the typing or the clipboard, not the stop
-				cancel()
+			if opts.Stdin == nil {
+				if slices.ContainsFunc(opts.Cmd, func(arg string) bool { return strings.Contains(arg, "KNOLL_INPUT=") }) {
+					stop() // this command ends the typing
+				}
+				return backend.ExecResult{}, ctx.Err()
+			}
+			cancel()
+			// The command goes on until the node ends it. If it ended before, the node could see its end before the cancel.
+			var limit <-chan time.Time
+			if tt.action == model.SecretUseClipboard {
+				limit = time.After(10 * time.Second)
+			}
+			select {
+			case <-stopped: // the typing
+			case <-ctx.Done(): // the clipboard: the cancel ends the command
+				if tt.action == model.SecretUseType { // the node ends it so when its stop has no effect for 10 s
+					t.Errorf("%s: the node did not stop the command", tt.name)
+				}
+			case <-limit:
+				t.Errorf("%s: the cancel did not end the command", tt.name)
 			}
 			return backend.ExecResult{}, ctx.Err()
 		})
