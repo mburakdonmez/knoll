@@ -123,7 +123,7 @@ func (m *imageManager) recordBuildTime(engine string, kind model.DenKind, bt bui
 	}
 }
 
-// imageUpdates reads image-updates.json: the app version whose images each engine got.
+// imageUpdates reads image-updates.json: the app version whose auto image update ended on each engine.
 func (m *imageManager) imageUpdates() map[string]string {
 	m.filesMu.Lock()
 	defer m.filesMu.Unlock()
@@ -143,21 +143,5 @@ func (m *imageManager) recordImageUpdate(engine, version string) error {
 		return err
 	}
 	all[engine] = version
-	return writeJSONFile(path, all)
-}
-
-// forgetImageUpdate drops the record of engine, so the next check queues again.
-func (m *imageManager) forgetImageUpdate(engine string) error {
-	m.filesMu.Lock()
-	defer m.filesMu.Unlock()
-	path := filepath.Join(m.r.cfg.Home, imageUpdatesFile)
-	all := map[string]string{}
-	if err := readJSONFile(path, &all); err != nil {
-		return err
-	}
-	if _, ok := all[engine]; !ok {
-		return nil
-	}
-	delete(all, engine)
 	return writeJSONFile(path, all)
 }

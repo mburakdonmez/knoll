@@ -103,7 +103,7 @@ type Runner struct {
 	closed    bool                // after Close: no new background work
 	locks     map[string]*denLock // per den, see lock and lockQuiet
 	creating  map[string]*createOp
-	jobIDs    map[string]string     // jobs this runner queued that can end or start again -> engine of an auto image update ("" otherwise)
+	jobIDs    map[string]bool       // jobs this runner queued that can end or start again
 	portConns portConns             // open connections of forwarded ports
 	ents      entrances             // den entrances
 	touched   map[string]time.Time  // den -> last LastActiveAt write (see touch)
@@ -120,6 +120,7 @@ type Runner struct {
 	snapshotting      map[string]cloneSnap
 	cloneRuns         map[string]*cloneRun
 	clonesIn          map[string]*cloneIn
+	cloneWhys         map[string]cloneWhy // incoming clones that ended without success
 	cloneRecovering   bool
 	cloneRecoverAgain bool
 	cloneMu           chan struct{} // one journal recovery at a time; also the phase writes of incoming clones (see lockClones)
@@ -202,8 +203,8 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		log:    slog.Default().With("component", "runner"),
 		ctx:    rctx,
 		cancel: cancel, closeCtx: closing, stopClosing: stopClosing,
-		locks: map[string]*denLock{}, creating: map[string]*createOp{}, jobIDs: map[string]string{},
-		snapshotting: map[string]cloneSnap{}, cloneRuns: map[string]*cloneRun{}, clonesIn: map[string]*cloneIn{},
+		locks: map[string]*denLock{}, creating: map[string]*createOp{}, jobIDs: map[string]bool{},
+		snapshotting: map[string]cloneSnap{}, cloneRuns: map[string]*cloneRun{}, clonesIn: map[string]*cloneIn{}, cloneWhys: map[string]cloneWhy{},
 		cloneMu: make(chan struct{}, 1),
 		conns:   map[string]*engineConn{},
 		jobs:    cfg.Jobs,
@@ -355,20 +356,9 @@ func (r *Runner) enqueueNoted(s jobs.Spec) (model.Job, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	maps.DeleteFunc(r.jobIDs, func(id, _ string) bool { return !canAct[id] })
-	if _, ok := r.jobIDs[j.ID]; !ok {
-		r.jobIDs[j.ID] = ""
-	}
+	maps.DeleteFunc(r.jobIDs, func(id string, _ bool) bool { return !canAct[id] })
+	r.jobIDs[j.ID] = true
 	return j, nil
-}
-
-// markAuto notes that js are an auto image update of engine.
-func (r *Runner) markAuto(js []model.Job, engine string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, j := range js {
-		r.jobIDs[j.ID] = engine
-	}
 }
 
 // CloseSoon tells that Close comes soon. Work in an engine that does not answer then ends after callWait. knoll serve calls
@@ -380,7 +370,7 @@ func (r *Runner) CloseSoon() { r.stopClosing() }
 // outlive it.
 func (r *Runner) Close() error {
 	r.CloseSoon()           // an image update check that waits for an engine ends now
-	r.img.autoJobsMu.Lock() // an auto image update queues and records all its jobs, or none
+	r.img.autoJobsMu.Lock() // an auto image update queues all its jobs, or none
 	r.mu.Lock()
 	r.closed = true
 	r.mu.Unlock()
@@ -408,24 +398,17 @@ func (r *Runner) Close() error {
 	return errors.Join(r.store.Close(), r.act.Close())
 }
 
-// cancelJobs cancels the active jobs in ids. An auto image update that did
-// not finish is forgotten, so the next runner queues it again.
-func (r *Runner) cancelJobs(ids map[string]string) {
+// cancelJobs cancels the active jobs in ids.
+func (r *Runner) cancelJobs(ids map[string]bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
 	for _, j := range r.jobs.List() {
-		auto, ok := ids[j.ID]
-		if !ok || (j.State != model.JobQueued && j.State != model.JobRunning) {
+		if !ids[j.ID] || (j.State != model.JobQueued && j.State != model.JobRunning) {
 			continue
 		}
 		var ended *jobs.Error // the job ended after the read, for example a load with its download
 		if _, err := r.jobs.Cancel(ctx, j.ID); err != nil && !errors.As(err, &ended) {
 			r.log.Warn("cancel job at close", "job", j.ID, "err", err)
-		}
-		if auto != "" {
-			if err := r.img.forgetImageUpdate(auto); err != nil {
-				r.log.Warn("forget image update", "engine", auto, "err", err)
-			}
 		}
 	}
 }

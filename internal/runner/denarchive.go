@@ -436,18 +436,17 @@ func (r *Runner) ImportDen(ctx context.Context, body io.Reader, req model.Import
 		}
 	}
 	link, _ := LinkFromContext(ctx)
-	b, in, err := r.prepareIn(ctx, link, cm, retag)
+	b, in, err := r.prepareIn(ctx, link, cm, retag, false)
 	if err != nil {
 		return model.Den{}, err
 	}
-	r.mu.Lock()
-	in.waiting = true // the request is the only caller: its end ends the import
-	r.mu.Unlock()
+	defer r.cloneInWorks(in)() // the request is the only caller: its end ends the import
 	stop := context.AfterFunc(in.ctx, cancel)
 	defer stop()
 	fail := func(err error) (model.Den, error) {
 		r.log.Warn("import a den", "den", b.ID, "name", b.Name, "err", err)
-		r.endCloneIn(b.ID, err.Error())
+		r.stopCloneIn(in, err)
+		<-in.op.done // nothing of the import stays after its answer
 		if errors.Is(err, context.Canceled) {
 			err = errors.New("the import was canceled")
 		}
@@ -479,7 +478,7 @@ func (r *Runner) ImportDen(ctx context.Context, body io.Reader, req model.Import
 	}
 	rec, err := r.finishIn(ctx, in, b.ID)
 	if err != nil {
-		return model.Den{}, err
+		return fail(err)
 	}
 	e := in.caller.Event(b.ID, model.ActivityGroupLifecycle, "den.import")
 	e.Target = m.Den.Name

@@ -733,7 +733,7 @@ func TestCloneInRefusesAForgottenID(t *testing.T) {
 	if err := r.Forget(ctx, b.ID); err != nil {
 		t.Fatal(err)
 	}
-	m := model.CloneManifest{CloneID: b.ID, RootFS: model.RootFSDrop, HomeVolume: true,
+	m := model.CloneManifest{CloneID: b.ID, Source: "0123456789ab", SourceNode: "node-a", RootFS: model.RootFSDrop, HomeVolume: true,
 		Den: model.Den{Name: "x", Kind: model.KindShell, Engine: model.EngineDocker, Image: images.Tag("shell")}}
 	if _, err := r.PrepareCloneIn(WithCloneGrant(WithLink(ctx, "second"), b.ID), m); Code(err) != model.ErrConflict {
 		t.Errorf("prepare = %v, want a conflict", err)

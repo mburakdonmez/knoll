@@ -65,7 +65,7 @@ A new Knoll version can need new den images. The images of the older version sta
 
 | Mode | What happens |
 |---|---|
-| Auto | After an app update, Knoll queues the update of each outdated image when the runtime is ready. |
+| Auto | After an app update, Knoll queues the update of each outdated image when the runtime is ready. When all jobs of this update ended, Knoll does not try again until the next version, also when an image failed or you canceled it: use **Update**. If Knoll stops before all jobs ended, the next start updates each image that is still outdated, also one that failed or that you canceled. |
 | Ask (default) | The Runtimes tab of the node page shows "Den images have an update" with **Prepare everything**, and each outdated row has **Update**. |
 | Off | The rows show "Outdated" only. **Update** stays in each row. |
 

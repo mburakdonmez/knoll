@@ -79,6 +79,7 @@ type entry struct {
 	seq    uint64 // queue position: lower runs first
 	cancel context.CancelFunc
 	done   chan struct{} // closed when Run returns
+	ended  chan struct{} // closed when the job ends; a retry makes a new one
 	cause  string        // id of the dep that failed or canceled this job
 }
 
@@ -140,8 +141,9 @@ func (q *Queue) Enqueue(s Spec) (model.Job, error) {
 	q.prune()
 	q.seq++
 	e := &entry{
-		spec: s,
-		seq:  q.seq,
+		spec:  s,
+		seq:   q.seq,
+		ended: make(chan struct{}),
 		job: model.Job{
 			ID:        cmp.Or(s.ID, newID()),
 			Kind:      s.Kind,
@@ -216,6 +218,24 @@ func (q *Queue) Get(id string) (model.Job, bool) {
 	return snapshot(e), true
 }
 
+// Wait waits until job id ends in any state, or until ctx ends. A job that is not in the list has ended.
+func (q *Queue) Wait(ctx context.Context, id string) error {
+	q.mu.Lock()
+	e, ok := q.entries[id]
+	if !ok {
+		q.mu.Unlock()
+		return nil
+	}
+	end := e.ended
+	q.mu.Unlock()
+	select {
+	case <-end:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Cancel cancels a queued job at once, or a running job: it cancels the
 // job's context and waits until Run returns or ctx ends.
 func (q *Queue) Cancel(ctx context.Context, id string) (model.Job, error) {
@@ -227,8 +247,7 @@ func (q *Queue) Cancel(ctx context.Context, id string) (model.Job, error) {
 	}
 	switch e.job.State {
 	case model.JobQueued:
-		q.finish(e, model.JobCanceled, "")
-		cleanups := append([]func(){e.spec.OnCancel}, q.schedule()...)
+		cleanups := append([]func(){q.finish(e, model.JobCanceled, "")}, q.schedule()...)
 		j := snapshot(e)
 		q.mu.Unlock()
 		runAll(cleanups)
@@ -317,6 +336,7 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 		x.job.QueuedAt = &now
 		x.job.StartedAt = nil
 		x.job.FinishedAt = nil
+		x.ended = make(chan struct{})
 	}
 	cleanups := q.schedule()
 	j := snapshot(e)
@@ -385,8 +405,7 @@ func (q *Queue) schedule() []func() {
 	if q.closed {
 		for _, e := range q.entries {
 			if e.job.State == model.JobQueued {
-				q.finish(e, model.JobCanceled, "")
-				cleanups = append(cleanups, e.spec.OnCancel)
+				cleanups = append(cleanups, q.finish(e, model.JobCanceled, ""))
 			}
 		}
 		return cleanups
@@ -419,9 +438,8 @@ func (q *Queue) schedule() []func() {
 					e.cause = d
 					break deps
 				case model.JobCanceled:
-					q.finish(e, model.JobCanceled, "")
+					cleanups = append(cleanups, q.finish(e, model.JobCanceled, ""))
 					e.cause = d
-					cleanups = append(cleanups, e.spec.OnCancel)
 					break deps
 				case model.JobQueued, model.JobRunning:
 					ready = false
@@ -480,8 +498,7 @@ func (q *Queue) run(ctx context.Context, e *entry, done chan struct{}) {
 	case err == nil:
 		q.finish(e, model.JobDone, "")
 	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
-		q.finish(e, model.JobCanceled, "")
-		cleanups = append(cleanups, e.spec.OnCancel)
+		cleanups = append(cleanups, q.finish(e, model.JobCanceled, ""))
 	default:
 		q.finish(e, model.JobFailed, err.Error())
 	}
@@ -490,12 +507,22 @@ func (q *Queue) run(ctx context.Context, e *entry, done chan struct{}) {
 	runAll(cleanups)
 }
 
-func (q *Queue) finish(e *entry, state, msg string) {
+// finish ends a job. It returns the cleanup of a canceled one, or nil: call it without the lock. A job without a retry
+// does not run again, so the list does not keep what its functions hold.
+func (q *Queue) finish(e *entry, state, msg string) (cleanup func()) {
+	if state == model.JobCanceled {
+		cleanup = e.spec.OnCancel
+	}
+	if e.spec.NoRetry {
+		e.spec.Run, e.spec.OnCancel = nil, nil
+	}
 	now := q.now()
 	e.job.State = state
 	e.job.Error = msg
 	e.job.FinishedAt = &now
 	e.job.Progress = endProgress(e.job.Progress, state)
+	close(e.ended)
+	return cleanup
 }
 
 // endProgress is a copy of p for a finished job: no speed or time left; a

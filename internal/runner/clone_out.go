@@ -25,6 +25,14 @@ const (
 	labelCloneAutoName = "knoll.clone.auto-name" // "1": the name is a default; the target may add -2, -3, ...
 )
 
+// cloneAbortLimit is the time of the call that aborts a clone on its target node. It is longer than cloneAbortWait of the
+// target. Tests shorten it.
+var cloneAbortLimit = 30 * time.Second
+
+// cloneReadTimeout ends a section whose engine gives no byte for this time. The idle limit of the target node comes first,
+// and its answer cannot arrive while the call waits for this read. Tests shorten it.
+var cloneReadTimeout = cloneIdleTimeout + time.Minute
+
 // cloneOut is POST /api/v1/dens/{id}/clone to another node: the relay
 // granted clone id grant on node cr.Node.
 func (r *Runner) cloneOut(ctx context.Context, id string, cr model.CloneRequest, grant string) (model.CloneResponse, error) {
@@ -173,7 +181,7 @@ func (r *Runner) runCloneOut(ctx context.Context, report func(*model.Progress), 
 		if r.ctx.Err() != nil {
 			return err // Knoll stops: the recovery at the next start ends the clone
 		}
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cleanupTimeout)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cloneAbortLimit+cleanupTimeout)
 		defer cancel()
 		if rerr := r.recoverCloneID(cctx, clone.ID); rerr != nil {
 			r.log.Warn("clean up a failed clone", "clone", clone.ID, "err", rerr)
@@ -224,14 +232,23 @@ func (r *Runner) cloneOutSteps(ctx context.Context, clone store.Record, m model.
 		return fmt.Errorf("prepare the clone on node %s: %w", run.node, err)
 	}
 	var sections []model.CloneSection
-	send := func(step, name string, open func() (io.ReadCloser, error)) error {
+	send := func(step, name string, open func(context.Context) (io.ReadCloser, error)) error {
 		return steps.run(step, func() error {
-			rc, err := open()
-			if err != nil {
-				return err
+			ctx, cancel := context.WithCancelCause(ctx)
+			defer cancel(nil)
+			noData := fmt.Errorf("the runtime of the source den gave no data for %s", cloneReadTimeout)
+			limit := time.AfterFunc(cloneReadTimeout, func() { cancel(noData) })
+			defer limit.Stop()
+			rc, err := open(ctx)
+			limit.Stop()
+			var s model.CloneSection
+			if err == nil {
+				defer rc.Close()
+				s, err = r.sendSection(ctx, func() { cancel(nil) }, d.LinkID, clone.ID, name, &timedReader{rc, limit}, func(n int64) { run.tracker.Received(step, n) })
 			}
-			defer rc.Close()
-			s, err := r.sendSection(ctx, d.LinkID, clone.ID, name, rc, func(n int64) { run.tracker.Received(step, n) })
+			if err != nil && context.Cause(ctx) == noData { // err is only the effect
+				err = noData
+			}
 			if err != nil {
 				return fmt.Errorf("send %s: %w", name, err)
 			}
@@ -240,14 +257,14 @@ func (r *Runner) cloneOutSteps(ctx context.Context, clone store.Record, m model.
 		})
 	}
 	if d.CommitRef != "" {
-		if err := send("send-image", model.CloneSectionRootFS, func() (io.ReadCloser, error) {
+		if err := send("send-image", model.CloneSectionRootFS, func(ctx context.Context) (io.ReadCloser, error) {
 			return snap.srcBE.SaveImage(ctx, d.CommitRef)
 		}); err != nil {
 			return err
 		}
 	}
 	if d.HomeVolume {
-		if err := send("send-home", model.CloneSectionHome, func() (io.ReadCloser, error) {
+		if err := send("send-home", model.CloneSectionHome, func(ctx context.Context) (io.ReadCloser, error) {
 			return snap.srcBE.CopyFrom(ctx, d.StageID, cloneStageDir+"/knoll")
 		}); err != nil {
 			return err
@@ -352,9 +369,22 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// timedReader reads the engine. limit runs only during a read, not while the network or the target node holds up the section.
+type timedReader struct {
+	r     io.Reader
+	limit *time.Timer
+}
+
+func (t *timedReader) Read(p []byte) (int, error) {
+	t.limit.Reset(cloneReadTimeout)
+	defer t.limit.Stop()
+	return t.r.Read(p)
+}
+
 // sendSection streams raw as zstd to the target node and compares the
-// bytes and SHA-256 that the target decoded with the raw bytes sent.
-func (r *Runner) sendSection(ctx context.Context, linkID, cloneID, name string, raw io.Reader, moved func(int64)) (model.CloneSection, error) {
+// bytes and SHA-256 that the target decoded with the raw bytes sent. stop ends the read of raw: an engine that gives no
+// more bytes does not keep a send that failed.
+func (r *Runner) sendSection(ctx context.Context, stop context.CancelFunc, linkID, cloneID, name string, raw io.Reader, moved func(int64)) (model.CloneSection, error) {
 	pr, pw := io.Pipe()
 	hc := newHashCounter()
 	wire := &byteCounter{w: pw}
@@ -386,6 +416,9 @@ func (r *Runner) sendSection(ctx context.Context, linkID, cloneID, name string, 
 	}()
 	got, err := r.cfg.Clones.Send(ctx, linkID, cloneID, name, pr)
 	pr.CloseWithError(errors.New("the send ended"))
+	if err != nil {
+		stop()
+	}
 	encErr := <-encDone
 	if err != nil {
 		return model.CloneSection{}, err

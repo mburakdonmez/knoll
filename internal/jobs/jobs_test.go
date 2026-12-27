@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -499,5 +501,91 @@ func TestEndProgress(t *testing.T) {
 	}
 	if p.Percent != 40 || p.Steps[1].State != model.StepActive {
 		t.Fatal("endProgress changed its input")
+	}
+}
+
+// Wait sees each end of a job, also of one that never ran, and a retry starts a new wait.
+func TestWait(t *testing.T) {
+	q := New("n1")
+	defer q.Close()
+	ctx := context.Background()
+	soon := func(id string) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return q.Wait(ctx, id)
+	}
+	first := newGate()
+	a := q.mustEnqueue(Spec{Kind: "k", Run: first.run})
+	b := q.mustEnqueue(Spec{Kind: "k", After: []string{a.ID}, Run: newGate().run})
+	first.waitStarted(t)
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if err := q.Wait(short, b.ID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a job that waits: %v", err)
+	}
+	first.release <- errors.New("no space")
+	for _, id := range []string{a.ID, b.ID, "job_unknown"} {
+		if err := soon(id); err != nil {
+			t.Fatalf("job %s: %v", id, err)
+		}
+	}
+	if _, err := q.Retry(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	first.waitStarted(t)
+	waited := make(chan error, 1)
+	go func() { waited <- soon(b.ID) }()
+	select {
+	case err := <-waited:
+		t.Fatalf("a wait for the retry ends before the retry: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	if _, err := q.Cancel(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-waited; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A job without a retry does not run again. While it stays in the list, it keeps nothing of its functions.
+func TestEndedJobWithoutRetryKeepsNoData(t *testing.T) {
+	q := New("n1")
+	defer q.Close()
+	for state, cancel := range map[string]bool{model.JobDone: false, model.JobFailed: false, model.JobCanceled: true} {
+		cleaned := make(chan struct{}, 1)
+		id, data := func() (string, weak.Pointer[[4096]byte]) {
+			data := new([4096]byte)
+			j := q.mustEnqueue(Spec{Kind: "k", NoRetry: true, Run: func(ctx context.Context, _ func(*model.Progress)) error {
+				data[0]++
+				if cancel {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				if state == model.JobFailed {
+					return errors.New("no way")
+				}
+				return nil
+			}, OnCancel: func() { data[1]++; cleaned <- struct{}{} }})
+			return j.ID, weak.Make(data)
+		}()
+		if cancel {
+			if _, err := q.Cancel(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+			<-cleaned
+		}
+		for j, _ := q.Get(id); j.State != state; j, _ = q.Get(id) {
+			if ended(j.State) || j.State == model.JobDone || j.ID == "" {
+				t.Fatalf("job %+v, want %s", j, state)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		for end := time.Now().Add(5 * time.Second); data.Value() != nil; time.Sleep(time.Millisecond) {
+			runtime.GC()
+			if time.Now().After(end) {
+				t.Fatalf("a job that is %s keeps its data", state)
+			}
+		}
 	}
 }
