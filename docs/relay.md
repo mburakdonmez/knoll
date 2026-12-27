@@ -66,6 +66,33 @@ Important options of a relay:
 
 The [CLI reference](cli.md) and `knoll serve --help` list all flags.
 
+### Options in config.json
+
+The desktop app gets no flags. It reads the options from `config.json` in `$KNOLL_HOME` (default `~/.knoll`). `knoll serve` reads the same keys. A flag wins over the environment variable, which wins over the key.
+
+| Flag | Environment | Key | Value of the key |
+|---|---|---|---|
+| `--relay-host` | `KNOLL_RELAY_HOST` | `relay_host` | `true` or `false` |
+| `--listen` | `KNOLL_LISTEN` | `listen` | text |
+| `--relay-listen` | `KNOLL_RELAY_LISTEN` | `relay_listen` | text |
+| `--public-url` | `KNOLL_PUBLIC_URL` | `public_url` | text |
+| `--trusted-proxy` | `KNOLL_TRUSTED_PROXY` | `trusted_proxy` | text |
+| `--routes-url` | `KNOLL_ROUTES_URL` | `routes_url` | text |
+| `--relay-ports` | `KNOLL_RELAY_PORTS` | `relay_ports` | text |
+| `--signup` | `KNOLL_SIGNUP` | `signup` | `"open"`, `"invite"` or `"closed"` |
+| `--owner-email` | `KNOLL_OWNER_EMAIL` | `owner_email` | text |
+| `--plans` | `KNOLL_PLANS` | `plans` | `"on"` or `"off"` |
+| `--builtin-engine` | `KNOLL_BUILTIN_ENGINE` | `builtin_engine` | `"on"` or `"off"` |
+| `--no-runner` | `KNOLL_NO_RUNNER` | `no_runner` | `true` or `false` |
+| `--insecure-relay` | `KNOLL_INSECURE_RELAY` | `insecure_relay` | `true` or `false` |
+| `--secrets-store` | `KNOLL_SECRETS_STORE` | `secrets_store` | text |
+| `--secrets-passphrase-file` | `KNOLL_SECRETS_PASSPHRASE_FILE` | `secrets_passphrase_file` | text |
+| `--secrets-versions` | `KNOLL_SECRETS_VERSIONS` | `secrets_versions` | number |
+
+The other options, for example SMTP, the plan limits and Stripe, have no key.
+
+While the relay is on, **Settings**, **Host a relay** changes the listener, the public URL, the trusted proxy and the routes URL. **Save** starts the relay again, and nodes and people connect again after some seconds. It writes only the options that you changed. For the other keys, quit Knoll, change the file, and start Knoll again.
+
 ## How a node joins a team
 
 A node joins a team through a **link**. The node opens the tunnel to the relay (a WebSocket on `/api/v1/tunnel`), so the node needs no open ports and no public address.

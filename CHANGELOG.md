@@ -4,6 +4,16 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Settings**, **Host a relay** has fields for the listener, the public URL, the trusted proxy and the routes URL of the relay in this process. **Save** starts the relay again. `PUT /api/v1/settings` takes `public_url`, `routes_url` and `trusted_proxy`.
+- `config.json` takes `trusted_proxy` and `plans` (`on` or `off`). `docs/relay.md`, "Options in config.json", lists each option of a relay with its flag, its environment variable and its key.
+
+### Fixed
+
+- Knoll reads the keys `routes_url`, `relay_ports` and `builtin_engine` of `config.json`. Before, it ignored them, although the docs name them. Look at these keys in your file before you update, because they apply now.
+- A change on the Settings page does not write the value of a flag or an environment variable into `config.json` any more. It also does not start the relay again when no option of the relay changed.
+
 ## [0.3.3] - 2026-12-29
 
 ### Before you update

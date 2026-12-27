@@ -679,9 +679,13 @@ func (s *Server) Settings() model.Settings {
 	defer s.mu.Unlock()
 	relayHost, runnerOn := s.cfg.RelayHost, !s.cfg.NoRunner
 	onboarded, notch, install := s.onboarded, s.notchView, s.installCLI
+	relayOpts := s.cfg.Relay
 	st := model.Settings{
 		NodeName:       s.cfg.NodeName,
 		RelayHost:      &relayHost,
+		PublicURL:      &relayOpts.PublicURL,
+		RoutesURL:      &relayOpts.RoutesURL,
+		TrustedProxy:   &relayOpts.TrustedProxy,
 		Links:          links,
 		RunnerEnabled:  &runnerOn,
 		DefaultRuntime: s.cfg.Runtime,
@@ -1351,15 +1355,13 @@ func (s *Server) fillTeamsOnce(ctx context.Context) (done bool) {
 	return done
 }
 
-// UpdateSettings implements hub.Backend. Nil pointers and empty strings
-// keep the current value; links are changed through /api/v1/links. The
-// result is saved to config.json and applied without a restart.
+// UpdateSettings implements hub.Backend: it applies in without a restart. Nil pointers and empty strings keep the value.
+// Clients send back what they read, so only a changed option goes to config.json: the value of a flag does not.
 func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.Settings, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	s.mu.Lock()
-	old := s.cfg
-	oldOnboarded, oldNotch, oldInstall := s.onboarded, s.notchView, s.installCLI
+	old, oldOnboarded, oldNotch, oldInstall := s.cfg, s.onboarded, s.notchView, s.installCLI
 	s.mu.Unlock()
 
 	next := old
@@ -1372,9 +1374,17 @@ func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.S
 	if in.RelayHost != nil {
 		next.RelayHost = *in.RelayHost
 	}
-	if in.RelayListen != "" && in.RelayListen != s.RelayAddr() { // the address in use is no change
-		next.RelayListen = in.RelayListen
+	if v := strings.TrimSpace(in.RelayListen); v != "" && v != s.RelayAddr() { // the address in use is no change
+		next.RelayListen = v
 	}
+	option := func(dst, v *string) {
+		if v != nil {
+			*dst = strings.TrimSpace(*v)
+		}
+	}
+	option(&next.Relay.PublicURL, in.PublicURL)
+	option(&next.Relay.RoutesURL, in.RoutesURL)
+	option(&next.Relay.TrustedProxy, in.TrustedProxy)
 	if in.RunnerEnabled != nil {
 		next.NoRunner = !*in.RunnerEnabled
 	}
@@ -1421,13 +1431,23 @@ func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.S
 		return model.Settings{}, hub.Conflict("%v", err)
 	}
 	if err := UpdateFileConfig(s.home, func(f *FileConfig) error {
-		f.NodeName = next.NodeName
-		f.RelayHost = next.RelayHost
-		if next.RelayListen != old.RelayListen { // else it can come from a flag, or startHost saved it
-			f.RelayListen = next.RelayListen
+		save := func(dst *string, was, is string) {
+			if is != was {
+				*dst = is
+			}
 		}
-		f.Runtime = next.Runtime
-		f.NoRunner = next.NoRunner
+		save(&f.NodeName, old.NodeName, next.NodeName)
+		save(&f.RelayListen, old.RelayListen, next.RelayListen) // no change: it can come from a flag, or startHost saved it
+		save(&f.PublicURL, old.Relay.PublicURL, next.Relay.PublicURL)
+		save(&f.RoutesURL, old.Relay.RoutesURL, next.Relay.RoutesURL)
+		save(&f.TrustedProxy, old.Relay.TrustedProxy, next.Relay.TrustedProxy)
+		save(&f.Runtime, old.Runtime, next.Runtime)
+		if next.RelayHost != old.RelayHost {
+			f.RelayHost = next.RelayHost
+		}
+		if next.NoRunner != old.NoRunner {
+			f.NoRunner = next.NoRunner
+		}
 		f.Onboarded = onboarded
 		f.NotchView = &notch
 		f.InstallCLI = &install

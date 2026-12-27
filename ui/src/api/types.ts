@@ -677,6 +677,10 @@ export interface Settings {
   node_name: string
   relay_host?: boolean
   relay_listen?: string
+  /** Options of the relay in this process; "" clears one. A server of Knoll 0.3.2 and older does not send them. */
+  public_url?: string
+  routes_url?: string
+  trusted_proxy?: string
   /** Read only: the owner setup code of the relay of this process while it has no owner. */
   relay_setup_code?: string
   /** Read only here: use /api/v1/links. */

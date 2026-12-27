@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
 	"github.com/mburakdonmez/knoll/internal/model"
@@ -35,8 +36,22 @@ KNOLL_STRIPE_PRICE_ID.`,
 		Args: cobra.NoArgs,
 		RunE: runServe,
 	}
+	addServeFlags(serveCmd.Flags())
+
+	uiCmd := &cobra.Command{
+		Use:   "ui",
+		Short: "Print (or open) the URL of the local UI of a running `knoll serve`",
+		Args:  cobra.NoArgs,
+		RunE:  runUI,
+	}
+	uiCmd.Flags().String("home", "", "state directory (env KNOLL_HOME, default ~/.knoll)")
+	uiCmd.Flags().Bool("open", false, "open the URL in the default browser")
+
+	rootCmd.AddCommand(serveCmd, uiCmd)
+}
+
+func addServeFlags(f *pflag.FlagSet) {
 	d := server.Defaults("")
-	f := serveCmd.Flags()
 	f.String("home", "", "state directory (env KNOLL_HOME, default ~/.knoll)")
 	f.String("listen", server.DefaultListen, "local UI and hub API address (env KNOLL_LISTEN)")
 	f.Bool("relay-host", false, "also run a relay in this process (env KNOLL_RELAY_HOST)")
@@ -72,17 +87,6 @@ KNOLL_STRIPE_PRICE_ID.`,
 	f.String("secrets-store", "", "store of the relay's secrets master key: auto (default), file, file:plain, keychain, dpapi, secret-service, systemd-creds or off (env KNOLL_SECRETS_STORE)")
 	f.String("secrets-passphrase-file", "", "passphrase file of the file secrets store (env KNOLL_SECRETS_PASSPHRASE_FILE)")
 	f.Int("secrets-versions", 0, "versions kept per team secret, default 10 (env KNOLL_SECRETS_VERSIONS)")
-
-	uiCmd := &cobra.Command{
-		Use:   "ui",
-		Short: "Print (or open) the URL of the local UI of a running `knoll serve`",
-		Args:  cobra.NoArgs,
-		RunE:  runUI,
-	}
-	uiCmd.Flags().String("home", "", "state directory (env KNOLL_HOME, default ~/.knoll)")
-	uiCmd.Flags().Bool("open", false, "open the URL in the default browser")
-
-	rootCmd.AddCommand(serveCmd, uiCmd)
 }
 
 // serveConfig is ConfigFromEnv with the changed flags of cmd on top.
@@ -97,6 +101,12 @@ func serveConfig(cmd *cobra.Command) (server.Config, error) {
 	if err != nil && cfg.Home == "" {
 		return cfg, err
 	}
+	err = applyServeFlags(f, &cfg)
+	return cfg, err
+}
+
+// applyServeFlags puts the flags of f that the user gave over cfg, and checks the result.
+func applyServeFlags(f *pflag.FlagSet, cfg *server.Config) (err error) {
 	str := func(name string, dst *string) {
 		if f.Changed(name) {
 			*dst, _ = f.GetString(name)
@@ -125,7 +135,7 @@ func serveConfig(cmd *cobra.Command) (server.Config, error) {
 	if f.Changed("port-idle-timeout") {
 		v, _ := f.GetString("port-idle-timeout")
 		if cfg.PortIdleTimeout, err = server.ParseIdleTimeout(v); err != nil {
-			return cfg, fmt.Errorf("--port-idle-timeout: %w", err)
+			return fmt.Errorf("--port-idle-timeout: %w", err)
 		}
 	}
 	r := &cfg.Relay
@@ -137,7 +147,7 @@ func serveConfig(cmd *cobra.Command) (server.Config, error) {
 	if f.Changed("plans") {
 		v, _ := f.GetString("plans")
 		if r.Plans, err = server.ParseBool(v); err != nil {
-			return cfg, fmt.Errorf("--plans: %w", err)
+			return fmt.Errorf("--plans: %w", err)
 		}
 	}
 	integer("free-members", &r.FreeMembers)
@@ -161,7 +171,7 @@ func serveConfig(cmd *cobra.Command) (server.Config, error) {
 	str("secrets-store", &r.SecretsStore)
 	str("secrets-passphrase-file", &r.SecretsPassphraseFile)
 	integer("secrets-versions", &r.SecretVersions)
-	return cfg, cfg.Validate()
+	return cfg.Validate()
 }
 
 func runServe(cmd *cobra.Command, _ []string) error {
