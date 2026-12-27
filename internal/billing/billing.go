@@ -93,7 +93,10 @@ func New(cfg Config, store Store) (Provider, error) {
 	if store == nil {
 		return nil, errors.New("billing: no store")
 	}
-	bc := &stripe.BackendConfig{LeveledLogger: &stripe.LeveledLogger{Level: stripe.LevelNull}}
+	bc := &stripe.BackendConfig{
+		LeveledLogger:   &stripe.LeveledLogger{Level: stripe.LevelNull},
+		EnableTelemetry: stripe.Bool(false), // on by default, also the telemetry id in the user config folder
+	}
 	if cfg.APIBase != "" {
 		bc.URL = stripe.String(strings.TrimRight(cfg.APIBase, "/"))
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +40,7 @@ type fakeStripe struct {
 type fakeReq struct {
 	Method, Path string
 	Form         url.Values
+	Header       http.Header
 }
 
 type fakeSub struct {
@@ -69,7 +71,7 @@ func (f *fakeStripe) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.reqs = append(f.reqs, fakeReq{Method: r.Method, Path: r.URL.Path, Form: r.Form})
+	f.reqs = append(f.reqs, fakeReq{Method: r.Method, Path: r.URL.Path, Form: r.Form, Header: r.Header})
 	f.n++
 	w.Header().Set("Content-Type", "application/json")
 	path := r.URL.Path
@@ -300,6 +302,42 @@ func TestNewRequiresKeys(t *testing.T) {
 	}
 	if _, err := New(full, nil); err == nil {
 		t.Error("nil store: no error")
+	}
+}
+
+// docs/security.md: Knoll sends no telemetry. stripe-go sends it by default: the metrics of a call go with the next
+// one, and an id that it keeps in the config folder of the user goes with each call.
+func TestNoStripeTelemetry(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("APPDATA", config) // Windows
+	f := newFakeStripe(t)
+	p := newTestProvider(t, f, newStore("team_1"))
+	ctx := context.Background()
+	if _, err := p.Checkout(ctx, "team_1", "Acme", "owner@example.test", 1); err != nil { // two calls
+		t.Fatal(err)
+	}
+	if _, err := p.Portal(ctx, "team_1"); err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("%d calls to Stripe, want 3", len(reqs))
+	}
+	for i, r := range reqs {
+		if v := r.Header.Get("X-Stripe-Client-Telemetry"); v != "" {
+			t.Errorf("call %d, %s %s: X-Stripe-Client-Telemetry %s", i+1, r.Method, r.Path, v)
+		}
+		if v := r.Header.Get("X-Stripe-Client-User-Agent"); strings.Contains(v, "telemetry_id") || strings.Contains(v, "platform") {
+			t.Errorf("call %d, %s %s: X-Stripe-Client-User-Agent %s", i+1, r.Method, r.Path, v)
+		}
+	}
+	files, err := os.ReadDir(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) > 0 {
+		t.Errorf("stripe-go wrote %s in the config folder of the user", files[0].Name())
 	}
 }
 
