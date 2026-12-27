@@ -121,7 +121,7 @@ tags() {
 	local released newest minor
 	echo "$version"
 	[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
-	released="$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed -n 's#.*refs/tags/v##p' |
+	released="$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed -n 's#^[0-9a-f]*[[:space:]]refs/tags/v##p' |
 		grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true)"
 	minor="${version%.*}"
 	# shellcheck disable=SC2086 # one version on each line

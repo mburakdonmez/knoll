@@ -55,8 +55,8 @@ download)
 esac
 `
 
-// fakeGit is git with a fake origin for tags: "ls-remote" prints the commit in $FAKE_GH_ROOT/remote-tag
-// (no file: no tag), no tag exists locally, and "tag" and "push" append their arguments to
+// fakeGit is git with a fake origin for tags: "ls-remote" prints the commit in $FAKE_GH_ROOT/remote-tag for the ref in its
+// last argument (no file: no tag), no tag exists locally, and "tag" and "push" append their arguments to
 // $FAKE_GH_ROOT/calls. Other commands run $REAL_GIT.
 const fakeGit = `#!/bin/bash
 args=("$@")
@@ -64,7 +64,7 @@ i=0
 while [ "${args[$i]}" = -c ]; do i=$((i + 2)); done
 case "${args[$i]}" in
 ls-remote)
-	[ -f "$FAKE_GH_ROOT/remote-tag" ] && printf '%s\trefs/tags/x\n' "$(cat "$FAKE_GH_ROOT/remote-tag")"
+	[ -f "$FAKE_GH_ROOT/remote-tag" ] && printf '%s\t%s\n' "$(cat "$FAKE_GH_ROOT/remote-tag")" "${args[${#args[@]}-1]}"
 	exit 0 ;;
 tag | push) echo "${args[*]:$i}" >>"$FAKE_GH_ROOT/calls"; exit 0 ;;
 rev-parse)
@@ -144,7 +144,7 @@ func (fx *imagesFixture) env(extra ...string) []string {
 		}
 	}
 	return append(append(env, "PATH="+fx.bin+":"+os.Getenv("PATH"), "FAKE_GH_ROOT="+fx.root, "REAL_GIT="+fx.realGit,
-		"GH_TOKEN=test", "KNOLL_RELEASE_PUBKEYS="+fx.pubkeys), extra...)
+		"GH_TOKEN=test", "KNOLL_RELEASE_PUBKEYS="+fx.pubkeys, "KNOLL_RELEASE_EMAIL=owner@example.org"), extra...)
 }
 
 // check runs images-release.sh check and returns the state and the reason.

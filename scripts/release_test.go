@@ -57,8 +57,9 @@ func TestReleaseNeedsLinuxHost(t *testing.T) {
 // $FAKE_GH_DIR/TAG.draft exists: "release view --json isDraft" prints its content, "--json assets"
 // prints $FAKE_GH_DIR/TAG.assets, "--json isImmutable" prints TAG.immutable (default false), and
 // "release download" copies from TAG.files/. "api .../immutable-releases" prints the file
-// immutable-releases, else it fails with HTTP 404. "release edit" succeeds with FAKE_GH_EDIT=1.
-// Other calls that change GitHub fail.
+// immutable-releases, else it fails with HTTP 404. With FAKE_GH_EDIT=1, "release create", "upload"
+// and "edit" keep the draft state and the files in TAG.draft and TAG.files/, and "--json assets"
+// lists TAG.files/ when there is no TAG.assets. Other calls that change GitHub fail.
 const fakeReleaseGh = `#!/bin/bash
 echo "$*" >>"$FAKE_GH_LOG"
 case "$1 $2" in
@@ -72,7 +73,11 @@ case "$1 $2" in
 	case "$*" in
 	*isDraft*) cat "$f.draft" ;;
 	*isImmutable*) cat "$f.immutable" 2>/dev/null || echo false ;;
-	*assets*) cat "$f.assets" 2>/dev/null || true ;;
+	*assets*)
+		[ ! -f "$f.assets" ] || { cat "$f.assets"; exit; }
+		for p in "$f.files"/*; do
+			[ ! -f "$p" ] || echo "${p##*/} $(($(wc -c <"$p")))"
+		done ;;
 	esac ;;
 "release download")
 	f="$FAKE_GH_DIR/$3"
@@ -82,7 +87,19 @@ case "$1 $2" in
 		case "$1" in -D) out="$2"; shift ;; -p) cp "$f.files/$2" "$out/" || exit 1; shift ;; esac
 		shift
 	done ;;
-"release edit") [ "$FAKE_GH_EDIT" = 1 ] || { echo "fake gh: $*" >&2; exit 3; } ;;
+"release create" | "release upload" | "release edit")
+	[ "$FAKE_GH_EDIT" = 1 ] || { echo "fake gh: $*" >&2; exit 3; }
+	f="$FAKE_GH_DIR/$3"
+	[ "$2" != create ] || echo false >"$f.draft"
+	shift 3
+	mkdir -p "$f.files"
+	for a in "$@"; do
+		case "$a" in
+		--draft) echo true >"$f.draft" ;;
+		--draft=false) echo false >"$f.draft" ;;
+		*) [ ! -f "$a" ] || cp "$a" "$f.files/" ;;
+		esac
+	done ;;
 *) echo "fake gh: $*" >&2; exit 3 ;;
 esac
 `
@@ -110,7 +127,7 @@ func newReleaseRepo(t *testing.T) *releaseRepo {
 		write(t, filepath.Join(r.root, "scripts", f), string(b))
 	}
 	for name, body := range map[string]string{
-		"release-key.sh":    `echo "$*" >>"$FAKE_GH_DIR/release-key.log"`,
+		"release-key.sh":    `echo "$*" >>"$FAKE_GH_DIR/release-key.log"; [ "$1" != sign ] || echo signature >"$2.sig"`,
 		"release-ghcr.sh":   "exit 0",
 		"release-notes.sh":  "echo notes",
 		"build-images.sh":   "printf 'knoll-image-a.tar.zst\\nknoll-images-abc.json\\n'",
@@ -182,6 +199,13 @@ func (r *releaseRepo) commit(t *testing.T, author, committer, msg string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git commit: %v\n%s", err, out)
 	}
+}
+
+// firstRelease makes the first commit and the release tag v0.0.1 of me, so that the next release has an identity.
+func (r *releaseRepo) firstRelease(t *testing.T) {
+	t.Helper()
+	r.commit(t, me, me, "first")
+	r.git(t, me, "tag", "-a", "v0.0.1", "-m", "Knoll v0.0.1")
 }
 
 // release pushes main and runs release.sh with args and env. It returns the output and the exit code.
@@ -285,17 +309,364 @@ func TestReleaseIdentityGuard(t *testing.T) {
 	}
 }
 
-// TestReleaseIdentityNoTag: without an earlier release tag there is nothing to compare with.
-// release.sh says so and goes on.
+// TestReleaseIdentityNoTag: without an earlier release tag, or with a tag that has no tagger, the release has no
+// identity. A release that publishes stops and names KNOLL_RELEASE_EMAIL. A dry run shows the message and continues.
 func TestReleaseIdentityNoTag(t *testing.T) {
-	r := newReleaseRepo(t)
-	r.commit(t, work, work, "first")
-	r.published(t, "v0.1.0")
-	out, _ := r.release(t, nil, "0.1.0")
-	if !strings.Contains(out, "identity: HEAD has no earlier release tag v*: the commit identities are not checked") ||
-		strings.Contains(out, "have another email than") {
-		t.Fatalf("no skip message, or a refusal:\n%s", out)
+	const notChecked = "identity: HEAD has no earlier release tag v*: the commit identities are not checked"
+	for _, tag := range []struct{ name, why string }{
+		{"no tag", "HEAD has no earlier release tag v*, so the release has no identity. When origin has release tags, run: git fetch --tags origin. Else set KNOLL_RELEASE_EMAIL"},
+		{"lightweight tag", "the last release tag v0.0.1 has no tagger, so the release has no identity. Set KNOLL_RELEASE_EMAIL"},
+	} {
+		t.Run(tag.name, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.commit(t, me, me, "first")
+			if tag.name == "lightweight tag" {
+				r.git(t, "", "tag", "v0.0.1")
+			}
+			for _, tc := range []struct {
+				args string
+				env  []string
+				code int
+			}{
+				{"0.1.0", nil, 1},
+				{"--preflight 0.1.0", nil, 1},
+				{"--dry-run 0.1.0", nil, 0},
+				{"--preflight --skip-upload 0.1.0", nil, 0},
+				{"--preflight 0.1.0", []string{"KNOLL_RELEASE_EMAIL=owner@example.org"}, 0},
+			} {
+				out, code := r.release(t, tc.env, strings.Fields(tc.args)...)
+				if code != tc.code || strings.Contains(out, tag.why) != (tc.env == nil) {
+					t.Fatalf("release.sh %s %v: exit %d, want %d, with the message %q only without KNOLL_RELEASE_EMAIL:\n%s", tc.args, tc.env, code, tc.code, tag.why, out)
+				}
+				if strings.Contains(out, notChecked) != (code == 0 && tag.name == "no tag") || strings.Contains(out, "have another email than") {
+					t.Fatalf("release.sh %s: a wrong line about the check of the commits:\n%s", tc.args, out)
+				}
+				if tc.env != nil && !strings.Contains(out, "are from owner@example.org <owner@example.org>\n") {
+					t.Fatalf("release.sh %s: no line with the release identity:\n%s", tc.args, out)
+				}
+				if b, _ := os.ReadFile(r.ghLog); code != 0 && len(b) > 0 {
+					t.Fatalf("release.sh %s called gh before it stopped:\n%s", tc.args, b)
+				}
+			}
+		})
 	}
+}
+
+// TestReleaseIdentity runs a full release from a commit of Dependabot, and the preflight of the next one. The tags and
+// the tap commit have the release identity, never that of the last commit or of this machine (issue #86).
+func TestReleaseIdentity(t *testing.T) {
+	const newEmail = "owner@new.example.org"
+	for _, tc := range []struct {
+		name    string
+		lastTag bool
+		env     []string
+		want    string
+		next    string // the author of the commit after the release
+		tagged  bool   // v0.1.0 is on origin only, before the release
+	}{
+		{"tagger of the last release tag", true, nil, me, me, false},
+		{"the tag is on origin only", true, nil, me, me, true},
+		{"KNOLL_RELEASE_EMAIL, with a work identity on this machine", true, []string{"KNOLL_RELEASE_EMAIL=" + newEmail,
+			"GIT_AUTHOR_NAME=Work", "GIT_AUTHOR_EMAIL=owner@work.example.com", "GIT_COMMITTER_NAME=Work", "GIT_COMMITTER_EMAIL=owner@work.example.com"},
+			"Release Owner <" + newEmail + ">", "Release Owner <" + newEmail + ">", false},
+		{"KNOLL_RELEASE_EMAIL without an earlier tag", false, []string{"KNOLL_RELEASE_EMAIL=" + newEmail},
+			newEmail + " <" + newEmail + ">", "Release Owner <" + newEmail + ">", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			tap := r.fullRelease(t)
+			if tc.lastTag {
+				r.firstRelease(t)
+			} else {
+				r.commit(t, me, me, "first")
+			}
+			r.commit(t, dependabot, github, "Bump a dependency")
+			origin := filepath.Join(filepath.Dir(r.root), "origin.git")
+			var tagged string
+			if tc.tagged {
+				r.originTag(t, me)
+				tagged = r.gitOut(t, origin, "rev-parse", "refs/tags/v0.1.0")
+			}
+			for name, b := range r.releaseFiles(t, "0.1.0") {
+				if !strings.HasPrefix(name, "install.") {
+					write(t, filepath.Join(r.root, "dist", "0.1.0", name), string(b))
+				}
+			}
+			write(t, filepath.Join(r.root, "dist", "0.1.0", ".checks"), "")
+			out, code := r.release(t, append([]string{"FAKE_GH_EDIT=1", "KNOLL_TAP_URL=" + tap}, tc.env...), "0.1.0")
+			if code != 0 {
+				t.Fatalf("exit %d, want 0:\n%s", code, out)
+			}
+			if !strings.Contains(out, "identity: the tags and the tap commit of v0.1.0 are from "+tc.want+"\n") {
+				t.Errorf("no line with the release identity %s:\n%s", tc.want, out)
+			}
+			local, onOrigin := r.gitOut(t, r.root, "rev-parse", "refs/tags/v0.1.0"), r.gitOut(t, origin, "rev-parse", "refs/tags/v0.1.0")
+			if local != onOrigin || (tc.tagged && onOrigin != tagged) {
+				t.Errorf("the tag v0.1.0 is %s, and %s on origin, want the same tag (before the release: %q)", local, onOrigin, tagged)
+			}
+			for _, tag := range []string{"v0.1.0", "images-abc"} {
+				if got := r.gitOut(t, origin, "for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/"+tag); got != tc.want {
+					t.Errorf("the tagger of %s is %q, want %q", tag, got, tc.want)
+				}
+			}
+			if got := r.gitOut(t, tap, "log", "-1", "--format=%an <%ae>, %cn <%ce>, %s", "main"); got != tc.want+", "+tc.want+", knoll 0.1.0" {
+				t.Errorf("the tap commit has %q, want author and committer %q", got, tc.want)
+			}
+
+			r.commit(t, tc.next, tc.next, "after the release")
+			out, code = r.release(t, nil, "--preflight", "0.1.1")
+			if code != 0 || !strings.Contains(out, "identity: the 1 commits since v0.1.0 have author and committer") {
+				t.Errorf("the next release: exit %d, want 0 with 1 checked commit:\n%s", code, out)
+			}
+		})
+	}
+}
+
+// originTag makes the tag v0.1.0 on HEAD, annotated by who or lightweight without who, and moves it to origin.
+func (r *releaseRepo) originTag(t *testing.T, who string) {
+	t.Helper()
+	r.tag(t, who)
+	r.git(t, "", "push", "-q", "origin", "refs/tags/v0.1.0")
+	r.git(t, "", "tag", "-d", "v0.1.0")
+}
+
+// tag makes the local tag v0.1.0 on HEAD, annotated by who, or lightweight without who.
+func (r *releaseRepo) tag(t *testing.T, who string) {
+	t.Helper()
+	if who == "" {
+		r.git(t, "", "tag", "v0.1.0")
+	} else {
+		r.git(t, who, "tag", "-a", "v0.1.0", "-m", "made before the release")
+	}
+}
+
+// TestReleaseLastTag: the last release tag gives the identity and the start of the identity guard. The tag of this
+// version and a tag that is not a release tag do not count, also when they are nearer to HEAD.
+func TestReleaseLastTag(t *testing.T) {
+	for _, tc := range []struct{ tag, tagger string }{
+		{"v0.1.0", me}, {"images-old", work}, {"v9/x", work}, {"v9.9.9/x", work}, {"v9", work},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.firstRelease(t)
+			r.commit(t, work, work, "second change")
+			r.git(t, tc.tagger, "tag", "-a", tc.tag, "-m", tc.tag)
+			out, code := r.release(t, nil, "--preflight", "0.1.0")
+			if code != 1 || !strings.Contains(out, "are from "+me+"\n") || !strings.Contains(out, "commits since v0.0.1 have another email than") {
+				t.Fatalf("exit %d, want 1 with the identity %s and the commits since v0.0.1:\n%s", code, me, out)
+			}
+		})
+	}
+}
+
+// TestRemoteTagCommit: a ref of origin counts as a release tag only with its exact name.
+func TestRemoteTagCommit(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.commit(t, me, me, "first")
+	r.git(t, "", "push", "-q", "origin", "HEAD:refs/heads/x/refs/tags/v0.1.0")
+	r.git(t, me, "tag", "-a", "x/refs/tags/v0.1.0", "-m", "not a release tag")
+	r.git(t, "", "push", "-q", "origin", "refs/tags/x/refs/tags/v0.1.0")
+	r.commit(t, me, me, "second")
+	commit := func() string {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", ". scripts/lib.sh; remote_tag_commit v0.1.0")
+		cmd.Dir, cmd.Env = r.root, r.env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("remote_tag_commit: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	if got := commit(); got != "" {
+		t.Errorf("no tag v0.1.0 on origin: got %q, want nothing", got)
+	}
+	head := r.gitOut(t, r.root, "rev-parse", "HEAD")
+	for _, who := range []string{"", me} {
+		r.originTag(t, who)
+		if got := commit(); got != head {
+			t.Errorf("tag v0.1.0 of %q: got %q, want %q", who, got, head)
+		}
+		r.git(t, "", "push", "-q", "origin", ":refs/tags/v0.1.0")
+	}
+}
+
+// TestReleaseGhcrTags: the server images get x.y and latest when origin has no newer release tag. A ref counts as a
+// release tag only with its exact name. Docker is a fake: the test uses no engine and no registry.
+func TestReleaseGhcrTags(t *testing.T) {
+	r := newReleaseRepo(t)
+	b, err := os.ReadFile("release-ghcr.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.root, "scripts", "release-ghcr.sh"), string(b))
+	write(t, filepath.Join(r.root, "deploy", "docker", "Dockerfile"), "FROM golang:1.99.0-alpine@sha256:abc AS build\n")
+	for name, body := range map[string]string{
+		"docker": `[ "$1 $2" != "buildx imagetools" ]`, // the registry has no image
+		"go":     "echo go1.99.0",
+	} {
+		write(t, filepath.Join(r.bin, name), "#!/bin/bash\n"+body+"\n")
+		if err := os.Chmod(filepath.Join(r.bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.commit(t, me, me, "first")
+	for _, tc := range []struct{ tag, want string }{
+		{"v0.1.0", "0.2.0 0.2 latest"},
+		{"x/refs/tags/v0.2.9", "0.2.0 0.2 latest"},
+		{"x/refs/tags/v99.0.0", "0.2.0 0.2 latest"},
+		{"v0.3.0", "0.2.0 0.2"},
+		{"v0.2.1", "0.2.0"},
+	} {
+		r.git(t, "", "tag", tc.tag)
+		r.git(t, "", "push", "-q", "origin", "refs/tags/"+tc.tag)
+		cmd := exec.Command("bash", "scripts/release-ghcr.sh", "--dry-run", "publish", "0.2.0")
+		cmd.Dir = r.root
+		cmd.Env = append(append([]string{}, r.env...), "DOCKER_HOST=unix:///nonexistent", "KNOLL_GHCR_REPO=registry.example.org/owner")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "GHCR: tags "+tc.want+", ") {
+			t.Errorf("after the tag %s: %v, want the tags %q:\n%s", tc.tag, err, tc.want, out)
+		}
+	}
+}
+
+// TestReleaseExistingTag: a tag of this version that has no tagger or not the release email stops a release that is not
+// published, before the builds and the draft. A dry run shows the message and continues.
+func TestReleaseExistingTag(t *testing.T) {
+	const noTagger, otherTagger = "its tagger is missing (a lightweight tag), not the release email owner@example.org", "its tagger is owner@work.example.com, not the release email owner@example.org"
+	const deleteTag, nextVersion = "delete it (git tag -d v0.1.0)", "A tag on origin cannot change: release the next version"
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *releaseRepo)
+		draft bool
+		want  []string // parts of the message; nil: the release continues
+	}{
+		{"local, lightweight", func(t *testing.T, r *releaseRepo) { r.tag(t, "") }, false, []string{noTagger, deleteTag}},
+		{"local, another tagger, draft", func(t *testing.T, r *releaseRepo) { r.tag(t, work) }, true, []string{otherTagger, deleteTag}},
+		{"local, release identity", func(t *testing.T, r *releaseRepo) { r.tag(t, me) }, true, nil},
+		{"origin, lightweight, draft", func(t *testing.T, r *releaseRepo) { r.originTag(t, "") }, true, []string{noTagger, nextVersion}},
+		{"origin, another tagger", func(t *testing.T, r *releaseRepo) { r.originTag(t, work) }, false, []string{otherTagger, nextVersion}},
+		{"another tag on origin", func(t *testing.T, r *releaseRepo) { r.originTag(t, work); r.tag(t, me) }, false,
+			[]string{"cannot get the tag v0.1.0 of origin", deleteTag}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReleaseRepo(t)
+			r.firstRelease(t)
+			r.commit(t, me, me, "second change")
+			tc.setup(t, r)
+			if tc.draft {
+				write(t, filepath.Join(r.ghDir, "v0.1.0.draft"), "true\n")
+			}
+			for _, args := range []string{"--preflight 0.1.0", "0.1.0", "--preflight --skip-upload 0.1.0", "--dry-run 0.1.0"} {
+				publishes := args == "0.1.0" || args == "--preflight 0.1.0"
+				if args == "0.1.0" && tc.want == nil {
+					continue // TestReleaseIdentity makes the full release
+				}
+				out, code := r.release(t, nil, strings.Fields(args)...)
+				if want := publishes && tc.want != nil; (code != 0) != want {
+					t.Fatalf("release.sh %s: exit %d, want a stop: %v:\n%s", args, code, want, out)
+				}
+				for _, w := range tc.want {
+					if !strings.Contains(out, w) {
+						t.Errorf("release.sh %s: no %q:\n%s", args, w, out)
+					}
+				}
+				if publishes && strings.Contains(out, "UI: bun run build") || len(r.ghChanges()) > 0 {
+					t.Fatalf("release.sh %s built or changed GitHub: %v\n%s", args, r.ghChanges(), out)
+				}
+			}
+		})
+	}
+}
+
+// publishImages runs images-release.sh sign and publish by hand, without release.sh.
+func (r *releaseRepo) publishImages(t *testing.T) (string, error) {
+	t.Helper()
+	r.git(t, "", "push", "-q", "origin", "main")
+	cmd := exec.Command("bash", "-c", `export DIST="$PWD/dist/images-abc" && mkdir -p "$DIST" && scripts/build-images.sh && scripts/images-release.sh sign "$DIST" && scripts/images-release.sh publish "$DIST"`)
+	cmd.Dir = r.root
+	cmd.Env = append(append([]string{}, r.env...), "FAKE_GH_EDIT=1")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestImagesReleaseNoIdentity: images-release.sh publish makes no tag and no release without a release identity.
+func TestImagesReleaseNoIdentity(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.fullRelease(t)
+	r.commit(t, me, me, "first")
+	out, err := r.publishImages(t)
+	if err == nil || !strings.Contains(out, "so the release has no identity. When origin has release tags, run: git fetch --tags origin. Else set KNOLL_RELEASE_EMAIL") {
+		t.Fatalf("publish: %v, want the message about the identity:\n%s", err, out)
+	}
+	if tags := r.gitOut(t, r.root, "tag"); tags != "" || len(r.ghChanges()) > 0 {
+		t.Fatalf("publish made the tag %q or changed GitHub: %v", tags, r.ghChanges())
+	}
+}
+
+// TestImagesReleaseOnReleaseTag: a publish by hand on the commit of the last release tag uses the tagger of this tag.
+func TestImagesReleaseOnReleaseTag(t *testing.T) {
+	r := newReleaseRepo(t)
+	r.fullRelease(t)
+	r.commit(t, work, work, "first")
+	r.git(t, work, "tag", "-a", "v0.0.1", "-m", "Knoll v0.0.1")
+	r.commit(t, me, me, "second")
+	r.tag(t, me)
+	if out, err := r.publishImages(t); err != nil {
+		t.Fatalf("publish: %v\n%s", err, out)
+	}
+	if got := r.gitOut(t, r.root, "for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/images-abc"); got != me {
+		t.Fatalf("the tagger of images-abc is %q, want %q", got, me)
+	}
+}
+
+// fullRelease prepares a release to its end: the real images-release.sh with images to build, and a tap. It returns
+// the folder of the tap repository. Call it before the first commit.
+func (r *releaseRepo) fullRelease(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("images-release.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go")
+	}
+	write(t, filepath.Join(r.root, "images", "desktop", "Dockerfile"), "FROM scratch\n")
+	for path, body := range map[string]string{
+		filepath.Join(r.root, "scripts", "images-release.sh"): string(b),
+		filepath.Join(r.root, "scripts", "build-images.sh"): `#!/bin/bash
+if [ "$1" = --list ]; then printf 'knoll-image-a.tar.zst\nknoll-images-abc.json\n'; exit; fi
+echo image >"$DIST/knoll-image-a.tar.zst"
+echo '{"file": "knoll-image-a.tar.zst", "size": 6, "image_size": 6}' >"$DIST/knoll-images-abc.json"
+`,
+		filepath.Join(r.root, "packaging", "homebrew", "generate.sh"): `#!/bin/bash
+while [ $# -gt 1 ]; do [ "$1" != --out ] || out="$2"; shift; done
+echo "$1" >"$out/knoll.rb"
+`,
+		filepath.Join(r.bin, "sleep"): "#!/bin/sh\nexec /bin/sleep 0.1\n",
+		// "go run ./internal/update/signtool verify" accepts each signature.
+		filepath.Join(r.bin, "go"): "#!/bin/bash\n[ \"$1\" = run ] || exec '" + realGo + "' \"$@\"\n",
+	} {
+		write(t, path, body)
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tap := filepath.Join(filepath.Dir(r.root), "tap.git")
+	r.git(t, "", "init", "-q", "--bare", "-b", "main", tap)
+	return tap
+}
+
+// gitOut is the trimmed output of git in dir.
+func (r *releaseRepo) gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir, cmd.Env = dir, r.env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // TestReleaseTapMode: the tap is public when the Knoll repository is public, else private.
@@ -313,7 +684,7 @@ func TestReleaseTapMode(t *testing.T) {
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			r := newReleaseRepo(t)
-			r.commit(t, me, me, "first")
+			r.firstRelease(t)
 			r.published(t, "v0.1.0")
 			out, _ := r.release(t, append([]string{"FAKE_GH_VISIBILITY=" + tc.visibility}, tc.env...), "0.1.0")
 			if !strings.Contains(out, tc.want) {
@@ -335,7 +706,7 @@ func TestReleasePublishedStopsEarly(t *testing.T) {
 	} {
 		t.Run("app release, "+tc.name, func(t *testing.T) {
 			r := newReleaseRepo(t)
-			r.commit(t, me, me, "first")
+			r.firstRelease(t)
 			r.published(t, "v0.1.0")
 			write(t, filepath.Join(r.ghDir, "v0.1.0.immutable"), tc.immutable+"\n")
 			if tc.setting != "" {
@@ -352,7 +723,7 @@ func TestReleasePublishedStopsEarly(t *testing.T) {
 	}
 	t.Run("images release", func(t *testing.T) {
 		r := newReleaseRepo(t)
-		r.commit(t, me, me, "first")
+		r.firstRelease(t)
 		r.published(t, "images-abc")
 		out, code := r.release(t, []string{"FAKE_IMAGES_STATE=partial"}, "0.1.0")
 		if code != 1 || !strings.Contains(out, "the release images-abc is published") {
@@ -369,34 +740,12 @@ func TestReleasePublishedStopsEarly(t *testing.T) {
 // signature from the release, signs and uploads nothing, and finishes with GHCR.
 func TestReleasePublishedRerun(t *testing.T) {
 	r := newReleaseRepo(t)
-	r.commit(t, me, me, "first")
+	r.firstRelease(t)
 	r.git(t, "", "tag", "v0.1.0")
 	r.git(t, "", "push", "-q", "origin", "refs/tags/v0.1.0")
 	r.published(t, "v0.1.0")
-	write(t, filepath.Join(r.bin, "file"), "#!/bin/sh\necho 'Mach-O ELF PE32+ x86-64 arm64'\n")
-	if err := os.Chmod(filepath.Join(r.bin, "file"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	dist := filepath.Join(r.root, "dist", "0.1.0")
-	files := map[string][]byte{}
-	for _, osArch := range []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"} {
-		if strings.HasPrefix(osArch, "windows") {
-			files["knoll_0.1.0_"+osArch+".zip"] = cliArchive(t, true)
-		} else {
-			files["knoll_0.1.0_"+osArch+".tar.gz"] = cliArchive(t, false)
-		}
-	}
-	for _, name := range []string{"Knoll-0.1.0-macos-universal.dmg", "Knoll-0.1.0-macos-universal.zip", "Knoll-0.1.0-windows-amd64-setup.exe",
-		"Knoll-0.1.0-windows-amd64.zip", "knoll_0.1.0_amd64.deb", "Knoll-0.1.0-linux-x86_64.AppImage"} {
-		files[name] = []byte(name + " content\n")
-	}
-	for _, name := range []string{"install.sh", "install.ps1"} {
-		b, err := os.ReadFile(filepath.Join(r.root, "scripts", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[name] = b
-	}
+	files := r.releaseFiles(t, "0.1.0")
 	var sums, assets strings.Builder
 	for name, b := range files {
 		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(b), name)
@@ -436,14 +785,45 @@ func TestReleasePublishedRerun(t *testing.T) {
 	}
 }
 
-// cliArchive is a CLI archive of v0.1.0: a knoll script that prints its version, LICENSE, NOTICE and README.md.
-func cliArchive(t *testing.T, isZip bool) []byte {
+// releaseFiles are the files of the release version, without SHA256SUMS and its signature. It also puts a fake "file"
+// on the PATH that accepts each binary.
+func (r *releaseRepo) releaseFiles(t *testing.T, version string) map[string][]byte {
+	t.Helper()
+	write(t, filepath.Join(r.bin, "file"), "#!/bin/sh\necho 'Mach-O ELF PE32+ x86-64 arm64'\n")
+	if err := os.Chmod(filepath.Join(r.bin, "file"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for _, osArch := range []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"} {
+		if strings.HasPrefix(osArch, "windows") {
+			files["knoll_"+version+"_"+osArch+".zip"] = cliArchive(t, version, true)
+		} else {
+			files["knoll_"+version+"_"+osArch+".tar.gz"] = cliArchive(t, version, false)
+		}
+	}
+	for _, name := range []string{"Knoll-" + version + "-macos-universal.dmg", "Knoll-" + version + "-macos-universal.zip",
+		"Knoll-" + version + "-windows-amd64-setup.exe", "Knoll-" + version + "-windows-amd64.zip",
+		"knoll_" + version + "_amd64.deb", "Knoll-" + version + "-linux-x86_64.AppImage"} {
+		files[name] = []byte(name + " content\n")
+	}
+	for _, name := range []string{"install.sh", "install.ps1"} {
+		b, err := os.ReadFile(filepath.Join(r.root, "scripts", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = b
+	}
+	return files
+}
+
+// cliArchive is a CLI archive: a knoll script that prints version, LICENSE, NOTICE and README.md.
+func cliArchive(t *testing.T, version string, isZip bool) []byte {
 	t.Helper()
 	entries := []struct {
 		name, body string
 		mode       int64
 	}{
-		{"knoll", "#!/bin/sh\necho 'knoll version v0.1.0'\n", 0o755},
+		{"knoll", "#!/bin/sh\necho 'knoll version v" + version + "'\n", 0o755},
 		{"LICENSE", "license\n", 0o644}, {"NOTICE", "notice\n", 0o644}, {"README.md", "readme\n", 0o644},
 	}
 	var buf bytes.Buffer
@@ -491,7 +871,7 @@ func cliArchive(t *testing.T, isZip bool) []byte {
 // release that publishes refuses the throwaway keys of KNOLL_RELEASE_KEY_PUB.
 func TestReleasePreflight(t *testing.T) {
 	r := newReleaseRepo(t)
-	r.commit(t, me, me, "first")
+	r.firstRelease(t)
 	out, code := r.release(t, []string{"FAKE_IMAGES_STATE=missing"}, "--preflight", "0.1.0")
 	if code != 0 || !strings.Contains(out, "version=0.1.0\nimgver=abc\nimages=build\nrelease=none\n") {
 		t.Fatalf("exit %d, want 0 with the decisions:\n%s", code, out)
@@ -520,7 +900,7 @@ func TestReleaseLatest(t *testing.T) {
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			r := newReleaseRepo(t)
-			r.commit(t, me, me, "first")
+			r.firstRelease(t)
 			// The fake gh refuses the create: release.sh stops right after it.
 			out, _ := r.release(t, nil, tc.version)
 			c := r.ghChanges()

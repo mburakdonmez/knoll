@@ -43,9 +43,11 @@ Environment:
   KNOLL_ARM64_SSH   ssh command for that host
   KNOLL_TAP_PUBLIC  1: plain release URLs in the tap (generate.sh --public), 0: GitHub API URLs with
                      a token. Default: 1 when the GitHub repository is public, else 0
-  KNOLL_RELEASE_EMAIL  the author and committer email of the commits since the last release tag
-                     (default: the author email of the commit of that tag). A merge on GitHub has the
-                     committer noreply@github.com, and its author is this email or Dependabot.
+  KNOLL_RELEASE_EMAIL  the release email (default: the email of the tagger of the last release tag).
+                     The tags, the tap commit and the commits since that tag have this email. A merge
+                     on GitHub has the committer noreply@github.com, and its author is this email or
+                     Dependabot. Only the last release tag counts: when it has no tagger or a wrong
+                     one, or when there is no release tag, the variable is necessary.
   KNOLL_UPLOAD_JOBS files that upload at the same time (default: 4; 1 sends one file at a time)
   KNOLL_TAP_URL     the URL that clones and pushes the tap (default: https://github.com/<tap>.git
                      with the gh token; the release workflow uses SSH with a deploy key)
@@ -322,14 +324,18 @@ upload_queue() {
 	return "$failed"
 }
 
+if release_identity "$tag"; then
+	log "identity: the tags and the tap commit of $tag are from $release_name <$release_email>"
+else
+	need_publish "$identity_error"
+fi
+
 # Identity guard: every commit since the last release tag has the release identity as author and as
 # committer, or it is a merge on GitHub (committer noreply@github.com) with the release identity or
 # Dependabot as author. Another address (for example a work address) must never be published.
-prev_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$tag" HEAD 2>/dev/null || true)"
 if [ -z "$prev_tag" ]; then
 	log "identity: HEAD has no earlier release tag v*: the commit identities are not checked"
-else
-	release_email="${KNOLL_RELEASE_EMAIL:-$(git log -1 --format=%ae "$prev_tag^{commit}")}"
+elif [ -n "$release_email" ]; then
 	others="$(git log --format='%h%x09%ae%x09%ce%x09%s' "$prev_tag..HEAD" |
 		awk -F '\t' -v e="$release_email" -v bot='49699333+dependabot[bot]@users.noreply.github.com' '
 			$2 == e && $3 == e { next }
@@ -402,6 +408,23 @@ local_tag="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
 [ -z "$local_tag" ] || [ "$local_tag" = "$head" ] || die "tag $tag is on $local_tag, not on HEAD $head"
 remote_tag="$(remote_tag_commit "$tag")"
 [ -z "$remote_tag" ] || [ "$remote_tag" = "$head" ] || die "origin has tag $tag on $remote_tag, not on HEAD $head"
+# A tag that exists must have the release email. The tag of origin counts: git fetch refuses to replace another local tag.
+# The tag of a published release is not examined: it cannot change, and a run again must finish GHCR and the tap.
+tag_error=""
+if [ -n "$remote_tag" ] && ! git fetch -q --no-tags origin "refs/tags/$tag:refs/tags/$tag"; then
+	tag_error="cannot get the tag $tag of origin. When the local tag $tag is another one, delete it (git tag -d $tag) and run again"
+elif [ -n "$local_tag$remote_tag" ]; then
+	tagger="$(git for-each-ref --format='%(taggeremail:trim)' "refs/tags/$tag")"
+	if [ "$tagger" != "$release_email" ]; then
+		tag_error="the tag $tag exists, and its tagger is ${tagger:-missing (a lightweight tag)}, not the release email $release_email"
+		if [ -n "$remote_tag" ]; then
+			tag_error="$tag_error. A tag on origin cannot change: release the next version, with KNOLL_RELEASE_EMAIL (docs/releasing.md, The steps of release.sh)"
+		else
+			tag_error="$tag_error. It is not on origin: delete it (git tag -d $tag) and run again"
+		fi
+	fi
+fi
+[ -z "$tag_error" ] || is_published "$tag" || need_publish "$tag_error"
 notes="$("$ROOT/scripts/release-notes.sh" "$version")" || need_publish "CHANGELOG.md has no notes for $version"
 image_list="$("$ROOT/scripts/build-images.sh" --list)" || die "cannot name the den image files (go run ./images/build -version)"
 read -r -a image_assets <<<"$(tr '\n' ' ' <<<"$image_list")"
@@ -617,10 +640,9 @@ else
 	[ "$state" = complete ] || die "the release $images_tag is $state now: run again"
 fi
 
-if [ -z "$local_tag" ]; then
-	# The tag has the identity of the release commit, never the global git identity of this machine.
-	git -c user.name="$(git log -1 --format=%an HEAD)" -c user.email="$(git log -1 --format=%ae HEAD)" \
-		tag -a "$tag" -m "Knoll $tag"
+if [ -z "$local_tag$remote_tag" ]; then
+	# The tag has the release identity, never that of the last commit or of this machine.
+	as_release git tag -a "$tag" -m "Knoll $tag"
 fi
 if [ -z "$remote_tag" ]; then
 	push_tag "$tag"
@@ -676,10 +698,10 @@ git -C "$tap_dir" add -A
 if git -C "$tap_dir" diff --cached --quiet; then
 	log "Homebrew tap: up to date"
 else
-	# The tap commit has the identity and the signing setup of the knoll checkout (its own or an
-	# includeIf config), never the global identity or signing key of this machine: the tap clone is
-	# in a temporary folder that no includeIf of the checkout covers.
-	tap_cfg=(-c user.name="$(git -C "$ROOT" log -1 --format=%an HEAD)" -c user.email="$(git -C "$ROOT" log -1 --format=%ae HEAD)")
+	# The tap commit has the release identity, and the signing setup of the knoll checkout (its own or
+	# an includeIf config), never the global signing key of this machine: the tap clone is in a
+	# temporary folder that no includeIf of the checkout covers.
+	tap_cfg=()
 	if [ "$(git -C "$ROOT" config --bool commit.gpgsign 2>/dev/null)" = true ]; then
 		for k in gpg.format user.signingkey gpg.ssh.program gpg.program; do
 			v="$(git -C "$ROOT" config "$k" 2>/dev/null || true)"
@@ -689,7 +711,7 @@ else
 	else
 		tap_cfg+=(-c commit.gpgsign=false)
 	fi
-	git -C "$tap_dir" "${tap_cfg[@]}" commit -q -m "knoll $version"
+	as_release git -C "$tap_dir" "${tap_cfg[@]}" commit -q -m "knoll $version"
 	git_tap -C "$tap_dir" push -q origin main
 	log "Homebrew tap $TAP_REPO: knoll $version"
 fi

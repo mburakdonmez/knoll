@@ -33,6 +33,7 @@ Environment:
   KNOLL_GH_USER          gh account (default: mburakdonmez)
   KNOLL_RELEASE_PUBKEYS  public keys for check and migrate (default: internal/update/release_pub.key)
   KNOLL_TAG_URL          the URL that pushes the tag (default: origin)
+  KNOLL_RELEASE_EMAIL    the email of the tagger (default: the tagger of the last release tag v*)
 EOF
 }
 
@@ -134,7 +135,7 @@ sign_dir() {
 }
 
 # tag_images TARGET makes the annotated tag images-<imgver> on TARGET, as release.sh makes v<version>
-# (signed when the git configuration signs tags), and pushes it with push_tag.
+# (the release identity, signed when the git configuration signs tags), and pushes it with push_tag.
 tag_images() {
 	local target="$1" have
 	have="$(remote_tag_commit "$tag")" || die "cannot read the tag $tag of origin"
@@ -144,8 +145,8 @@ tag_images() {
 	fi
 	have="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
 	if [ -z "$have" ]; then
-		git -c user.name="$(git log -1 --format=%an HEAD)" -c user.email="$(git log -1 --format=%ae HEAD)" \
-			tag -a "$tag" -m "Knoll den images $imgver" "$target"
+		release_identity || die "$identity_error"
+		as_release git tag -a "$tag" -m "Knoll den images $imgver" "$target"
 	elif [ "$have" != "$target" ]; then
 		die "tag $tag is on $have, not on $target"
 	fi
