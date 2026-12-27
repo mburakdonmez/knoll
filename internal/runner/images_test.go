@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -289,7 +290,7 @@ func TestPrepareFromRelease(t *testing.T) {
 	if dl.Progress == nil || dl.Progress.BytesTotal != int64(len(fx.files[tarballName("shell")])) || dl.Progress.BytesDone != dl.Progress.BytesTotal {
 		t.Fatalf("download progress %+v", dl.Progress)
 	}
-	if st, usable := r.imageStatus(context.Background(), model.EngineDocker, f, model.KindShell); st != model.ImageReady || !usable {
+	if st, usable := r.imageStatus(context.Background(), model.EngineDocker, "", f, model.KindShell); st != model.ImageReady || !usable {
 		t.Fatalf("imageStatus %s %v", st, usable)
 	}
 }
@@ -762,6 +763,219 @@ func TestBuildFailureCleansUp(t *testing.T) {
 	if row := waitIdle(t, r, model.KindShell); row.Status != model.ImageReady || row.Error != "" {
 		t.Fatalf("the next prepare clears the error: %+v", row)
 	}
+}
+
+// imageReaders give the status of the shell image to a client.
+var imageReaders = map[string]func(*testing.T, *Runner) string{
+	"image list": func(t *testing.T, r *Runner) string { return imageRow(t, r, model.KindShell).Status },
+	"node info":  shellInNodeInfo,
+}
+
+func shellInNodeInfo(t *testing.T, r *Runner) string {
+	t.Helper()
+	n, err := r.Info(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, im := range n.Images {
+		if im.Kind == model.KindShell {
+			return im.Status
+		}
+	}
+	t.Fatalf("no shell image in %+v", n.Images)
+	return ""
+}
+
+func wantStatus(t *testing.T, r *Runner, when, reader, want string) {
+	t.Helper()
+	if st := imageReaders[reader](t, r); st != want {
+		t.Errorf("%s: the %s shows %q, want %q", when, reader, st, want)
+	}
+}
+
+// startBuild starts a build that waits. end lets it end with err, and waits for the end of its job.
+func startBuild(t *testing.T, r *Runner, f *fakeBackend, err error) (end func()) {
+	t.Helper()
+	block, waiting := make(chan struct{}), make(chan string, 1)
+	f.mu.Lock()
+	f.imageBlock, f.imageWaiting, f.buildErr = block, waiting, err
+	f.mu.Unlock()
+	id := prepareImage(t, r, model.KindShell, model.ImageSourceBuild).JobID
+	within(t, "the build", waiting)
+	want := model.JobDone
+	if err != nil {
+		want = model.JobFailed
+	}
+	return func() {
+		close(block)
+		waitJobState(t, r, id, want)
+	}
+}
+
+// duringNextList runs hook when the engine made its next list of shell images, before the caller has it.
+func duringNextList(f *fakeBackend, hook func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.imagesListed = map[string]func(){repository(model.KindShell): hook}
+}
+
+// makeLate makes the engine late for the node info, until the end of the test.
+func makeLate(r *Runner) {
+	r.img.mu.Lock()
+	defer r.img.mu.Unlock()
+	r.img.late[model.EngineDocker] = time.Now().Add(time.Hour)
+}
+
+func removeShell(t *testing.T, r *Runner) {
+	t.Helper()
+	if _, err := r.ImageAction(context.Background(), model.KindShell, model.ImageActionRequest{Action: model.ImageActionRemove}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A job that ends while the engine answers never gives the state of another moment.
+func TestImageStatusAtTheEndOfAJob(t *testing.T) {
+	for reader := range imageReaders {
+		t.Run(reader+", the job runs before the read", func(t *testing.T) {
+			r, f := releaseRunner(t, nil, "dev")
+			duringNextList(f, startBuild(t, r, f, nil))
+			wantStatus(t, r, "a read over the end of the build", reader, model.ImageBuilding)
+			wantStatus(t, r, "the next read", reader, model.ImageReady)
+		})
+		t.Run(reader+", the job starts and ends during the read", func(t *testing.T) {
+			r, f := releaseRunner(t, nil, "dev")
+			duringNextList(f, func() { startBuild(t, r, f, nil)() })
+			wantStatus(t, r, "a read that began before the build", reader, model.ImageMissing)
+			wantStatus(t, r, "the next read", reader, model.ImageReady)
+		})
+		t.Run(reader+", a prepare after a failure", func(t *testing.T) {
+			r, f := releaseRunner(t, nil, "dev")
+			startBuild(t, r, f, errors.New("exit code 100"))()
+			duringNextList(f, func() { startBuild(t, r, f, nil)() })
+			wantStatus(t, r, "a read that began after the failure", reader, model.ImageError)
+			wantStatus(t, r, "the next read", reader, model.ImageReady)
+		})
+	}
+}
+
+// The node info of a late engine has the last known status. A job that worked sets it, and a removal forgets it.
+func TestKnownImageStatus(t *testing.T) {
+	const reader, notKnown = "node info", model.ImageError
+	t.Run("a build and a removal", func(t *testing.T) {
+		var later atomic.Int64 // makes the queue forget the jobs that ended
+		q := jobs.New("n1", jobs.WithClock(func() time.Time { return time.Now().Add(time.Duration(later.Load())) }))
+		t.Cleanup(q.Close)
+		f := newFake()
+		r := newTestRunner(t, tempHome(t), f, Config{Version: "dev", Jobs: q})
+		wantStatus(t, r, "before the build", reader, model.ImageMissing)
+		end := startBuild(t, r, f, nil)
+		makeLate(r)
+		wantStatus(t, r, "during the build", reader, model.ImageBuilding)
+		end()
+		wantStatus(t, r, "after the build", reader, model.ImageReady)
+		later.Store(int64(2 * time.Hour))
+		if js := q.List(); len(js) != 0 {
+			t.Fatalf("the queue has %+v", js)
+		}
+		wantStatus(t, r, "after the queue forgot the build", reader, model.ImageReady)
+		removeShell(t, r)
+		wantStatus(t, r, "after the removal", reader, notKnown)
+	})
+	t.Run("a removal whose call is cut", func(t *testing.T) {
+		r, f := releaseRunner(t, nil, "dev")
+		f.images[images.Tag("shell")], f.cutRemoval = true, true
+		wantStatus(t, r, "before the removal", reader, model.ImageReady)
+		makeLate(r)
+		if _, err := r.ImageAction(context.Background(), model.KindShell, model.ImageActionRequest{Action: model.ImageActionRemove}); err == nil {
+			t.Fatal("the removal worked")
+		}
+		wantStatus(t, r, "after the removal", reader, notKnown)
+	})
+	t.Run("a removal over a build", func(t *testing.T) {
+		r, f := releaseRunner(t, nil, "dev")
+		f.images["knoll/shell:old"] = true
+		wantStatus(t, r, "before the removal", reader, model.ImageOutdated)
+		makeLate(r)
+		duringNextList(f, func() { startBuild(t, r, f, nil)() })
+		removeShell(t, r)
+		wantStatus(t, r, "after the removal", "image list", model.ImageReady)
+		wantStatus(t, r, "after the removal", reader, notKnown)
+	})
+	t.Run("a build that finds the image", func(t *testing.T) {
+		r, f := releaseRunner(t, nil, "dev")
+		block, waiting := make(chan struct{}), make(chan string, 1)
+		f.imageBlock, f.imageWaiting = block, waiting
+		prepareImage(t, r, model.KindDesktop, model.ImageSourceBuild)
+		within(t, "the build of the other image", waiting)
+		id := prepareImage(t, r, model.KindShell, model.ImageSourceBuild).JobID
+		wantStatus(t, r, "before the image", reader, model.ImageQueued)
+		f.mu.Lock()
+		f.images[images.Tag("shell")] = true
+		f.mu.Unlock()
+		wantStatus(t, r, "while the build waits", reader, model.ImageQueued)
+		makeLate(r)
+		close(block)
+		waitJobState(t, r, id, model.JobDone)
+		wantStatus(t, r, "after the build", reader, model.ImageReady)
+	})
+	t.Run("a load that finds the image", func(t *testing.T) {
+		fx := newReleaseFixture(t)
+		gate := make(chan struct{})
+		fx.gate = gate
+		r, f := releaseRunner(t, fx, testRelease)
+		wantStatus(t, r, "before the load", reader, model.ImageMissing)
+		prepareImage(t, r, model.KindShell, model.ImageSourceRelease)
+		waitFor(t, "the download", func() bool { return shellInNodeInfo(t, r) == model.ImageDownloading })
+		f.mu.Lock()
+		f.images[images.Tag("shell")] = true
+		f.mu.Unlock()
+		makeLate(r)
+		close(gate)
+		waitJobState(t, r, lastJob(t, r, model.JobImageLoad, model.KindShell).ID, model.JobDone)
+		wantStatus(t, r, "after the load", reader, model.ImageReady)
+	})
+	t.Run("a look that began before a build", func(t *testing.T) {
+		r, f := releaseRunner(t, nil, "dev")
+		duringNextList(f, func() { startBuild(t, r, f, nil)() })
+		wantStatus(t, r, "a read that began before the build", reader, model.ImageMissing)
+		makeLate(r)
+		wantStatus(t, r, "the next read", reader, model.ImageReady)
+	})
+	t.Run("a look that began before a removal", func(t *testing.T) {
+		r, f := releaseRunner(t, nil, "dev")
+		f.images[images.Tag("shell")] = true
+		duringNextList(f, func() { removeShell(t, r) })
+		wantStatus(t, r, "a read that began before the removal", reader, model.ImageReady)
+		makeLate(r)
+		wantStatus(t, r, "the next read", reader, notKnown)
+	})
+	t.Run("a load that is canceled after its tag", func(t *testing.T) {
+		r, f := releaseRunner(t, newReleaseFixture(t), testRelease)
+		wantStatus(t, r, "before the load", reader, model.ImageMissing)
+		waiting := make(chan string, 1)
+		f.mu.Lock()
+		f.imageBlock, f.imageWaiting = make(chan struct{}), waiting
+		f.mu.Unlock()
+		prepareImage(t, r, model.KindShell, model.ImageSourceRelease)
+		within(t, "the load", waiting)
+		wantStatus(t, r, "during the load", reader, model.ImageLoading)
+		makeLate(r)
+		cancelImage(t, r, model.KindShell)
+		wantStatus(t, r, "after the cancel", reader, model.ImageMissing)
+	})
+	t.Run("a build in the engine before", func(t *testing.T) {
+		r, f := releaseRunner(t, nil, "dev")
+		end := startBuild(t, r, f, nil)
+		shellInNodeInfo(t, r)
+		r.engineMu.Lock()
+		info := *r.conns[model.EngineDocker].info
+		info.Identity = "another engine"
+		r.conns[model.EngineDocker].info = &info
+		r.engineMu.Unlock()
+		makeLate(r)
+		end()
+		wantStatus(t, r, "after the build", reader, notKnown)
+	})
 }
 
 // With only older versions, the image is outdated, the node is ready and

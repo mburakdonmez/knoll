@@ -530,12 +530,12 @@ func (r *Runner) Info(ctx context.Context) (model.NodeInfo, error) {
 	}
 	if def := ni.Engine(ni.DefaultEngine); def != nil && def.Ready {
 		ni.Ready = len(def.Kinds) > 0
-		be := ready[def.ID].be
-		if ready[def.ID].slow {
-			be = nil
+		e := ready[def.ID]
+		if e.slow {
+			e.be = nil
 		}
 		for _, k := range def.Kinds {
-			st, usable := r.imageStatus(ctx, def.ID, be, k)
+			st, usable := r.imageStatus(ctx, def.ID, e.info.Identity, e.be, k)
 			ni.Images = append(ni.Images, model.NodeImage{Kind: k, Status: st})
 			ni.Ready = ni.Ready && usable
 		}

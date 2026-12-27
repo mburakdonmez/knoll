@@ -19,6 +19,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Fixed
 
+- The status of a den image goes from building or loading to ready when its job ends. Before, it could show `missing` for a moment, although the image was there. While the runtime answers late, the node info also knows the last build or load, and it does not show an image that was removed (#59).
 - A Docker engine that takes calls and does not answer them, for example an engine that hangs or an SSH tunnel whose other end is gone, no longer blocks the node. Knoll waits only some seconds for it. The den list and the dens of the other runtime continue to work. The dens of this engine show "The Docker runtime does not answer.", and the Docker card shows **No answer**. When the engine answers again, the dens have their real state again after about 10 seconds, or about 30 seconds after a lost connection. The same applies to the built-in runtime (#74).
 - While the Docker engine in use or the built-in runtime does not answer, or answers with an error, for example while the Docker app is paused, a delete of a den in this runtime answers with an error and changes nothing. Before, a delete could remove the den from Knoll only, and its container came back later as a local den. `knoll den rm --forget` still removes the den from Knoll only (#74).
 - A delete of a den while Knoll starts, stops or updates its runtime answers with an error, and tells you to wait. Before, it removed the den from Knoll only, and the den came back later as a local den (#74).

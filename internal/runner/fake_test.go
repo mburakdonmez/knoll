@@ -107,6 +107,9 @@ type fakeBackend struct {
 	newIdentity bool
 	// listed, stopped and removed run outside mu at the end of a List, and of a Stop and a Remove that worked.
 	listed, stopped, removed func()
+	// imagesListed runs outside mu at the end of the next ListImages of a repository, before its caller has the answer.
+	imagesListed map[string]func()
+	cutRemoval   bool // RemoveImage removes the tag, but its caller gets an error
 }
 
 type fakeContainer struct {
@@ -180,7 +183,14 @@ const fakeImageSize = 100 << 20
 
 func (f *fakeBackend) ListImages(_ context.Context, repository string) ([]backend.Image, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	defer func() {
+		hook := f.imagesListed[repository]
+		delete(f.imagesListed, repository)
+		f.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}()
 	var out []backend.Image
 	for ref, ok := range f.images {
 		if ok && strings.HasPrefix(ref, repository+":") {
@@ -299,6 +309,9 @@ func (f *fakeBackend) RemoveImage(_ context.Context, ref string) error {
 	}
 	delete(f.images, ref)
 	delete(f.ids, ref)
+	if f.cutRemoval {
+		return context.Canceled
+	}
 	return nil
 }
 
