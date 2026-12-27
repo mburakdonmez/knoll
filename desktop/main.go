@@ -483,11 +483,17 @@ func (d *desktop) start(cfg config, cfgErr error) {
 		slog.Warn("updates are off: cannot find this app", "err", err)
 	}
 	slog.Info("update method", "method", plan.Method, "kind", plan.Kind, "target", plan.Target, "detail", plan.Detail)
-	cfg.AgentCommand = d.agentCommand
-	service := d.waitForService(cfg)
+	service, waited := d.waitForService(cfg)
 	if d.ctx.Err() != nil {
 		return // the app quits
 	}
+	if waited && service == nil { // config.json can be a new one
+		if cfg, cfgErr = loadConfig(); cfgErr != nil {
+			d.fail("Knoll cannot read its configuration", cfgErr)
+			return
+		}
+	}
+	cfg.AgentCommand = d.agentCommand
 	hub, srv, err := startServer(d.ctx, cfg, service, launch.WindowHandlers{
 		CLI:               d.cliHandler(),
 		StartAtLogin:      d.loginHandler(),
@@ -557,6 +563,19 @@ func (d *desktop) labelled(title, msg string) (string, string) {
 	return d.label, d.label + "\n\n" + title + "\n\n" + msg
 }
 
+// showStatus shows st in the tray menu and its tooltip.
+func (d *desktop) showStatus(st launch.Status) {
+	if d.tray == nil {
+		return
+	}
+	d.fillMenu(st)
+	tip := d.name()
+	if st.Relay != "" {
+		tip += "\n" + st.Relay
+	}
+	d.tray.SetTooltip(tip + "\n" + st.Engine)
+}
+
 // statusLoop refreshes the tray lines, the notch view and the knoll command
 // every 5 s, and at once after a settings change (notch_view, install_cli).
 // service: hub is the server of the launchd service.
@@ -565,7 +584,7 @@ func (d *desktop) statusLoop(hub *launch.Hub, service bool) {
 	defer t.Stop()
 	var last launch.Status
 	first := true
-	loss := launch.ServiceLoss{Attached: service, Installed: d.serviceInstalled}
+	loss := launch.ServiceLoss{Attached: service, Installed: serviceInstalled}
 	for {
 		d.syncWatcher()
 		ctx, cancel := context.WithTimeout(d.ctx, 5*time.Second)
@@ -593,13 +612,8 @@ func (d *desktop) statusLoop(hub *launch.Hub, service bool) {
 			d.syncCLI(snap.Settings.InstallCLI)
 			d.syncLogin(snap.Settings.StartAtLogin)
 		}
-		if (first || !st.Equal(last)) && d.tray != nil {
-			d.fillMenu(st)
-			tip := d.name()
-			if st.Relay != "" {
-				tip += "\n" + st.Relay
-			}
-			d.tray.SetTooltip(tip + "\n" + st.Engine)
+		if first || !st.Equal(last) {
+			d.showStatus(st)
 			last, first = st, false
 		}
 		select {

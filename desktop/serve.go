@@ -4,10 +4,10 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/mburakdonmez/knoll/desktop/internal/launch"
@@ -30,18 +30,27 @@ func loadConfig() (config, error) {
 	return cfg, err
 }
 
-// serviceInstalled reports whether the launchd service of this user runs `knoll serve` with the home of this app.
-func (d *desktop) serviceInstalled() bool { return launchd.Installed(d.ctx, d.home) }
+// serviceInstalled reports whether the file of the launchd service of this user is there.
+func serviceInstalled() bool {
+	u, err := launchd.ThisUser()
+	return err != nil || u.Installed()
+}
 
-// waitForService returns the server of the installed launchd service, or nil when no service is installed.
-func (d *desktop) waitForService(cfg config) *launch.Hub {
-	if !d.serviceInstalled() {
-		return nil
+// waitForService returns the server of the installed launchd service, or nil when this app runs the server itself.
+// waited is false when no service is installed.
+func (d *desktop) waitForService(cfg config) (hub *launch.Hub, waited bool) {
+	u, err := launchd.ThisUser()
+	if runtime.GOOS != "darwin" || err != nil || !u.Look(d.ctx, cfg.Home).Installed {
+		return nil, false
 	}
+	const waiting = "Waiting for the Knoll service…"
 	slog.Info("the launchd service runs the server: waiting for it", "service", launchd.Label)
-	d.status.Store(&pageStatus{Text: "Waiting for the Knoll service…"})
-	hub := launch.ServiceWait{
-		Installed: d.serviceInstalled,
+	d.status.Store(&pageStatus{Text: waiting})
+	d.showStatus(launch.Status{Engine: waiting})
+	shown := ""
+	hub = launch.ServiceWait{
+		User: u,
+		Home: cfg.Home,
 		Attach: func() (*launch.Hub, error) {
 			listen := cfg.Listen
 			if fc, err := server.ReadFileConfig(cfg.Home); err == nil && fc.Listen != "" {
@@ -49,29 +58,22 @@ func (d *desktop) waitForService(cfg config) *launch.Hub {
 			}
 			return launch.Attach(d.ctx, cfg.Home, listen)
 		},
-		Slow: func() {
-			slog.Warn("the launchd service does not answer")
-			d.status.Store(&pageStatus{Text: serviceHelp(), Error: true})
+		Show: func(text string) {
+			if text != shown {
+				shown = text
+				slog.Warn("the launchd service does not answer", "page", text)
+				d.status.Store(&pageStatus{Text: text, Error: true})
+			}
 		},
-		SlowAfter: time.Minute,
-		Poll:      2 * time.Second,
+		Now:  time.Now,
+		Poll: 2 * time.Second,
 	}.Run(d.ctx)
-	if hub == nil {
+	if hub == nil && d.ctx.Err() == nil {
+		slog.Info("the launchd service does not run: starting the server in this app")
 		d.status.Store(&pageStatus{Text: "Starting Knoll…"})
+		d.showStatus(launch.Status{Engine: "Runtime: checking…"})
 	}
-	return hub
-}
-
-// serviceHelp is what the user can do when the service does not answer.
-func serviceHelp() string {
-	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	text := "The Knoll service does not answer. Knoll waits for it.\n\nTo start the service, run this command in a terminal:\n" +
-		"launchctl kickstart " + domain + "/" + launchd.Label
-	if u, err := launchd.ThisUser(); err == nil {
-		text += "\n\nTo run the server in this app, turn the service off:\n" +
-			"mv " + u.Plist() + " " + u.OffPlist() + "\nlaunchctl bootout " + domain + "/" + launchd.Label
-	}
-	return text
+	return hub, true
 }
 
 // takeOver starts this app again, because its service is gone. The new copy runs the server itself.

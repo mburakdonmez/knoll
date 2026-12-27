@@ -11,7 +11,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - The desktop app asks "Quit Knoll and stop the relay?" when you quit it while it runs a relay. It does not ask at a logout, restart or shutdown, at a signal, or when an update restarts it.
 - The desktop app starts again after a crash while it runs a relay, at most one time a minute. A **Force Quit** counts as a crash. See `docs/desktop-app.md`, "Run a relay in the app".
 - macOS: `knoll move-server --to app` moves the server of the launchd service into the desktop app, with its options, relay, nodes, dens and secrets. `knoll move-server --to service` is the way back. See `docs/relay.md`, "Run the relay in the desktop app".
-- macOS: while the launchd service of `install.sh --service` is installed, the desktop app waits for its server and uses it. Before, an app that started first at login took the port of the service. When the service is removed, the app runs the server itself.
+- macOS: while the launchd service of `install.sh --service` is installed, the desktop app waits for its server and uses it. Before, an app that started first at login took the port of the service. When the service is removed, the app runs the server itself. When the service is not loaded, the app runs the server only when `config.json` has the options of the service. Else the window names the missing options.
 
 ### Changed
 
@@ -22,6 +22,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 - Knoll reads the keys `routes_url`, `relay_ports` and `builtin_engine` of `config.json`. Before, it ignored them, although the docs name them. Look at these keys in your file before you update, because they apply now.
 - A change on the Settings page does not write the value of a flag or an environment variable into `config.json` any more. It also does not start the relay again when no option of the relay changed.
+- **Update to vX…** and **Share this machine with a team…** in the tray menu open their section of the Settings page. Before, the page opened at its top.
 - In mode **Auto**, the quit of a desktop app that runs a relay does not install a downloaded update. Only the relay operator updates a relay host. **Settings**, **Updates** now says so for Homebrew and the `.deb` too.
 
 ## [0.3.3] - 2026-12-29

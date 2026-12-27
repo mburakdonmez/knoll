@@ -8,11 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -36,13 +35,14 @@ func Exec(ctx context.Context, program string, args ...string) (string, error) {
 // User is where the service of a user can be.
 type User struct {
 	Home string // the home folder of the user
+	UID  int
 	Run  Runner
 }
 
 // ThisUser is the user of this process.
 func ThisUser() (User, error) {
 	home, err := os.UserHomeDir()
-	return User{Home: home, Run: Exec}, err
+	return User{Home: home, UID: os.Getuid(), Run: Exec}, err
 }
 
 // Plist is the file of the installed service.
@@ -52,6 +52,9 @@ func (u User) Plist() string {
 
 // OffPlist is the file of a service that `knoll move-server --to app` turned off. launchd does not read it.
 func (u User) OffPlist() string { return u.Plist() + ".off" }
+
+// Log is the log file of a service that install.sh made.
+func (u User) Log() string { return filepath.Join(u.Home, "Library", "Logs", "Knoll", "serve.log") }
 
 // KnollHome is the state folder without --home and KNOLL_HOME.
 func (u User) KnollHome() string { return filepath.Join(u.Home, ".knoll") }
@@ -100,32 +103,49 @@ func homeFlag(args []string) (home string) {
 	return home
 }
 
-// InstalledFor reports whether the service is installed and runs with the state folder knollHome.
-func (u User) InstalledFor(ctx context.Context, knollHome string) (bool, error) {
-	if _, err := os.Stat(u.Plist()); errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	s, err := u.Read(ctx, u.Plist())
-	if err != nil {
-		return false, err
-	}
-	return SameFolder(s.Home, knollHome), nil
+// Target is the service in the commands of launchctl.
+func (u User) Target() string { return u.Domain() + "/" + Label }
+
+// Domain is the desktop login of the user in launchd.
+func (u User) Domain() string { return "gui/" + strconv.Itoa(u.UID) }
+
+// Loaded reports whether launchd has the service.
+func (u User) Loaded(ctx context.Context) bool {
+	_, err := u.Run(ctx, "/bin/launchctl", "print", u.Target())
+	return err == nil
 }
 
-// Installed is InstalledFor for the user of this process. Only macOS has launchd.
-func Installed(ctx context.Context, knollHome string) bool {
-	if runtime.GOOS != "darwin" {
-		return false
+// StartCommand starts the installed service. launchd refuses kickstart for a service that it did not load.
+func (u User) StartCommand(loaded bool) string {
+	if loaded {
+		return "launchctl kickstart -k " + u.Target()
 	}
-	u, err := ThisUser()
-	if err != nil {
-		return false
+	return "launchctl bootstrap " + u.Domain() + " " + u.Plist()
+}
+
+// State is what an app finds of the service.
+type State struct {
+	Installed bool // the file is there for the state folder of the app, or nobody can read it
+	Loaded    bool
+	Service   *Service // nil when nobody can read the file
+}
+
+// Installed reports whether the file of the service is there, also when nobody can read it.
+func (u User) Installed() bool {
+	_, err := os.Stat(u.Plist())
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// Look finds the service for the state folder knollHome.
+func (u User) Look(ctx context.Context, knollHome string) State {
+	if !u.Installed() {
+		return State{}
 	}
-	ok, err := u.InstalledFor(ctx, knollHome)
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("cannot read the launchd service of knoll serve", "err", err)
+	s, err := u.Read(ctx, u.Plist())
+	if err == nil && !SameFolder(s.Home, knollHome) {
+		return State{}
 	}
-	return ok
+	return State{Installed: true, Loaded: u.Loaded(ctx), Service: s}
 }
 
 // SameFolder reports whether a and b are one folder, also through a link.

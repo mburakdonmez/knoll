@@ -27,11 +27,11 @@ func serveConfigOf(t *testing.T, home, file string, env map[string]string, args 
 		t.Fatal(err)
 	}
 	f := pflag.NewFlagSet("serve", pflag.ContinueOnError)
-	addServeFlags(f)
+	server.AddFlags(f)
 	if err := f.Parse(args); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyServeFlags(f, &cfg); err != nil {
+	if err := server.ApplyFlags(f, &cfg); err != nil {
 		t.Fatal(err)
 	}
 	return cfg

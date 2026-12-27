@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,10 +36,15 @@ type fakeMac struct {
 	versions map[string]string // by binary
 	relay    *httptest.Server
 	broken   map[string]bool // "app" or "service" does not start its server
+	public   string          // the public URL that the server says, "" for the one of config.json
+	refuse   int             // launchd refuses so many bootstraps
+	bootout  func()          // the end of the service
 
 	mu     sync.Mutex
 	did    []string // the changes: bootout, bootstrap, open, quit
-	runs   string   // "app", "service" or "" for no server
+	runs   string   // "app", "service", "terminal" or "" for no server
+	loaded bool     // launchd has the service
+	pid    int      // of the last server
 	srv    *httptest.Server
 	unlock func()
 }
@@ -57,12 +64,15 @@ func newFakeMac(t *testing.T) *fakeMac {
 	f.args = []string{"--relay-host", "--relay-listen", f.relay.Listener.Addr().String(), "--public-url=https://relay.example.com",
 		"--routes-url=https://*.apps.example.com", "--owner-email=ops@example.com", "--signup=open", "--plans=off", "--trusted-proxy=127.0.0.1", "--builtin-engine=off"}
 	f.env = map[string]string{"PATH": "/usr/bin"}
-	f.m = &serverMove{out: &f.out, confirm: func(string) error { return nil }, user: launchd.User{Home: user, Run: f.run}, run: f.run, uid: 501,
+	f.bootout = f.stop
+	t.Setenv("KNOLL_PUBLIC_URL", "https://terminal.example.com") // no variable of the terminal gets into the app
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
+	f.m = &serverMove{out: &f.out, confirm: func(string) error { return nil }, user: launchd.User{Home: user, UID: 501, Run: f.run}, run: f.run,
 		home: filepath.Join(user, ".knoll"), app: filepath.Join(user, "Applications", "Knoll.app"), gui: func() bool { return true },
 		poll: time.Millisecond, stopWait: 20 * time.Second, answerWait: 40 * time.Second}
 	appKnoll := filepath.Join(f.m.app, "Contents", "Resources", "bin", "knoll")
 	for file, text := range map[string]string{
-		f.m.user.Plist(): "plist", appKnoll: "", filepath.Join(f.m.home, "local-token"): moveToken,
+		f.m.user.Plist(): "plist", appKnoll: "", filepath.Join(f.m.home, "local-token"): moveToken, filepath.Join(f.m.home, "node-id"): "node1\n",
 		// Nothing listens on port 1. Without the key, the default port could be the one of a real Knoll.
 		configfile.Path(f.m.home): `{"listen": "127.0.0.1:1", "node_name": "studio", "signup": "invite", "docker_endpoint": "unix:///x.sock"}`,
 	} {
@@ -86,22 +96,35 @@ func (f *fakeMac) run(_ context.Context, program string, args ...string) (string
 		return string(b), err
 	case slices.Equal(args, []string{"--version"}) && f.versions[program] != "":
 		return "knoll version " + f.versions[program] + "\n", nil
+	case cmd == "launchctl print gui/501/"+launchd.Label:
+		if !f.setLoaded(nil) {
+			return "", errors.New("launchctl: exit status 113: Could not find service")
+		}
 	case cmd == "launchctl bootout gui/501/"+launchd.Label:
 		f.note("bootout")
-		if f.running() != "service" {
+		if off := false; !f.setLoaded(&off) {
 			return "", errors.New("launchctl: exit status 3: No such process")
 		}
-		f.stop()
+		f.bootout()
 	case cmd == "launchctl bootstrap gui/501 "+f.m.user.Plist():
 		f.note("bootstrap")
 		if _, err := os.Stat(f.m.user.Plist()); err != nil {
 			return "", err
 		}
+		if f.refuse > 0 || f.running() == "service" {
+			f.refuse--
+			return "", errors.New("launchctl: exit status 5: Input/output error")
+		}
+		on := true
+		f.setLoaded(&on)
 		if f.running() == "" {
 			f.start("service")
 		}
-	case cmd == "open -g "+f.m.app:
+	case strings.HasPrefix(cmd, "env -i HOME=") && strings.HasSuffix(cmd, " /usr/bin/open -g "+f.m.app):
 		f.note("open")
+		if strings.Contains(cmd, "KNOLL_") || strings.Contains(cmd, "DOCKER_") {
+			f.t.Errorf("a variable of the terminal is in %s", cmd)
+		}
 		if f.running() == "" {
 			f.start("app")
 		}
@@ -112,6 +135,17 @@ func (f *fakeMac) run(_ context.Context, program string, args ...string) (string
 }
 
 func (f *fakeMac) note(what string) { f.mu.Lock(); defer f.mu.Unlock(); f.did = append(f.did, what) }
+
+// setLoaded reports whether launchd had the service, and changes that when to is not nil.
+func (f *fakeMac) setLoaded(to *bool) (was bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	was = f.loaded
+	if to != nil {
+		f.loaded = *to
+	}
+	return was
+}
 
 func (f *fakeMac) running() string { f.mu.Lock(); defer f.mu.Unlock(); return f.runs }
 
@@ -125,6 +159,15 @@ func (f *fakeMac) start(who string) {
 		f.t.Errorf("%s starts next to another server: %v", who, err)
 		return
 	}
+	fc, err := server.ReadFileConfig(f.m.home)
+	if err != nil {
+		f.t.Error(err)
+	}
+	f.mu.Lock()
+	f.pid++
+	pid := f.pid
+	f.loaded = f.loaded || who == "service"
+	f.mu.Unlock()
 	mux := http.NewServeMux()
 	reply := func(pattern string, v any) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -135,10 +178,11 @@ func (f *fakeMac) start(who string) {
 			json.NewEncoder(w).Encode(v)
 		})
 	}
-	reply("GET /api/v1/me", model.Me{Version: "v0.3.3", PID: 4242})
-	reply("GET /api/v1/nodes", []model.NodeSummary{{ID: "other"}, {ID: "node1", Local: true}})
+	public := cmp.Or(f.public, fc.PublicURL)
+	reply("GET /api/v1/me", model.Me{Version: "v0.3.3", PID: pid})
+	reply("GET /api/v1/settings", model.Settings{InApp: who == "app", PublicURL: &public, RoutesURL: &fc.RoutesURL, TrustedProxy: &fc.TrustedProxy})
+	reply("GET /api/v1/nodes/node1/api/v1/node", model.NodeInfo{})
 	if who == "app" {
-		reply("GET /api/v1/desktop/cli", map[string]string{"state": "installed"})
 		reply("GET /api/v1/desktop/start-at-login", map[string]string{"state": "approval", "message": "Allow Knoll in Login Items."})
 		mux.HandleFunc("POST /api/v1/desktop/quit", func(w http.ResponseWriter, _ *http.Request) {
 			f.note("quit")
@@ -181,6 +225,15 @@ func (f *fakeMac) check(who, did string, on bool) {
 	}
 }
 
+func (f *fakeMac) config() string {
+	f.t.Helper()
+	b, err := os.ReadFile(configfile.Path(f.m.home))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(b)
+}
+
 func (f *fakeMac) file() (fc server.FileConfig, raw map[string]json.RawMessage) {
 	f.t.Helper()
 	fc, err := server.ReadFileConfig(f.m.home)
@@ -205,17 +258,39 @@ func TestMoveServerToAppAndBack(t *testing.T) {
 		fc.Signup != "open" || !fc.StartAtLoginOn() || fc.NodeName != "studio" || string(raw["docker_endpoint"]) != `"unix:///x.sock"` {
 		t.Errorf("config.json = %+v", fc)
 	}
-	for _, want := range []string{"The app runs the server now (process 4242).", "Start at login: Allow Knoll in Login Items.", "knoll move-server --to service"} {
+	for _, want := range []string{"The app runs the server now (process 2).", "Start at login: Allow Knoll in Login Items.", "knoll move-server --to service"} {
 		if !strings.Contains(f.out.String(), want) {
 			t.Errorf("the output has no %q:\n%s", want, f.out.String())
 		}
 	}
 	f.did = nil
+	f.out.Reset()
 	if err := f.m.toApp(t.Context()); err != nil { // a second time: nothing to do
 		t.Fatal(err)
 	}
 	f.check("app", "", false)
+	if strings.Contains(f.out.String(), "different") {
+		t.Errorf("the same options:\n%s", f.out.String())
+	}
 
+	// The operator changes an option in the app: both directions name it without its value.
+	if err := configfile.Set(f.m.home, "public_url", "https://new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	if err := f.m.toApp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if out := f.out.String(); !strings.Contains(out, "different in config.json: --public-url\n") {
+		t.Errorf("the output does not name the option:\n%s", out)
+	}
+	f.out.Reset()
+	f.m.confirm = func(string) error {
+		if out := f.out.String(); !strings.Contains(out, "the ones of the service win: --public-url\n") || strings.Contains(out, "example.com") {
+			t.Errorf("the output before the question:\n%s", out)
+		}
+		return nil
+	}
 	if err := f.m.toService(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -260,11 +335,14 @@ func TestMoveServerRefuses(t *testing.T) {
 			f.args = append(f.args, "--smtp-url=smtp://u:hunter2@mail.example.com")
 			f.env["KNOLL_STRIPE_SECRET_KEY"], f.env["DOCKER_HOST"], f.env["KNOLL_SIGNUP"] = "sk_hunter2", "tcp://hunter2", "invite"
 		}, "--smtp-url, DOCKER_HOST, KNOLL_STRIPE_SECRET_KEY"},
+		{"a wrong option", func(f *fakeMac) { f.args = append(f.args, "--trusted-proxy=hunter2") }, "does not accept the options"},
+		{"a service that does not answer", func(f *fakeMac) { f.stop() }, "launchctl kickstart -k gui/501/"},
+		{"a server of a terminal", func(f *fakeMac) { off := false; f.setLoaded(&off) }, "not in the app and not in the service"},
 		{"another version", func(f *fakeMac) {
 			for bin := range f.versions {
 				f.versions[bin] = "v0.3.4"
 			}
-		}, "the service has Knoll v0.3.3, and the app has v0.3.4"},
+		}, "the service has Knoll v0.3.3, and the app has v0.3.4. Run `knoll update --version 0.3.4`"},
 		{"no app", func(f *fakeMac) { f.m.app += "x" }, "Knoll.app is not at"},
 		{"no desktop login", func(f *fakeMac) { f.m.gui = func() bool { return false } }, "nobody is logged in"},
 		{"another folder", func(f *fakeMac) { f.args = append(f.args, "--home", "/srv/knoll") }, "Set KNOLL_HOME to the folder of the service"},
@@ -275,7 +353,7 @@ func TestMoveServerRefuses(t *testing.T) {
 			f := newFakeMac(t)
 			f.start("service")
 			c.change(f)
-			_, before := f.file()
+			before, runs := f.config(), f.running()
 			err := f.m.toApp(t.Context())
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("error %v, want %q", err, c.want)
@@ -283,8 +361,7 @@ func TestMoveServerRefuses(t *testing.T) {
 			if strings.Contains(err.Error()+f.out.String(), "hunter2") {
 				t.Errorf("a value is in the text: %v\n%s", err, f.out.String())
 			}
-			_, after := f.file()
-			if len(after) != len(before) || after["relay_host"] != nil || f.running() != "service" || len(f.did) != 0 {
+			if after := f.config(); after != before || f.running() != runs || len(f.did) != 0 {
 				t.Errorf("something changed: %s, %q", after, f.did)
 			}
 		})
@@ -313,12 +390,44 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 			t.Errorf("config.json = %+v, want the old one", fc)
 		}
 	})
+	t.Run("the app has other options", func(t *testing.T) {
+		f := newFakeMac(t)
+		f.start("service")
+		f.public = "https://other.example.com"
+		if err := f.m.toApp(t.Context()); err == nil || !strings.Contains(err.Error(), "does not have these options of the service: --public-url") {
+			t.Fatalf("error %v", err)
+		}
+		f.check("service", "bootout open quit bootstrap", true)
+	})
+	t.Run("Ctrl-C while the service ends", func(t *testing.T) {
+		f := newFakeMac(t)
+		f.start("service")
+		ctx, cancel := context.WithCancel(t.Context())
+		f.bootout = func() { cancel(); time.AfterFunc(20*time.Millisecond, f.stop) }
+		f.refuse = 2 // launchd is not ready at once
+		if err := f.m.toApp(ctx); err == nil || !strings.Contains(err.Error(), "the service runs again") {
+			t.Fatalf("error %v", err)
+		}
+		f.check("service", "bootout bootstrap bootstrap bootstrap", true)
+		if f.pid != 2 {
+			t.Errorf("the process %d answers, want a new one", f.pid)
+		}
+	})
+	t.Run("the service does not end", func(t *testing.T) {
+		f := newFakeMac(t)
+		f.start("service")
+		f.bootout = func() {}
+		f.m.stopWait, f.m.answerWait = 20*time.Millisecond, 50*time.Millisecond
+		if err := f.m.toApp(t.Context()); err == nil || !strings.Contains(err.Error(), "the old server (process 1) still answers") {
+			t.Fatalf("error %v, want no claim that the service runs again", err)
+		}
+	})
 	t.Run("nothing starts", func(t *testing.T) {
 		f := newFakeMac(t)
 		f.start("service")
 		f.broken["app"], f.broken["service"], f.m.answerWait = true, true, 100*time.Millisecond
 		err := f.m.toApp(t.Context())
-		if err == nil || !strings.Contains(err.Error(), "launchctl bootstrap gui/501 "+f.m.user.Plist()) {
+		if err == nil || !strings.Contains(err.Error(), "launchctl kickstart -k gui/501/"+launchd.Label) {
 			t.Fatalf("error %v, want the way to repair it", err)
 		}
 	})
@@ -343,9 +452,11 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.start("app")
-		f.versions["/bin/knoll"] = "v0.3.2"
-		if err := f.m.toService(t.Context()); err == nil || !strings.Contains(err.Error(), "Run `knoll update` first") {
-			t.Fatalf("error %v", err)
+		for version, want := range map[string]string{"v0.3.2": "Run `knoll update --version 0.3.3`", "v0.3.4": "Update the app"} {
+			f.versions["/bin/knoll"] = version
+			if err := f.m.toService(t.Context()); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("a service with %s: %v, want %q", version, err, want)
+			}
 		}
 		f.check("app", "", false)
 	})
@@ -387,7 +498,10 @@ func TestMoveServerWaitsForTheEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.m.waitEnd(t.Context(), ln.Addr().String()); err == nil || !strings.Contains(err.Error(), "still listens") {
+	if err := configfile.Set(f.m.home, "listen", ln.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.m.waitEnd(t.Context()); err == nil || !strings.Contains(err.Error(), "still listens") {
 		t.Errorf("with the port in use: %v", err)
 	}
 	ln.Close()
@@ -395,11 +509,41 @@ func TestMoveServerWaitsForTheEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.m.waitEnd(t.Context(), ln.Addr().String()); err == nil || !strings.Contains(err.Error(), "did not end") {
+	if err := f.m.waitEnd(t.Context()); err == nil || !strings.Contains(err.Error(), "did not end") {
 		t.Errorf("with the lock in use: %v", err)
 	}
 	unlock()
-	if err := f.m.waitEnd(t.Context(), ln.Addr().String()); err != nil {
+	if err := f.m.waitEnd(t.Context()); err != nil {
 		t.Errorf("after the end: %v", err)
+	}
+}
+
+// Only the program that locks the folder gets the local token, and only a refused connection means that no server runs.
+func TestMoveServerAsksOnlyTheServerOfTheFolder(t *testing.T) {
+	f := newFakeMac(t)
+	if a, err := f.m.ask(t.Context()); a != nil || err != nil {
+		t.Errorf("without a server: %+v, %v", a, err)
+	}
+	var got atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got.Add(1)
+		<-r.Context().Done() // no answer
+	}))
+	defer other.Close()
+	if err := configfile.Set(f.m.home, "listen", other.Listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.ask(t.Context()); err == nil || !strings.Contains(err.Error(), "does not lock the folder") || got.Load() != 0 {
+		t.Errorf("another program has the port: %v, and it got %d requests", err, got.Load())
+	}
+	unlock, err := configfile.TryLock(server.LockPath(f.m.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if a, err := f.m.ask(ctx); a != nil || err == nil {
+		t.Errorf("a server that does not answer in time: %+v, %v", a, err)
 	}
 }

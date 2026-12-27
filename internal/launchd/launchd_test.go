@@ -13,8 +13,11 @@ import (
 // userWith is a user whose plist reads as this JSON.
 func userWith(t *testing.T, plist string) User {
 	t.Helper()
-	u := User{Home: t.TempDir()}
+	u := User{Home: t.TempDir(), UID: 501}
 	u.Run = func(_ context.Context, program string, args ...string) (string, error) {
+		if program == "/bin/launchctl" && slices.Equal(args, []string{"print", "gui/501/" + Label}) {
+			return "", errors.New("exit status 113")
+		}
 		if program != "/usr/bin/plutil" || !slices.Equal(args, []string{"-convert", "json", "-o", "-", u.Plist()}) {
 			t.Errorf("runs %s %q", program, args)
 		}
@@ -48,29 +51,52 @@ func TestReadService(t *testing.T) {
 			t.Errorf("%s: %+v, %v, want the home %s", c.name, s, err, c.home)
 			continue
 		}
-		if ok, err := u.InstalledFor(context.Background(), c.home); err != nil || !ok {
-			t.Errorf("%s: installed for its home = %v, %v", c.name, ok, err)
+		if st := u.Look(context.Background(), c.home); !st.Installed || st.Loaded || st.Service == nil {
+			t.Errorf("%s: for its home %+v", c.name, st)
 		}
-		if ok, err := u.InstalledFor(context.Background(), filepath.Join(u.Home, "other")); err != nil || ok {
-			t.Errorf("%s: installed for another home = %v, %v", c.name, ok, err)
+		if st := u.Look(context.Background(), filepath.Join(u.Home, "other")); st.Installed {
+			t.Errorf("%s: for another home %+v", c.name, st)
 		}
 	}
 }
 
 func TestServiceNotInstalled(t *testing.T) {
 	u := userWith(t, "")
-	if ok, err := u.InstalledFor(context.Background(), u.KnollHome()); err == nil || ok {
-		t.Errorf("a plist that plutil cannot read = %v, %v", ok, err)
+	if st := u.Look(context.Background(), u.KnollHome()); !st.Installed || st.Service != nil {
+		t.Errorf("a plist that plutil cannot read = %+v", st)
 	}
 	if err := os.Rename(u.Plist(), u.OffPlist()); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := u.InstalledFor(context.Background(), u.KnollHome()); err != nil || ok {
-		t.Errorf("a service that is off = %v, %v", ok, err)
+	if st := u.Look(context.Background(), u.KnollHome()); st.Installed {
+		t.Errorf("a service that is off = %+v", st)
 	}
 	// The environment can have a key: no error shows a value.
 	u = userWith(t, `{"EnvironmentVariables": "sk_secret"}`)
 	if _, err := u.Read(context.Background(), u.Plist()); err == nil || strings.Contains(err.Error(), "sk_secret") {
 		t.Errorf("error %v", err)
+	}
+}
+
+// The options that are only flags or variables of the service are missing in the config.json of the app. No text has a value.
+func TestOptionsDiffFile(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"relay_host": true, "public_url": "https://relay.example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Args: []string{"serve", "--relay-host", "--public-url=https://relay.example.com", "--owner-email", "ops@example.com"},
+		Env: map[string]string{"PATH": "/bin", "LC_ALL": "C", "KNOLL_BUILTIN_ENGINE": "off", "KNOLL_SMTP_URL": "smtp://hunter2", "DOCKER_HOST": "tcp://hunter2"}}
+	o, err := s.Options(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := o.DiffFile(home)
+	if want := []string{"--builtin-engine", "--owner-email", "--smtp-url", "DOCKER_HOST"}; err != nil || !slices.Equal(names, want) {
+		t.Errorf("the options %q, %v, want %q", names, err, want)
+	}
+	for _, args := range [][]string{{"serve", "--public-url=hunter2"}, {"serve", "--hunter2"}, {"hunter2"}} {
+		if _, err := (&Service{Args: args}).Options(home); err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%q: error %v", args, err)
+		}
 	}
 }

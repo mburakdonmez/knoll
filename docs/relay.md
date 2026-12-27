@@ -51,11 +51,13 @@ What the command does:
 
 - It writes the flags and variables of the service into `config.json` (see [Options in config.json](#options-in-configjson)) and turns **Start at login** on. When an option has no key, for example `--smtp-url`, the command names it and changes nothing.
 - It renames the file of the service, `~/Library/LaunchAgents/com.mburakdonmez.knoll.serve.plist`, to `….plist.off`, and stops the service.
-- It opens the app and waits until the server and the relay answer. When this fails, it starts the service again.
+- It opens the app, waits until the server and the relay answer, and compares the relay options. When this fails, it starts the service again.
 
-While the service is installed, the app never starts its own server. It waits for the service and uses it.
+While the service is installed, the app waits for it and uses its server. When launchd does not have the service, the app runs the server itself only when `config.json` has the options of the service. Else the window names the options and tells how to start the service. The log of the service is `~/Library/Logs/Knoll/serve.log`.
 
-The way back is `knoll move-server --to service`. It needs the `.plist.off` file, and a `knoll` with the version of the app: `knoll update` updates it. The separate `knoll` of `install.sh` stays on the disk after the move, and it does not update with the app. An older version cannot open the `relay.db` of a newer one.
+The way back is `knoll move-server --to service`. It needs the `.plist.off` file, and a `knoll` with the version of the app. When the `knoll` of the service is older, run `knoll update --version <version>` with the version of the app. When it is newer, update the app. The separate `knoll` of `install.sh` stays on the disk after the move, and it does not update with the app. An older version cannot open the `relay.db` of a newer one.
+
+The options of the service win again after the way back. The command names the ones that you changed in the app. The keys stay in `config.json`.
 
 The relay operator updates the app with **Upgrade relay** on the **Relays** page, or with `knoll relay upgrade`. The app asks before you quit it, and it starts again after a crash. See [Desktop app](desktop-app.md#run-a-relay-in-the-app).
 

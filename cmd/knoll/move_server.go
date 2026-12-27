@@ -10,14 +10,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 
 	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/launchd"
@@ -49,15 +49,18 @@ command puts the old server back.`,
   knoll move-server --to service`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signal.NotifyContext(contextOf(cmd), syscall.SIGHUP) // a terminal that closes is a Ctrl-C
+			defer stop()
+			cmd.SetContext(ctx)
 			m, err := newServerMove(cmd, app, yes)
 			if err != nil {
 				return err
 			}
 			switch to {
 			case "app":
-				return m.toApp(contextOf(cmd))
+				return m.toApp(ctx)
 			case "service":
-				return m.toService(contextOf(cmd))
+				return m.toService(ctx)
 			}
 			return errors.New("give --to app or --to service")
 		},
@@ -74,9 +77,8 @@ type serverMove struct {
 	confirm func(question string) error
 	user    launchd.User   // the files of the service
 	run     launchd.Runner // launchctl, open and the knoll binaries
-	uid     int
-	home    string // the state folder
-	app     string // Knoll.app
+	home    string         // the state folder
+	app     string         // Knoll.app
 	gui     func() bool
 
 	poll       time.Duration
@@ -106,12 +108,10 @@ func newServerMove(cmd *cobra.Command, app string, yes bool) (*serverMove, error
 		return nil, err
 	}
 	return &serverMove{
-		out: cmd.OutOrStdout(), confirm: func(q string) error { return confirm(cmd, yes, q) }, user: u, run: launchd.Exec, uid: os.Getuid(),
+		out: cmd.OutOrStdout(), confirm: func(q string) error { return confirm(cmd, yes, q) }, user: u, run: launchd.Exec,
 		home: home, app: app, gui: update.HostGUILogin, poll: 500 * time.Millisecond, stopWait: time.Minute, answerWait: 90 * time.Second,
 	}, nil
 }
-
-func (m *serverMove) domain() string { return fmt.Sprintf("gui/%d", m.uid) }
 
 // service reads the installed service, or the service that is off.
 func (m *serverMove) service(ctx context.Context) (svc *launchd.Service, on bool, err error) {
@@ -144,78 +144,113 @@ func (m *serverMove) service(ctx context.Context) (svc *launchd.Service, on bool
 	return svc, onErr == nil, nil
 }
 
-// plainEnv are variables of a service that change nothing in the app.
-var plainEnv = []string{"KNOLL_HOME", "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"}
+// errNoServer: nothing listens on the address of the server.
+var errNoServer = errors.New("no Knoll server answers")
 
-// options is the Config of the service. misfits names the options that config.json cannot give to the app, without
-// their values.
-func (m *serverMove) options(svc *launchd.Service) (cfg server.Config, misfits []string, err error) {
-	file, err := server.ReadFileConfig(m.home)
-	if err != nil {
-		return cfg, nil, err
+// locked reports whether a server uses the state folder.
+func (m *serverMove) locked() (bool, error) {
+	unlock, err := configfile.TryLock(server.LockPath(m.home))
+	switch {
+	case err == nil:
+		unlock()
+		return false, nil
+	case errors.Is(err, configfile.ErrLocked):
+		return true, nil
 	}
-	known := map[string]bool{}
-	for _, k := range plainEnv {
-		known[k] = true
-	}
-	// As in serveConfig, a flag can repair a wrong variable: applyServeFlags checks the result.
-	cfg, _ = server.ConfigFor(m.home, file, func(k string) string { known[k] = true; return svc.Env[k] })
-	f := pflag.NewFlagSet("serve", pflag.ContinueOnError)
-	addServeFlags(f)
-	if err := f.Parse(svc.Args[1:]); err != nil {
-		return cfg, nil, fmt.Errorf("read the options of the service: %w", err)
-	}
-	if err := applyServeFlags(f, &cfg); err != nil {
-		return cfg, nil, fmt.Errorf("read the options of the service: %w", err)
-	}
-	inApp, err := server.ConfigFor(m.home, file.WithOptions(cfg), noEnv)
-	misfits = server.OptionDiff(cfg, inApp)
-	if err != nil && len(misfits) == 0 {
-		return cfg, nil, err
-	}
-	for k := range svc.Env {
-		if !known[k] && !strings.HasPrefix(k, "LC_") {
-			misfits = append(misfits, k)
-		}
-	}
-	slices.Sort(misfits)
-	return cfg, misfits, nil
+	return false, fmt.Errorf("cannot see if a server uses the folder %s: %w", m.home, err)
 }
 
-// noEnv is the environment of the app: macOS gives it no variables of a shell.
-func noEnv(string) string { return "" }
-
-// answer is what the server of this home says.
-type answer struct {
-	api     *localAPI
-	version string
-	pid     int
-	node    string // the id of the local node, "" when the server has none
-	inApp   bool
-}
-
-// ask returns nil when no server answers with the local token of this home.
-func (m *serverMove) ask(ctx context.Context) *answer {
-	fc, err := server.ReadFileConfig(m.home)
+// refused returns nil when nothing listens on the address of the server. A timeout is no proof of that.
+func (m *serverMove) refused() error {
+	url, err := m.url()
 	if err != nil {
+		return err
+	}
+	c, err := net.DialTimeout("tcp", strings.TrimPrefix(url, "http://"), 5*time.Second)
+	if err == nil {
+		c.Close()
+		return fmt.Errorf("a program still listens on %s", url)
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
 		return nil
+	}
+	return err
+}
+
+// url is the address of the server: it writes the real one into config.json.
+func (m *serverMove) url() (string, error) {
+	fc, err := server.ReadFileConfig(m.home)
+	return server.LocalURLFor(cmp.Or(fc.Listen, server.DefaultListen)), err
+}
+
+// call sends one request with the local token. Only a program that has the lock of the state folder gets the token.
+func (m *serverMove) call(ctx context.Context, method, path string, out any) error {
+	locked, err := m.locked()
+	if err != nil {
+		return err
+	}
+	if !locked {
+		if err := m.refused(); err != nil {
+			return fmt.Errorf("%w, and it does not lock the folder %s. When it is Knoll 0.3.2 or older, update it first", err, m.home)
+		}
+		return errNoServer
+	}
+	url, err := m.url()
+	if err != nil {
+		return err
 	}
 	token, err := server.ReadLocalToken(m.home)
 	if err != nil {
-		return nil
+		return err
 	}
-	a := &answer{api: &localAPI{url: server.LocalURLFor(cmp.Or(fc.Listen, server.DefaultListen)), token: token, http: &http.Client{Timeout: 10 * time.Second}}}
+	api := &localAPI{url: url, token: token, http: &http.Client{Timeout: 30 * time.Second}}
+	if err = api.do(ctx, method, path, nil, out); errors.Is(err, syscall.ECONNREFUSED) {
+		return errNoServer
+	}
+	return err
+}
+
+// answer is what the server of this home says.
+type answer struct {
+	version  string
+	pid      int
+	settings model.Settings
+}
+
+// ask returns nil when no server runs. When the runner is on, the node of this home must answer too.
+func (m *serverMove) ask(ctx context.Context) (*answer, error) {
 	var me model.Me
-	var nodes []model.NodeSummary
-	if a.api.do(ctx, http.MethodGet, "/api/v1/me", nil, &me) != nil || a.api.do(ctx, http.MethodGet, "/api/v1/nodes", nil, &nodes) != nil {
-		return nil
+	err := m.call(ctx, http.MethodGet, "/api/v1/me", &me)
+	if errors.Is(err, errNoServer) {
+		return nil, nil
 	}
-	a.version, a.pid = me.Version, me.PID
-	if i := slices.IndexFunc(nodes, func(n model.NodeSummary) bool { return n.Local }); i >= 0 {
-		a.node = nodes[i].ID
+	if err != nil {
+		return nil, fmt.Errorf("the server does not answer correctly: %w", err)
 	}
-	a.inApp = a.api.do(ctx, http.MethodGet, "/api/v1/desktop/cli", nil, new(json.RawMessage)) == nil
-	return a
+	a := &answer{version: me.Version, pid: me.PID}
+	if err := m.call(ctx, http.MethodGet, "/api/v1/settings", &a.settings); err != nil {
+		return nil, fmt.Errorf("the server does not answer correctly: %w", err)
+	}
+	if on := a.settings.RunnerEnabled; on != nil && !*on {
+		return a, nil
+	}
+	id, err := os.ReadFile(filepath.Join(m.home, "node-id"))
+	if err != nil {
+		return nil, err
+	}
+	// Not through the node list: the hub asks every relay for it.
+	if err := m.call(ctx, http.MethodGet, "/api/v1/nodes/"+strings.TrimSpace(string(id))+"/api/v1/node", nil); err != nil {
+		return nil, fmt.Errorf("the node of this Mac does not answer: %w", err)
+	}
+	return a, nil
+}
+
+// process is the process id of the server a, or 0 without a server.
+func (a *answer) process() int {
+	if a == nil {
+		return 0
+	}
+	return a.pid
 }
 
 // wait polls until cond returns nil. After limit, it returns the last error of cond.
@@ -234,34 +269,37 @@ func (m *serverMove) wait(ctx context.Context, limit time.Duration, cond func() 
 	}
 }
 
-// waitEnd waits until no server uses the port and the folder.
-func (m *serverMove) waitEnd(ctx context.Context, listen string) error {
+// waitEnd waits until no server uses the port and the folder. A server in the app gets the order to quit.
+func (m *serverMove) waitEnd(ctx context.Context) error {
+	told := false
 	return m.wait(ctx, m.stopWait, func() error {
-		if c, err := net.DialTimeout("tcp", strings.TrimPrefix(server.LocalURLFor(listen), "http://"), time.Second); err == nil {
-			c.Close()
-			return fmt.Errorf("the old server still listens on %s", listen)
+		var s model.Settings
+		var quitErr error
+		if !told && m.call(ctx, http.MethodGet, "/api/v1/settings", &s) == nil && s.InApp {
+			quitErr = m.call(ctx, http.MethodPost, "/api/v1/desktop/quit", nil)
+			told = quitErr == nil
 		}
-		unlock, err := configfile.TryLock(server.LockPath(m.home))
-		if errors.Is(err, configfile.ErrLocked) {
-			return errors.New("the old server did not end")
+		if locked, err := m.locked(); err != nil || locked {
+			return oneLine(errors.New("the old server did not end"), err, quitErr)
 		}
-		if err == nil {
-			unlock()
-		}
-		return nil // also on a disk without locks
+		return m.refused()
 	})
 }
 
-// waitAnswer waits for the server in the app or in the service, with the node of before, and for its relay.
-func (m *serverMove) waitAnswer(ctx context.Context, limit time.Duration, inApp bool, node string, cfg server.Config) (a *answer, err error) {
+// waitAnswer waits for the server in the app or in the service, and for its relay. old is the process of the server
+// before the move: its answer does not count. When no server answers, start runs before the next look.
+func (m *serverMove) waitAnswer(ctx context.Context, limit time.Duration, inApp bool, old int, cfg server.Config, start func()) (a *answer, err error) {
 	err = m.wait(ctx, limit, func() error {
-		switch a = m.ask(ctx); {
+		var err error
+		a, err = m.ask(ctx)
+		switch {
 		case a == nil:
-			return errors.New("the server does not answer")
-		case a.inApp != inApp:
+			start()
+			return cmp.Or(err, errNoServer)
+		case a.pid == old:
+			return fmt.Errorf("the old server (process %d) still answers", old)
+		case a.settings.InApp != inApp:
 			return errors.New("another Knoll server answers")
-		case node != "" && a.node != node:
-			return errors.New("the server does not show the node of this Mac")
 		case !cfg.RelayHost:
 			return nil
 		}
@@ -306,16 +344,38 @@ func (m *serverMove) appVersion(ctx context.Context) (string, error) {
 	return m.binaryVersion(ctx, bin)
 }
 
-func sameVersion(a, b string) bool { return strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v") }
-
-// startService puts the file of the service in place and loads it. An error of launchctl also comes when launchd has
-// the service already, so the answer of the server decides.
-func (m *serverMove) startService(ctx context.Context) error {
-	if err := move(m.user.OffPlist(), m.user.Plist()); err != nil {
-		return err
+// sameVersion fails when the service and the app do not have one version: an older one cannot open the relay.db of a newer one.
+func sameVersion(service, app string) error {
+	s, sok := update.ParseVersion(service)
+	a, aok := update.ParseVersion(app)
+	todo := "Install the same version of both"
+	switch {
+	case strings.TrimPrefix(service, "v") == strings.TrimPrefix(app, "v"):
+		return nil
+	case sok && aok && s.Compare(a) < 0:
+		todo = "Run `knoll update --version " + a.String() + "`"
+	case sok && aok && s.Compare(a) > 0:
+		todo = "Update the app"
 	}
-	_, err := m.run(ctx, "/bin/launchctl", "bootstrap", m.domain(), m.user.Plist())
-	return err
+	return fmt.Errorf("the service has Knoll %s, and the app has %s. %s, then run the command again", service, app, todo)
+}
+
+// startService puts the file of the service in place, and loads it until its server answers: launchd refuses a service
+// whose old process did not end.
+func (m *serverMove) startService(ctx context.Context, old int, cfg server.Config) (*answer, error) {
+	if err := move(m.user.OffPlist(), m.user.Plist()); err != nil {
+		return nil, err
+	}
+	var loadErr error
+	a, err := m.waitAnswer(ctx, m.answerWait, false, old, cfg, func() {
+		if !m.user.Loaded(ctx) {
+			_, loadErr = m.run(ctx, "/bin/launchctl", "bootstrap", m.user.Domain(), m.user.Plist())
+		}
+	})
+	if err != nil {
+		return nil, oneLine(err, loadErr)
+	}
+	return a, nil
 }
 
 // stopService turns the service off, also for the next login. The end of its server decides, not the error.
@@ -323,7 +383,7 @@ func (m *serverMove) stopService(ctx context.Context) error {
 	if err := move(m.user.Plist(), m.user.OffPlist()); err != nil {
 		return err
 	}
-	_, err := m.run(ctx, "/bin/launchctl", "bootout", m.domain()+"/"+launchd.Label)
+	_, err := m.run(ctx, "/bin/launchctl", "bootout", m.user.Target())
 	return err
 }
 
@@ -338,24 +398,42 @@ func move(from, to string) error {
 }
 
 // openApp opens the app and waits for its server. An app that was about to quit can miss the first open.
-func (m *serverMove) openApp(ctx context.Context, node string, cfg server.Config) (a *answer, err error) {
+func (m *serverMove) openApp(ctx context.Context, old int, cfg server.Config) (a *answer, err error) {
+	// open gives its own environment to the app: the variables of this terminal must not change the options.
+	args := []string{"-i", "HOME=" + m.user.Home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	for _, k := range []string{"USER", "LOGNAME", "TMPDIR"} {
+		if v := os.Getenv(k); v != "" {
+			args = append(args, k+"="+v)
+		}
+	}
+	args = append(args, "/usr/bin/open", "-g", m.app)
 	for range 2 {
-		if _, err = m.run(ctx, "/usr/bin/open", "-g", m.app); err != nil {
+		if _, err = m.run(ctx, "/usr/bin/env", args...); err != nil {
 			return nil, err
 		}
-		if a, err = m.waitAnswer(ctx, m.answerWait/2, true, node, cfg); err == nil || ctx.Err() != nil {
+		if a, err = m.waitAnswer(ctx, m.answerWait/2, true, old, cfg, func() {}); err == nil || ctx.Err() != nil {
 			break
 		}
 	}
 	return a, err
 }
 
-// quitApp makes the app give the server up.
-func (m *serverMove) quitApp(ctx context.Context, a *answer, listen string) error {
-	if err := a.api.do(ctx, http.MethodPost, "/api/v1/desktop/quit", nil, nil); err != nil {
-		return fmt.Errorf("the app does not quit: %w", err)
+// sameRelay fails when the server with the settings s does not have the relay options r.
+func sameRelay(s model.Settings, r server.RelayConfig) error {
+	var names []string
+	for _, o := range []struct {
+		name string
+		is   *string
+		want string
+	}{{"--public-url", s.PublicURL, r.PublicURL}, {"--routes-url", s.RoutesURL, r.RoutesURL}, {"--trusted-proxy", s.TrustedProxy, r.TrustedProxy}} {
+		if o.is == nil || *o.is != o.want {
+			names = append(names, o.name)
+		}
 	}
-	return m.waitEnd(ctx, listen)
+	if len(names) > 0 {
+		return fmt.Errorf("the app does not have these options of the service: %s", strings.Join(names, ", "))
+	}
+	return nil
 }
 
 // writeOptions saves the options of the service for the app. undo puts back only the keys that it changed.
@@ -403,42 +481,64 @@ func (m *serverMove) toApp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now := m.ask(ctx)
+	now, err := m.ask(ctx)
+	if err != nil {
+		return err
+	}
+	o, err := svc.Options(m.home)
+	if err != nil {
+		return err
+	}
+	loaded := m.user.Loaded(ctx)
 	switch {
-	case now != nil && now.inApp && !on:
+	case now != nil && now.settings.InApp && !on:
+		differ, err := o.DiffFile(m.home)
+		if err != nil {
+			return err
+		}
 		say(m.out, "The app runs the server already.\n")
-		m.loginState(ctx, now)
+		if len(differ) > 0 {
+			say(m.out, "These options of the service are different in config.json: %s\n", strings.Join(differ, ", "))
+			say(m.out, "To use the ones of the service, run `knoll move-server --to service`, then this command again.\n")
+		}
+		m.loginState(ctx)
 		return nil
-	case now != nil && now.inApp:
+	case now != nil && now.settings.InApp:
 		return errors.New("the server that answers is the one of the app, not the one of the service. Quit Knoll, then run the command again")
+	case now != nil && !loaded:
+		return errors.New("the knoll serve that answers is not in the app and not in the service. Stop it, then run the command again")
 	case now == nil && on:
-		return fmt.Errorf("the service does not answer. Start it with: launchctl kickstart %s/%s", m.domain(), launchd.Label)
+		return fmt.Errorf("the service does not answer. Its log is %s. Start it with: %s", m.user.Log(), m.user.StartCommand(loaded))
 	}
 	appVersion, err := m.appVersion(ctx)
 	if err != nil {
 		return err
 	}
-	var version, node string
+	var version string
 	if now != nil {
-		version, node = now.version, now.node
+		version = now.version
 	} else if version, err = m.binaryVersion(ctx, svc.Program); err != nil { // an interrupted move: no server runs
 		return err
 	}
-	if !sameVersion(version, appVersion) {
-		return fmt.Errorf("the service has Knoll %s, and the app has %s. Update the older one, then run the command again", version, appVersion)
+	if err := sameVersion(version, appVersion); err != nil {
+		return err
 	}
-	cfg, misfits, err := m.options(svc)
+	file, err := server.ReadFileConfig(m.home)
 	if err != nil {
 		return err
 	}
-	if len(misfits) > 0 {
+	appCfg, err := launchd.FileOnly(m.home, file.WithOptions(o.Config))
+	if misfits := o.Diff(appCfg); len(misfits) > 0 {
 		return fmt.Errorf("the app cannot have these options of the service, because config.json has no key for them: %s", strings.Join(misfits, ", "))
+	}
+	if err != nil {
+		return err
 	}
 	if err := m.confirm("Move the server into the app? The relay and the node are away for some seconds, and running jobs stop."); err != nil {
 		return err
 	}
 
-	undo, err := m.writeOptions(cfg)
+	undo, err := m.writeOptions(o.Config)
 	if err != nil {
 		return err
 	}
@@ -447,33 +547,36 @@ func (m *serverMove) toApp(ctx context.Context) error {
 		return oneLine(err, undo())
 	}
 	stopErr := m.stopService(ctx)
-	if err := m.waitEnd(ctx, cfg.Listen); err != nil {
-		return m.backToService(ctx, oneLine(err, stopErr), undo, node, cfg)
+	if err := m.waitEnd(ctx); err != nil {
+		return m.backToService(ctx, oneLine(err, stopErr), undo, now.process(), o.Config)
 	}
 	say(m.out, "The service is off. Its file is now %s.\n", m.user.OffPlist())
-	a, err := m.openApp(ctx, node, cfg)
+	a, err := m.openApp(ctx, now.process(), o.Config)
+	if err == nil {
+		err = sameRelay(a.settings, o.Config.Relay)
+	}
 	if err != nil {
-		return m.backToService(ctx, err, undo, node, cfg)
+		return m.backToService(ctx, err, undo, now.process(), o.Config)
 	}
 	say(m.out, "The app runs the server now (process %d).\n", a.pid)
-	m.loginState(ctx, a)
+	m.loginState(ctx)
 	say(m.out, "The way back is: knoll move-server --to service\n")
 	return nil
 }
 
-// backToService puts the service back after a move to the app failed with cause.
-func (m *serverMove) backToService(ctx context.Context, cause error, undo func() error, node string, cfg server.Config) error {
+// backToService puts the service back after a move to the app failed with cause. old is the process of its server.
+func (m *serverMove) backToService(ctx context.Context, cause error, undo func() error, old int, cfg server.Config) error {
 	ctx = context.WithoutCancel(ctx) // Ctrl-C must not leave this Mac without a server
 	say(m.out, "The move failed. Putting the service back.\n")
-	var errs []error
-	if a := m.ask(ctx); a != nil && a.inApp {
-		errs = append(errs, m.quitApp(ctx, a, cfg.Listen))
+	endErr := m.waitEnd(ctx)
+	undoErr := undo()
+	if _, err := m.startService(ctx, old, cfg); err != nil {
+		return withHint(fmt.Errorf("the move failed (%w), and the service does not run again (%w)", cause, oneLine(err, endErr, undoErr)),
+			"To start the service:\n1. Quit Knoll.\n2. If this file is there, rename it: mv %s %s\n3. %s",
+			m.user.OffPlist(), m.user.Plist(), m.user.StartCommand(m.user.Loaded(ctx)))
 	}
-	errs = append(errs, undo(), m.startService(ctx))
-	if _, err := m.waitAnswer(ctx, m.answerWait, false, node, cfg); err != nil {
-		return withHint(fmt.Errorf("the move failed (%w), and the service does not answer (%w)", cause, oneLine(append(errs, err)...)),
-			"To start the service:\n1. Quit Knoll.\n2. If this file is there, rename it: mv %s %s\n3. launchctl bootstrap %s %s",
-			m.user.OffPlist(), m.user.Plist(), m.domain(), m.user.Plist())
+	if undoErr != nil {
+		return fmt.Errorf("the move failed (%w), and the service runs again, but config.json keeps the new options (%w)", cause, undoErr)
 	}
 	return fmt.Errorf("the move failed, and the service runs again: %w", cause)
 }
@@ -483,9 +586,12 @@ func (m *serverMove) toService(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now := m.ask(ctx)
-	if now != nil && !now.inApp {
-		if on {
+	now, err := m.ask(ctx)
+	if err != nil {
+		return err
+	}
+	if now != nil && !now.settings.InApp {
+		if on && m.user.Loaded(ctx) {
 			say(m.out, "The service runs the server already.\n")
 			return nil
 		}
@@ -495,56 +601,60 @@ func (m *serverMove) toService(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var appVersion, node string
+	var appVersion string
 	if now != nil {
-		appVersion, node = now.version, now.node
+		appVersion = now.version
 	} else if appVersion, err = m.appVersion(ctx); err != nil {
 		return err
 	}
-	if !sameVersion(version, appVersion) {
-		return fmt.Errorf("the service has Knoll %s, and the app has %s. Run `knoll update` first, because an older version cannot open the relay.db of a newer one", version, appVersion)
+	if err := sameVersion(version, appVersion); err != nil {
+		return err
 	}
-	cfg, _, err := m.options(svc)
+	o, err := svc.Options(m.home)
 	if err != nil {
 		return err
+	}
+	differ, err := o.DiffFile(m.home)
+	if err != nil {
+		return err
+	}
+	if len(differ) > 0 {
+		say(m.out, "These options are different in the service and in the app, and the ones of the service win: %s\n", strings.Join(differ, ", "))
 	}
 	if err := m.confirm("Move the server into the service? The relay and the node are away for some seconds, and running jobs stop."); err != nil {
 		return err
 	}
 
 	if now != nil {
-		if err := m.quitApp(ctx, now, strings.TrimPrefix(now.api.url, "http://")); err != nil {
-			return m.backToApp(ctx, err, node, cfg)
+		if err := m.waitEnd(ctx); err != nil {
+			return m.backToApp(ctx, err, now.process())
 		}
 		say(m.out, "The app gave the server up.\n")
 	}
-	startErr := m.startService(ctx)
-	a, err := m.waitAnswer(ctx, m.answerWait, false, node, cfg)
+	a, err := m.startService(ctx, now.process(), o.Config)
 	if err != nil {
-		return m.backToApp(ctx, oneLine(err, startErr), node, cfg)
+		return m.backToApp(ctx, err, now.process())
 	}
 	say(m.out, "The service runs the server now (process %d).\n", a.pid)
 	say(m.out, "You can open Knoll again: the app then uses the server of the service.\n")
 	return nil
 }
 
-// backToApp puts the app back after a move to the service failed with cause.
-func (m *serverMove) backToApp(ctx context.Context, cause error, node string, cfg server.Config) error {
+// backToApp puts the app back after a move to the service failed with cause. old is the process of its server.
+func (m *serverMove) backToApp(ctx context.Context, cause error, old int) error {
 	ctx = context.WithoutCancel(ctx)
-	if a := m.ask(ctx); a != nil && a.inApp {
-		return fmt.Errorf("the app did not give the server up, and it runs the server: %w", cause)
-	}
 	say(m.out, "The move failed. Putting the app back.\n")
 	stopErr := m.stopService(ctx)
-	endErr := m.waitEnd(ctx, cfg.Listen)
-	appCfg := cfg
-	if fc, err := server.ReadFileConfig(m.home); err == nil {
-		appCfg, _ = server.ConfigFor(m.home, fc, noEnv) // the options of the app can be other ones
+	endErr := m.waitEnd(ctx)
+	fc, err := server.ReadFileConfig(m.home)
+	if err == nil {
+		appCfg, _ := launchd.FileOnly(m.home, fc) // the options of the app can be other ones
+		_, err = m.openApp(ctx, old, appCfg)
 	}
-	if _, err := m.openApp(ctx, node, appCfg); err != nil {
-		return withHint(fmt.Errorf("the move failed (%w), and the app does not answer (%w)", cause, oneLine(err, stopErr, endErr)),
-			"To start the server in the app:\n1. launchctl bootout %s/%s\n2. If this file is there, rename it: mv %s %s\n3. Open Knoll.",
-			m.domain(), launchd.Label, m.user.Plist(), m.user.OffPlist())
+	if err != nil {
+		return withHint(fmt.Errorf("the move failed (%w), and the app does not run the server again (%w)", cause, oneLine(err, stopErr, endErr)),
+			"To start the server in the app:\n1. launchctl bootout %s\n2. If this file is there, rename it: mv %s %s\n3. Quit Knoll if it is open, then open it.",
+			m.user.Target(), m.user.Plist(), m.user.OffPlist())
 	}
 	return fmt.Errorf("the move failed, and the app runs the server again: %w", cause)
 }
@@ -561,12 +671,12 @@ func oneLine(errs ...error) error {
 }
 
 // loginState tells if the app starts at login: macOS can wait for the user to allow it.
-func (m *serverMove) loginState(ctx context.Context, a *answer) {
+func (m *serverMove) loginState(ctx context.Context) {
 	var st struct {
 		State   string `json:"state"`
 		Message string `json:"message"`
 	}
-	if err := a.api.do(ctx, http.MethodGet, "/api/v1/desktop/start-at-login", nil, &st); err != nil {
+	if err := m.call(ctx, http.MethodGet, "/api/v1/desktop/start-at-login", &st); err != nil {
 		say(m.out, "Start at login: unknown (%v). Look at Settings, Start at login.\n", err)
 		return
 	}
