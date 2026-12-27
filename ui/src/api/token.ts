@@ -31,8 +31,11 @@ export function bootstrapToken(env: BootstrapEnv = defaultEnv()): string | null 
   const params = new URLSearchParams(raw)
   if (!params.has('token')) return null
   const token = (params.get('token') ?? '').trim()
-  params.delete('token')
-  const rest = params.toString()
+  // Not params.toString(): a section like #updates must keep its form.
+  const rest = raw
+    .split('&')
+    .filter((p) => !p.startsWith('token='))
+    .join('&')
   const url = env.location.pathname + env.location.search + (rest ? `#${rest}` : '')
   env.history.replaceState(env.history.state, '', url)
   if (!token) return null

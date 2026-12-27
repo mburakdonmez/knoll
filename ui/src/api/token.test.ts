@@ -30,6 +30,12 @@ describe('bootstrapToken', () => {
     expect(replaceState).toHaveBeenCalledWith({ s: 1 }, '', '/nodes/n1?x=1#tab=files')
   })
 
+  it('keeps the section of the page', () => {
+    const { env: e, replaceState } = env('#shared-with&token=t1', '/settings', '')
+    expect(bootstrapToken(e)).toBe('t1')
+    expect(replaceState).toHaveBeenCalledWith({ s: 1 }, '', '/settings#shared-with')
+  })
+
   it('does nothing without a token in the fragment', () => {
     sessionStorage.setItem(LOCAL_TOKEN_KEY, 'old')
     const { env: e, replaceState } = env('#section')

@@ -81,6 +81,9 @@ func TestWindowURL(t *testing.T) {
 		"/":               "http://127.0.0.1:7777/?os=darwin&shell=desktop#token=ab12",
 		"":                "http://127.0.0.1:7777/?os=darwin&shell=desktop#token=ab12",
 		"/profiles?add=1": "http://127.0.0.1:7777/profiles?add=1&os=darwin&shell=desktop#token=ab12",
+		// Update to vX… in the tray menu.
+		"/settings#updates": "http://127.0.0.1:7777/settings?os=darwin&shell=desktop#updates&token=ab12",
+		"/a?b=1#c":          "http://127.0.0.1:7777/a?b=1&os=darwin&shell=desktop#c&token=ab12",
 		// The jobs item of the notch view.
 		"/dens?jobs=1": "http://127.0.0.1:7777/dens?jobs=1&os=darwin&shell=desktop#token=ab12",
 	}
