@@ -22,7 +22,9 @@ The relay is part of the `knoll` binary. There is no separate server program.
 | Relay only, no dens | `knoll serve --relay-host --no-runner` |
 | In the desktop app | **Settings**, **Run a relay in this process** |
 
-A new relay listens on `127.0.0.1:7780` by default (`--relay-listen`): only this machine can connect. To let other machines connect, set `--relay-listen 0.0.0.0:7780`, or put a reverse proxy in front. A relay whose `$KNOLL_HOME` already has a `relay.db` from an older Knoll keeps `0.0.0.0:7780`, so an update does not cut it off. The compose files and the server image set `0.0.0.0:7780` inside the container. The local hub stays on `127.0.0.1:7777`.
+A new relay listens on `127.0.0.1:7780` by default (`--relay-listen`): only this machine can connect. Its first start saves this address as `relay_listen` in `config.json`, and each later start uses it. To let other machines connect, set `--relay-listen 0.0.0.0:7780`, or put a reverse proxy in front. A relay whose `$KNOLL_HOME` already has a `relay.db` from an older Knoll keeps `0.0.0.0:7780`, so an update does not cut it off. The compose files and the server image set `0.0.0.0:7780` inside the container. The local hub stays on `127.0.0.1:7777`.
+
+Knoll keeps an address that is in `config.json` already. If `relay_listen` there does not start with `127.0.0.1`, for example `[::]:7780` or `0.0.0.0:7780`, the relay is open to other machines. If you did not choose this address, stop Knoll, set it to `127.0.0.1:7780`, and start Knoll again. For `[::]:7780`, the log has a warning at each start of the relay. To keep the relay open without the warning, set `0.0.0.0:7780`.
 
 Set `--public-url` (or `KNOLL_PUBLIC_URL`) to the address that people use. Knoll puts it in the links of emails, invites and the browser confirmation. Links in emails use only this URL, never the address of the request, so a relay with SMTP must have it: without it, the relay does not start.
 

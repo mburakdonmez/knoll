@@ -104,6 +104,9 @@ const (
 	DefaultRelayListen = "127.0.0.1:7780"
 	// LegacyRelayListen is the relay listener of a relay home made before DefaultRelayListen.
 	LegacyRelayListen = "0.0.0.0:7780"
+	// savedOpenListen is how the listener on 0.0.0.0:7780 names itself on most systems. A user seldom writes it, so
+	// startHost warns when config.json has it.
+	savedOpenListen = "[::]:7780"
 )
 
 // Plan defaults of the Configuration table.
@@ -287,6 +290,7 @@ func (r RelayConfig) VerifyEmail() bool {
 
 // RelayListenFor is listen (--relay-listen) when set. Else it is DefaultRelayListen for a new relay, and
 // LegacyRelayListen for a home that has a relay.db already, so that an update keeps such a relay reachable.
+// startHost saves the address of a new relay.
 func RelayListenFor(home, listen string) string {
 	if listen != "" {
 		return listen
@@ -295,6 +299,15 @@ func RelayListenFor(home, listen string) string {
 		return LegacyRelayListen
 	}
 	return DefaultRelayListen
+}
+
+// saveRelayListen saves addr as relay_listen in config.json.
+func saveRelayListen(home, addr string) error {
+	err := UpdateFileConfig(home, func(f *FileConfig) error { f.RelayListen = addr; return nil })
+	if err != nil {
+		return fmt.Errorf("the relay does not start, because Knoll cannot save its address: %w", err)
+	}
+	return nil
 }
 
 // ParseBool accepts strconv booleans plus on/off and yes/no (for --plans on).
