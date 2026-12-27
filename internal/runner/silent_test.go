@@ -192,8 +192,10 @@ func wantSilent(t *testing.T, what string, err error) {
 	}
 }
 
+// denIn makes a den in an engine that answers. Its first look can need more time than the short limits of a test.
 func denIn(t *testing.T, r *Runner, name, engine string) model.Den {
 	t.Helper()
+	waitFor(t, "the first look at the engine", func() bool { _, err := r.readyEngine(context.Background(), engine); return err == nil })
 	b, err := r.Create(context.Background(), model.CreateDenRequest{Kind: model.KindShell, Name: name, Engine: engine, Env: map[string]string{"KEY": "value"}})
 	if err != nil {
 		t.Fatal(err)

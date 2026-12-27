@@ -193,12 +193,7 @@ func TestRefusedStopKeepsTheSilence(t *testing.T) {
 func TestFirstLookKeepsTheEngine(t *testing.T) {
 	for _, name := range []string{"the endpoint before it answers", "it hangs after its info"} {
 		t.Run(name, func(t *testing.T) {
-			shortLimits(t, time.Minute)
 			shortWantedRetry(t, time.Millisecond)
-			hangs := name == "it hangs after its info"
-			if hangs {
-				silentAfter = 300 * time.Millisecond
-			}
 			hs, d := hangEndpoints(hostA, hostB)
 			for _, h := range hs {
 				t.Cleanup(h.answer)
@@ -211,6 +206,11 @@ func TestFirstLookKeepsTheEngine(t *testing.T) {
 				t.Fatalf("setup: %s", h)
 			}
 			r.Close()
+			shortLimits(t, time.Minute) // only now: in the setup, the engines must answer
+			hangs := name == "it hangs after its info"
+			if hangs {
+				silentAfter = 300 * time.Millisecond
+			}
 			hs[hostA].infoErr = nil
 			hs[hostA].hang("info")
 			hs[hostB].hang("list")

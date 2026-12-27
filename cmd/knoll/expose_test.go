@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,17 @@ func exposeRelay(t *testing.T) (rl *relayhost.Relay, vias map[string]*apiclient.
 	done := make(chan struct{})
 	go func() { defer close(done); tc.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
+	direct = direct.WithTeam(me.Team.ID)
+	isOnline := func(n model.NodeSummary) bool { return n.ID == "n9" && n.Online }
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) { // the tunnel starts in the background
+		nodes, err := direct.Nodes(t.Context())
+		if slices.ContainsFunc(nodes, isOnline) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the node is not online at the relay: %+v, %v", nodes, err)
+		}
+	}
 
 	h, err := hub.New(hub.Config{Backend: hubBackend{newHub(t)}, Home: home})
 	if err != nil {
@@ -66,7 +78,7 @@ func exposeRelay(t *testing.T) (rl *relayhost.Relay, vias map[string]*apiclient.
 	}
 	hsrv := httptest.NewServer(h)
 	t.Cleanup(func() { hsrv.Close(); h.Close() })
-	return rl, map[string]*apiclient.Client{"direct": direct.WithTeam(me.Team.ID), "through the hub": apiclient.New(hsrv.URL, "x")}
+	return rl, map[string]*apiclient.Client{"direct": direct, "through the hub": apiclient.New(hsrv.URL, "x")}
 }
 
 func postJSON(t *testing.T, url, token string, in, out any) {

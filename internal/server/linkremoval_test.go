@@ -701,39 +701,29 @@ func TestRemovalThroughTheLinkWithoutAnAnswer(t *testing.T) {
 	}
 }
 
-// fillWindow gives requests whose answers leave no room for one more answer in the send window of a stream.
+// fillWindow gives a request whose answer fills the send window of a stream. Small answers would need thousands of
+// requests, and with the race detector their time is longer than the time that the test waits.
 func fillWindow(t *testing.T, sess *yamux.Session, headers string) string {
 	t.Helper()
-	size := func(req string) int {
-		stream, err := sess.Open()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer stream.Close()
-		if _, err := io.WriteString(stream, req); err != nil {
-			t.Fatal(err)
-		}
-		method, _, _ := strings.Cut(req, " ")
-		counted := &countingReader{r: stream}
-		resp, err := http.ReadResponse(bufio.NewReader(counted), &http.Request{Method: method})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-			t.Fatal(err)
-		}
-		return counted.n
-	}
-	get, head := "GET /api/v1/links/x"+headers+"\r\n", "HEAD /api/v1/links/x"+headers+"\r\n"
-	getSize, headSize := size(get), size(head)
+	get := func(body int) string { return fmt.Sprintf("GET %s%d%s\r\n", bytesPath, body, headers) }
 	window := int(tunnel.YamuxConfig(slog.New(slog.DiscardHandler)).MaxStreamWindowSize)
-	for heads := range getSize {
-		if left := window - heads*headSize; left%getSize < len("HTTP/1.1 204 No Content\r\n") {
-			return strings.Repeat(get, left/getSize) + strings.Repeat(head, heads)
-		}
+	stream, err := sess.Open()
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("answers of %d and %d bytes do not fill the window", getSize, headSize)
-	return ""
+	defer stream.Close()
+	if _, err := io.WriteString(stream, get(window)); err != nil {
+		t.Fatal(err)
+	}
+	counted := &countingReader{r: stream}
+	resp, err := http.ReadResponse(bufio.NewReader(counted), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := io.Copy(io.Discard, resp.Body); err != nil || n != int64(window) {
+		t.Fatalf("an answer with %d bytes, %v; want %d", n, err, window)
+	}
+	return get(window - (counted.n - window)) // with room for the headers of the answer
 }
 
 type countingReader struct {
