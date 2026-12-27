@@ -860,6 +860,8 @@ type Settings struct {
 	// StartAtLogin makes the desktop app start, in the background, when the user logs in (default off).
 	// Only the desktop app applies it: GET /api/v1/desktop/start-at-login shows the result.
 	StartAtLogin *bool `json:"start_at_login,omitempty"`
+	// InApp is read only: the server runs in the desktop app.
+	InApp bool `json:"in_app,omitempty"`
 }
 
 // Range and default of Settings.NotchMaxItems.

@@ -134,7 +134,7 @@ function RelayHostCard({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
           Relay listener: <code>{s.relay_listen}</code>. Open it in a browser to create the first account.
         </p>
       )}
-      {on && isDesktopApp() && <p className="muted small">While it runs a relay, Knoll starts again after a crash.</p>}
+      {on && s.in_app && <p className="muted small">While it runs a relay, Knoll starts again after a crash.</p>}
       <RelaySetupCode settings={s} />
       <ErrorNote error={save.error} />
       {s.relay_host && s.public_url !== undefined && <RelayOptionsForm s={s} onSaved={onSaved} />}

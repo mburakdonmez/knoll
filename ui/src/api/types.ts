@@ -712,6 +712,8 @@ export interface Settings {
   engine_auto_update?: boolean
   /** The desktop app starts in the background when the user logs in. Default false. */
   start_at_login?: boolean
+  /** Read only: the server runs in the desktop app. */
+  in_app?: boolean
 }
 
 export type UpdateMode = 'auto' | 'ask' | 'off'

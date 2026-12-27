@@ -65,6 +65,8 @@ type Server struct {
 	home   string
 	token  string
 	nodeID string
+	// hostName is the node name without an option.
+	hostName string
 
 	unlock func() // frees cfg.Home for another server
 
@@ -183,6 +185,7 @@ func startLocked(ctx context.Context, cfg Config, unlock func()) (*Server, error
 		home:         cfg.Home,
 		token:        token,
 		nodeID:       nodeID,
+		hostName:     defaultNodeName(),
 		ctx:          sctx,
 		cancel:       cancel,
 		localLn:      ln,
@@ -714,6 +717,7 @@ func (s *Server) Settings() model.Settings {
 		Onboarded:      &onboarded,
 		NotchView:      &notch,
 		InstallCLI:     &install,
+		InApp:          len(s.cfg.ExtraHandlers) > 0,
 	}
 	if s.cfg.RelayHost {
 		st.RelayListen = cmp.Or(s.cfg.RelayListen, DefaultRelayListen)
@@ -1378,7 +1382,7 @@ func (s *Server) fillTeamsOnce(ctx context.Context) (done bool) {
 }
 
 // UpdateSettings implements hub.Backend: it applies in without a restart. Nil pointers and empty strings keep the value.
-// Clients send back what they read, so only a changed option goes to config.json: the value of a flag does not.
+// Clients send back what they read, so the value of a flag or a variable goes to config.json only when it changes.
 func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.Settings, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -1453,18 +1457,17 @@ func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.S
 		return model.Settings{}, hub.Conflict("%v", err)
 	}
 	if err := UpdateFileConfig(s.home, func(f *FileConfig) error {
-		setChanged(&f.NodeName, old.NodeName, next.NodeName)
+		plain := Defaults(s.home) // without flags and variables
+		plain.NodeName = s.hostName
+		f.applyTo(&plain)
 		setChanged(&f.RelayListen, old.RelayListen, next.RelayListen) // no change: it can come from a flag, or startHost saved it
-		setChanged(&f.PublicURL, old.Relay.PublicURL, next.Relay.PublicURL)
-		setChanged(&f.RoutesURL, old.Relay.RoutesURL, next.Relay.RoutesURL)
-		setChanged(&f.TrustedProxy, old.Relay.TrustedProxy, next.Relay.TrustedProxy)
-		setChanged(&f.Runtime, old.Runtime, next.Runtime)
-		if next.RelayHost != old.RelayHost {
-			f.RelayHost = next.RelayHost
-		}
-		if next.NoRunner != old.NoRunner {
-			f.NoRunner = next.NoRunner
-		}
+		saveOption(&f.NodeName, in.NodeName != "", old.NodeName, next.NodeName, plain.NodeName)
+		saveOption(&f.PublicURL, in.PublicURL != nil, old.Relay.PublicURL, next.Relay.PublicURL, plain.Relay.PublicURL)
+		saveOption(&f.RoutesURL, in.RoutesURL != nil, old.Relay.RoutesURL, next.Relay.RoutesURL, plain.Relay.RoutesURL)
+		saveOption(&f.TrustedProxy, in.TrustedProxy != nil, old.Relay.TrustedProxy, next.Relay.TrustedProxy, plain.Relay.TrustedProxy)
+		saveOption(&f.Runtime, in.DefaultRuntime != "", old.Runtime, next.Runtime, plain.Runtime)
+		saveOption(&f.RelayHost, in.RelayHost != nil, old.RelayHost, next.RelayHost, plain.RelayHost)
+		saveOption(&f.NoRunner, in.RunnerEnabled != nil, old.NoRunner, next.NoRunner, plain.NoRunner)
 		f.Onboarded = onboarded
 		f.NotchView = &notch
 		f.InstallCLI = &install

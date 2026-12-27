@@ -72,3 +72,26 @@ func TestRelayOptionSettings(t *testing.T) {
 		t.Fatalf("after errors: %+v, relay %q, config.json %+v", st, s.RelayAddr(), fc)
 	}
 }
+
+// A value that a request gives is saved, also when it is the default that runs already: the host name can change later.
+func TestSettingsSaveAGivenDefault(t *testing.T) {
+	fakeNodes(t)
+	cfg := testConfig(t)
+	cfg.NodeName = ""
+	s := start(t, cfg)
+	name := s.Settings().NodeName
+	for _, c := range []struct {
+		in            map[string]any
+		name, runtime string
+	}{
+		{map[string]any{"notch_view": true}, "", ""}, // it gives neither
+		{map[string]any{"node_name": name, "default_runtime": "auto"}, name, "auto"},
+	} {
+		if code := do(t, "PUT", s.LocalURL()+"/api/v1/settings", s.LocalToken(), c.in, nil); code != 200 {
+			t.Fatalf("PUT %v = %d", c.in, code)
+		}
+		if fc, err := ReadFileConfig(cfg.Home); err != nil || fc.NodeName != c.name || fc.Runtime != c.runtime {
+			t.Errorf("after %v: node name %q, runtime %q, %v", c.in, fc.NodeName, fc.Runtime, err)
+		}
+	}
+}

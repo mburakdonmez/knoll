@@ -12,6 +12,14 @@ func setChanged(dst *string, was, is string) {
 	}
 }
 
+// saveOption sets dst to is when the option changed, or when a request gives the value (given) and the running value was
+// the one of config.json or the default (plain), not the one of a flag or a variable.
+func saveOption[T comparable](dst *T, given bool, was, is, plain T) {
+	if is != was || given && was == plain {
+		*dst = is
+	}
+}
+
 // WithOptions is fc with the options of cfg: config.json then gives what cfg got from flags and the environment.
 // OptionDiff finds the options that have no key.
 func (fc FileConfig) WithOptions(cfg Config) FileConfig {

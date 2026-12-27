@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from './App'
 import { LOCAL_TOKEN_KEY } from './api/token'
 import type { Settings } from './api/types'
@@ -82,10 +82,13 @@ describe('relay options', () => {
     expect(within(c).queryByRole('form', { name: 'Relay options' })).toBeNull()
   })
 
-  it('tells in the desktop app that it starts again after a crash', async () => {
-    sessionStorage.setItem(SHELL_KEY, JSON.stringify({ shell: 'desktop', os: 'darwin' }))
-    settingsPage(RELAY)
+  it('tells that Knoll starts again after a crash only when the server runs in the app', async () => {
+    settingsPage({ ...RELAY, in_app: true })
     expect(within(await card()).getByText(/starts again after a crash/)).toBeTruthy()
+    cleanup()
+    sessionStorage.setItem(SHELL_KEY, JSON.stringify({ shell: 'desktop', os: 'darwin' })) // the app uses a knoll serve
+    settingsPage(RELAY)
+    expect(within(await card()).queryByText(/starts again after a crash/)).toBeNull()
   })
 
   it('has no form while the relay is off', async () => {
