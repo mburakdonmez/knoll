@@ -284,7 +284,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 	}
 	defer closeLog()
 	u := &update.Updater{Home: home, Req: req, Token: token, Log: log, Print: func(s string) { sayln(errOut, ownText(s)) },
-		Exe: req.Updater, Version: buildinfo.Version}
+		Exe: req.Updater, Version: buildinfo.Version, Sys: update.UpdaterSys{Health: localHealth(home)}}
 	if err := u.Run(cmd.Context()); err != nil {
 		if r := u.RunFile().Run; r.Result != "" {
 			return ownLines{errors.New(r.Result)}

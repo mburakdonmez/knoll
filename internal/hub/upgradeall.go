@@ -790,12 +790,13 @@ func statusDone(st model.UpdateStatus, t model.UpgradeAllTarget, run string, pro
 			progress(&p)
 		}
 	}
+	installed := st.Installed && st.State != model.UpdateDownloading && st.State != model.UpdateInstalling // else it can still go back
 	switch {
 	case st.State == model.UpdateError:
 		return false, fmt.Errorf("%s", firstOf(st.Error, "The update failed."))
-	case st.Installed && st.Command != "":
+	case installed && st.Command != "":
 		return false, fmt.Errorf("Installed %s: run on that machine: %s", vLabel(t.To), st.Command)
-	case st.Installed:
+	case installed:
 		return true, nil // it runs the new version after its restart
 	case st.Progress != nil:
 		progress(st.Progress)

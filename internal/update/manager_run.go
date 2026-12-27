@@ -135,6 +135,15 @@ func (m *Manager) installWith(mode runMode) installFunc {
 		}
 		if err := m.startRun(ctx, id, mode, root); err != nil {
 			release()
+			m.mu.Lock()
+			installed := m.installed
+			m.mu.Unlock()
+			if installed && ctx.Err() == nil && !errors.Is(err, ErrUpdaterRuns) { // for example, no space for the updater
+				m.log.Warn("restarting into the installed version without an updater", "err", err)
+				os.Remove(RunPath(m.cfg.Home, id))
+				os.RemoveAll(UpdaterDir(m.cfg.Home, id))
+				return m.restart(ctx)
+			}
 			return err
 		}
 		m.mu.Lock()
@@ -183,7 +192,7 @@ func (m *Manager) startRun(ctx context.Context, id string, mode runMode, root *R
 	environ := m.environ()
 	hidden := getenv(environ, "KNOLL_DESKTOP_TEST_HIDDEN") == "1"
 	m.mu.Lock()
-	rel, st, file, sums, upd, prepared := m.rel, m.staged, m.file, m.sums, m.updater, len(m.planned) > 0
+	rel, st, file, sums, upd, prepared, installed := m.rel, m.staged, m.file, m.sums, m.updater, len(m.planned) > 0, m.installed
 	m.planned = nil
 	if rel == nil {
 		m.mu.Unlock()
@@ -215,7 +224,7 @@ func (m *Manager) startRun(ctx context.Context, id string, mode runMode, root *R
 	if st != nil {
 		req.UseStaged(st)
 	}
-	req.Prepared = prepared
+	req.Prepared, req.Installed = prepared, installed
 	if root != nil && st != nil {
 		sum, err := FileSum(st.item)
 		if err != nil {
@@ -314,6 +323,9 @@ func (m *Manager) launch(f *RunFile, exe, why string) error {
 	}
 	m.log.Warn("the updater of this installation runs", "id", id, "why", why)
 	installed := m.cfg.UpdaterExe
+	if f.Request.Installed { // the updater of the version on the disk just failed
+		installed = m.cfg.Plan.previousFile(m.cfg.Home)
+	}
 	if installed == "" {
 		var err error
 		if installed, err = os.Executable(); err != nil {
@@ -493,10 +505,14 @@ func (m *Manager) runEnded(f *RunFile) error {
 	m.mu.Lock()
 	m.run, m.progress = f, nil
 	switch {
-	case r.State == model.UpdateRunSucceeded && f.Request.PID == os.Getpid() && f.Request.Start == StartNone:
+	case r.State == model.UpdateRunSucceeded && f.Request.PID == os.Getpid() && f.Request.Start == StartNone && m.rel != nil:
 		m.installed, m.state = true, model.UpdateReady // this process still runs the old version
 	case f.Request.PID == os.Getpid() && r.State != model.UpdateRunSucceeded:
 		m.state, m.err = model.UpdateError, r.Result // the old version still runs: Update now tries again
+		if m.installed {
+			v, ok := m.cfg.Plan.diskVersion()
+			m.installed = ok && v.String() == r.To
+		}
 	case m.state == model.UpdateInstalling:
 		m.state = model.UpdateIdle // a new process: the card shows the run result
 	}

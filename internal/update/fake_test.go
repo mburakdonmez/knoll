@@ -207,8 +207,12 @@ func (r *fakeRepo) ghJSON(rel *fakeRelease) map[string]any {
 
 // cliArchive is a .tar.gz with a knoll script that prints its version.
 func cliArchive(t *testing.T, version string) []byte {
+	return knollArchive(t, version, []byte("#!/bin/sh\necho 'knoll version v"+version+"'\n"))
+}
+
+// knollArchive is a CLI archive with script as its knoll.
+func knollArchive(t *testing.T, version string, script []byte) []byte {
 	t.Helper()
-	script := []byte("#!/bin/sh\necho 'knoll version v" + version + "'\n")
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
 	tw := tar.NewWriter(gz)

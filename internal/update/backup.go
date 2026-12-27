@@ -8,21 +8,101 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// saveBackup keeps a copy of the old version in BackupDir (the swap of a macOS app keeps it next to the app).
+// previousFile is where an update leaves the knoll that it replaced, "" when it leaves none. It is next to the binary, so
+// that each Knoll that runs this binary finds it, also with another home. Homebrew cleans its folders, so there it is in home.
+func (p Plan) previousFile(home string) string {
+	switch {
+	case p.Kind == KindBrewFormula:
+		return Backup(filepath.Join(home, "updates", "knoll"))
+	case p.Kind == KindCLI && p.Method != model.UpdateMethodSystem:
+		return Backup(p.Target)
+	}
+	return ""
+}
+
+// wayBack is the version that takes over when version to does not start, and its file ("": the files on the disk, of
+// version disk). The version that runs comes first, then a newer kept one, then the disk. An older kept one is the last
+// choice: a relay does not start with the database of a newer version. It is version to when no other version is there.
+func (p Plan) wayBack(home string, runs, disk, to Version) (v Version, file string) {
+	if disk == runs {
+		return disk, ""
+	}
+	file = p.previousFile(home)
+	if v, ok := fileVersion(file); ok && v != to && (disk == to || v.Compare(runs) >= 0) {
+		return v, file
+	}
+	return disk, ""
+}
+
+// diskVersion is the version of the files that an update of p replaces, from the release mark of their knoll. ok is false
+// without a readable one: a development build, or an AppImage (its files are compressed).
+func (p Plan) diskVersion() (v Version, ok bool) {
+	switch p.Kind {
+	case KindAppImage:
+		return Version{}, false
+	case KindMacApp, KindBrewCask:
+		return fileVersion(filepath.Join(p.Target, "Contents", "Resources", "bin", "knoll"))
+	case KindWindowsPortable:
+		return fileVersion(filepath.Join(p.Target, "knoll.exe"))
+	case KindBrewFormula:
+		return fileVersion(p.Brew.FormulaBin())
+	}
+	return fileVersion(p.Target)
+}
+
+func fileVersion(path string) (v Version, ok bool) {
+	s, err := BinaryVersion(path)
+	if err != nil {
+		return Version{}, false
+	}
+	return ParseVersion(s)
+}
+
+// findWayBack reads the version on the disk (u.disk) and finds what runs when the new version does not start (u.back; u.to
+// when no other version is there). A file without a readable version counts as the version that asked.
+func (u *Updater) findWayBack() {
+	r := u.Req
+	u.disk = u.from
+	if v, ok := u.plan().diskVersion(); ok && hasBackup(r) {
+		u.disk = v
+	}
+	if r.PID == 0 { // `knoll update` updates the version on the disk, not the one of its own process
+		u.from, u.Req.From = u.disk, u.disk.String()
+	}
+	u.back, u.backFile = u.plan().wayBack(u.Home, u.from, u.disk, u.to)
+}
+
+// saveBackup keeps a copy of the files on the disk, then of u.backFile, which the update of another home can replace. The
+// update needs only the first copy, so it comes first when the space is low.
 func (u *Updater) saveBackup(ctx context.Context) error {
+	u.findWayBack() // again: the files can change while the app quits
 	r := u.Req
 	if isSystem(r) {
 		return u.systemBackup(ctx) // next to the target, as root
 	}
 	dir := BackupDir(u.Home)
-	if err := os.RemoveAll(dir); err != nil {
-		return err
+	err := errors.Join(os.RemoveAll(dir), os.MkdirAll(dir, 0o700))
+	if !r.Installed { // else the disk has the new version
+		if err == nil {
+			err = u.saveDisk(ctx, dir)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	if u.backFile != "" && starts(r) {
+		u.saveKept(ctx, filepath.Join(dir, ".previous"))
 	}
+	return nil
+}
+
+// saveDisk copies the files on the disk to dir. The swap of a macOS app keeps them next to the app.
+func (u *Updater) saveDisk(ctx context.Context, dir string) error {
+	r := u.Req
 	switch r.Kind {
 	case KindMacApp:
 		u.backup = Backup(r.Target) // Staged.Install moves the old app there
@@ -60,6 +140,24 @@ func (u *Updater) saveBackup(ctx context.Context) error {
 		return fmt.Errorf("no backup for %s", r.Kind)
 	}
 	return nil
+}
+
+// saveKept copies the kept version to dst and runs it. When that is not possible, the way back is the version on the disk.
+func (u *Updater) saveKept(ctx context.Context, dst string) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	err := copyFile(u.backFile, dst, 0o755)
+	if err == nil {
+		err = checkVersionRun(ctx, u.Sys.Run, dst, u.back)
+	}
+	if err != nil {
+		os.Remove(dst)
+		u.note("Knoll cannot go back to the kept v%s: %v", u.back, err)
+		u.back, u.backFile = u.disk, ""
+		return
+	}
+	u.backFile = dst
+	u.note("v%s is on the disk, and Knoll runs v%s: when v%s does not start, Knoll goes back to v%s", u.disk, u.Req.From, u.Req.To, u.back)
 }
 
 // restore puts the kept copy back in place of the new version.
@@ -111,6 +209,25 @@ func (u *Updater) restore(ctx context.Context) error {
 	return fmt.Errorf("no rollback for %s", r.Kind)
 }
 
+// keepPrevious leaves the knoll that a good update replaced as previousFile. A knoll there that still runs stays: the next
+// update can need it.
+func (u *Updater) keepPrevious(ctx context.Context) {
+	file := u.plan().previousFile(u.Home)
+	replaced, ok := fileVersion(u.backup)
+	if file == "" || !ok || replaced == u.to {
+		return
+	}
+	if kept, ok := fileVersion(file); ok {
+		me, err := u.health(ctx)
+		if runs, ok := ParseVersion(me.Version); err == nil && ok && runs == kept {
+			return
+		}
+	}
+	if err := replaceFile(u.backup, file, u.Req.GOOS); err != nil {
+		u.Log.Warn("keep the version that the update replaced", "err", err)
+	}
+}
+
 // removeBackup deletes the copy in BackupDir (the copy of a system install next to it). The old macOS app stays next to the new one.
 func (u *Updater) removeBackup() {
 	if isSystem(u.Req) {
@@ -154,14 +271,16 @@ func replaceFile(src, dst, goos string) error {
 	if err := copyFile(src, tmp, 0o755); err != nil {
 		return err
 	}
+	var err error
 	if goos == "windows" {
-		return replaceRunning([][2]string{{tmp, dst}})
+		err = replaceRunning([][2]string{{tmp, dst}})
+	} else {
+		err = os.Rename(tmp, dst)
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err != nil {
 		os.Remove(tmp)
-		return err
 	}
-	return nil
+	return err
 }
 
 // copyDirFiles copies the regular files of dir (not its folders) into dst.

@@ -85,7 +85,7 @@ Every installation installs through the same updater: the `knoll` binary of the 
 2. It writes the request to `~/.knoll/updates/run/<id>.json` and puts the new `knoll` at `~/.knoll/updates/run/<id>/knoll`. Before anything starts this file, it removes the quarantine of this file only (macOS), and reads the version in the file: it must be the new version. Then it runs `knoll update run --protocol` (see [Who runs the updater](#who-runs-the-updater)). The id is the id of the `Update Knoll to <v>` job.
 3. It starts the updater detached: in its own session on macOS and Linux, without a console on Windows, and in a transient systemd unit when `knoll serve` is a systemd service.
 4. The desktop app quits. The updater waits until it has quit. A server keeps running while the updater installs.
-5. The updater keeps a copy of the old version (`~/.knoll/updates/backup/`, or `.Knoll.app.previous` next to the app), installs the new version and checks its files.
+5. The updater keeps a copy of the old version (`~/.knoll/updates/backup/`, or `.Knoll.app.previous` next to the app), installs the new version and checks its files. When the disk has another version than the Knoll that runs, see [Another version on the disk](#another-version-on-the-disk).
 6. It starts the new version (a server restarts itself) and waits until the local API answers with the new version (2 minutes).
 7. When the new version does not answer, it stops it, puts the copy back and starts the old version. On macOS and Linux, it kills a new version that does not stop in 15 seconds. A `.deb` and the Windows setup cannot go back. After a failed update of `knoll serve` in a terminal, the old version runs in the background (see [The old version in the background](#the-old-version-in-the-background)).
 
@@ -97,6 +97,43 @@ On macOS a small window shows the steps while the app is closed, and closes 4 se
 
 The new process reads the run file. The **Updates** card shows the steps and the result ("Updated to v0.3.1", or "Update failed, back on v0.3.0: <reason>"), a toast shows the result once, and the **Jobs** panel shows the finished job with the same id. When the updater exits, the new process removes the updater binaries (`updates/run/<id>/`). A UI that is open during the restart connects again and shows the steps it missed. When the updater stopped before its end, the next start ends the run: the version that runs tells the result. Auto mode does not try a version again after it failed. **Update now** does. A remote upgrade of a node uses the same updater on the node, and the node shows the result as the job result.
 
+### Another version on the disk
+
+The files on the disk can have another version than the Knoll that runs. This happens when you run `knoll update`, `brew upgrade`, or replace the files yourself, and do not start Knoll again. It also happens in mode **Auto** with `knoll serve`, and when two Knolls with two home folders run the same binary. The updater reads the version of a file before it uses the file as an old version.
+
+**The version that an update replaced stays.** After a good update, the `knoll` that it replaced stays as one hidden file (about 50 MB). A later update replaces this file, but not while the Knoll of the same home still runs the version in it. So after more `knoll update` runs, the file still has the version that runs.
+
+**Before the restart**, a failed update puts back the version that was on the disk. The Knoll that runs goes on.
+
+**After the restart**, when the new version does not answer, the updater starts the first of these versions that is there:
+
+1. The version that ran before the update.
+2. The kept version, when it is newer than the version that ran.
+3. The version that was on the disk.
+4. An older kept version. This is the last choice, because a relay does not start with the database of a newer version.
+
+The updater runs the kept version with `--version` before the restart. When this fails, the updater uses the next version of this list. The result names the version that is back.
+
+**When there is no way back**, only the new version is on the disk, and Knoll has no kept version that it can use. For example, this happens after `brew upgrade`, after you replaced the file yourself, or with a system install. The update goes on:
+
+- The log of the update says before the restart that there is no way back.
+- When the new version does not answer, the updater starts it one more time. When it does not answer again, the result says "Knoll has no copy of another version to go back to".
+
+To have a way back, use **Update now** or `knoll update`, and not another program. The table shows which installations keep the replaced version.
+
+| Installation | The updater reads the version | Where the replaced version stays |
+|---|---|---|
+| `knoll` from `install.sh`, `install.ps1` or a release archive | yes | `.knoll.previous` next to the binary (`.knoll.exe.previous` on Windows). Each Knoll that runs this binary uses it. |
+| Homebrew formula | yes | `~/.knoll/updates/.knoll.previous`. A plain `brew upgrade` keeps none, and a Knoll with another home does not find it. |
+| `knoll` that only root can replace | yes | It does not stay. |
+| macOS app, Homebrew cask, Windows `.zip` | yes | It does not stay for a later update. The macOS app stays as `.Knoll.app.previous`, as before, but no later update uses it. |
+| Linux AppImage | no: its files are compressed | It does not stay. |
+| Linux `.deb`, Windows setup | no: these updates cannot go back | It does not stay. |
+
+The updater cannot read the version of a development build. It copies such a file as before.
+
+**Update now after mode Auto.** Mode **Auto** with `knoll serve` puts the new version on the disk and does not restart Knoll. When you then select **Update now**, or upgrade the node from another machine, the updater restarts Knoll without a new download, checks that the new version answers, and goes back when it does not. A system install, and an installation without a kept version, only restart, without this check. Knoll also only restarts when no updater can start, for example without free disk space.
+
 ### A stop of the server during its update
 
 When you stop a `knoll serve` in a terminal (Ctrl-C or SIGTERM) while the updater works, the update goes on, but the updater does not start Knoll. The terminal tells you this. The new version stays on the disk, and the result says "Installed v0.3.1: it starts the next time you run knoll serve". You can start `knoll serve` again at once: the result then says which version runs. If it is the old version, restart it to use the new one.
@@ -105,7 +142,7 @@ When you stop a `knoll serve` in a terminal (Ctrl-C or SIGTERM) while the update
 - On Windows, this works until the server restarts into the new version. After that, a stop counts as a new version that does not answer.
 - A stop in the first moment after the restart, before the new version is ready for signals, looks like a crash. The updater then goes back and starts the old version in the background.
 - This does not apply to a service. When you stop a service during its update, the updater can go back to the old version and start the service again. Stop the service again after the end of the update.
-- The updater then does not check that the new version answers, and it keeps no copy of the old version. If the new version does not start, install the old one again, for example with `knoll update --version 0.3.0`.
+- The updater then does not check that the new version answers, and it cannot go back. If the new version does not start, install the old one again, for example with `knoll update --version 0.3.0`.
 
 ### The old version in the background
 
@@ -132,7 +169,7 @@ The run file has `protocol` (now 2): the format of the request. Protocol 2 adds 
 3. `knoll update run --protocol` answers the protocol of the run file or a newer one.
 4. It takes the run within 15 seconds: its pid is in the run file, or it holds the updater lock.
 
-When one of these is false, the updater of the installed version runs the request, as before this change. The request then names that binary (`request.updater`, a copy in `updates/run/<id>/installed/`), and `request.fallback` tells why. The first line of the run log tells it too. A late updater of the new version sees that the request names another binary, and stops without a change. The run file of an older manager has no `protocol`: the updater fills the missing fields. A run file of a newer protocol is refused: that updater stops without a change, and the manager starts the updater of the installed version. `updater_version` in the run file is the version of the updater that ran.
+When one of these is false, the updater of the installed version runs the request, as before this change. After mode **Auto** installed the new version, this is the kept version (see [Another version on the disk](#another-version-on-the-disk)). The request then names that binary (`request.updater`, a copy in `updates/run/<id>/installed/`), and `request.fallback` tells why. The first line of the run log tells it too. A late updater of the new version sees that the request names another binary, and stops without a change. The run file of an older manager has no `protocol`: the updater fills the missing fields. A run file of a newer protocol is refused: that updater stops without a change, and the manager starts the updater of the installed version. `updater_version` in the run file is the version of the updater that ran.
 
 The rollback stays in the updater of the new version. It knows the copies of the old version that it made, so it does not need the old updater.
 
@@ -298,7 +335,7 @@ An update of the `.deb` restarts `knoll.service`, and an update of a system inst
 
 `knoll update` cannot stop new jobs: the restart cancels a job that starts after the second look. It also cannot see the jobs of a service that has another home folder. For a system install, it cannot know if one of the restarted services is the running Knoll. So it refuses for the jobs of a `knoll serve` in a terminal too, although the update does not restart that Knoll. The other installs do not restart Knoll, so they do not wait.
 
-After the update, `knoll update` tells you when a `knoll serve` runs on this machine. Restart it (or its service) to use the new version.
+After the update, `knoll update` tells you when a `knoll serve` runs on this machine. Restart it (or its service) to use the new version. For a release archive and a Homebrew formula, the version that runs stays as a hidden file, so that the next update can go back to it (see [Another version on the disk](#another-version-on-the-disk)). A system install and a `.deb` do not keep it.
 
 ## Security
 

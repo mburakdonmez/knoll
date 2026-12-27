@@ -43,6 +43,7 @@ func TestServeTellsThatItGoesBack(t *testing.T) {
 	}{
 		{"the updater stops the new version", startOld, false, true},
 		{"the new version does not start", func(*update.RunFile) {}, true, true},
+		{"there is no other version", func(f *update.RunFile) { f.Run.From = f.Run.To }, true, true},
 		{"a service", func(f *update.RunFile) { startOld(f); f.Request.Service = []string{"systemctl", "restart", "knoll"} }, false, false},
 	} {
 		home := tempDir(t)
@@ -54,7 +55,11 @@ func TestServeTellsThatItGoesBack(t *testing.T) {
 		goesBackNotice(&out, home, c.failed)
 		want := ""
 		if c.want {
-			want = "The update to v0.2.91 failed. Knoll goes back to v0.2.90, which then runs in the background, not in this terminal.\n" +
+			want = "The update to v0.2.91 failed. Knoll goes back to v0.2.90, which then runs in the background, not in this terminal.\n"
+			if c.name == "there is no other version" {
+				want = "The update to v0.2.91 failed, and Knoll has no copy of another version to go back to. Knoll starts v0.2.91 again in the background, not in this terminal.\n"
+			}
+			want +=
 				"To find its process id, run knoll ui --open and select Settings, Updates, or read " + update.UpdaterLog(home) + "\n"
 		}
 		if out.String() != want {
