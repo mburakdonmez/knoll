@@ -970,6 +970,10 @@ input[type='radio'] {
   justify-content: space-between;
   align-items: center;
 }
+/* A title can have the name of a den: without a break, it makes the dialog wider than the screen. */
+.dialog-head h2 {
+  overflow-wrap: anywhere;
+}
 .screenshot {
   max-width: 100%;
   height: auto;
@@ -2221,16 +2225,16 @@ a.tab {
 .shared-with {
   scroll-margin-top: 4.5rem;
 }
-.update-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
 @media (max-width: 620px) {
   .update-card,
   .shared-with {
     scroll-margin-top: 6.75rem;
   }
 }
+.update-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem 0.75rem;
 }
 .update-versions {
@@ -5496,6 +5500,10 @@ h1 .public-badge {
   max-width: 40rem;
 }
 /* Add and edit dialogs. */
+/* The direction of a den entrance has the name of the den. */
+.add-entrance > .segmented {
+  overflow-wrap: anywhere;
+}
 .kind-tabs .tab {
   display: inline-flex;
   align-items: center;
@@ -5559,7 +5567,7 @@ label.check {
 }
 .route-checks {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
   gap: 0.35rem 1rem;
 }
 .route-advanced summary {
@@ -5724,6 +5732,15 @@ label.check {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  /* The state goes to the next line when it does not fit beside the address. A relay port then shows its full address. An
+     entrance at its limit shows at least a part of it, and its buttons are not covered. */
+  .ports-tab tr:is(.relay-port, :has(.limit-badge)) .c-name {
+    flex-basis: auto;
+  }
+  .ports-tab .relay-port .row-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .activity-head > .row.space-between > .actions {
     flex-shrink: 1;
   }
@@ -5750,8 +5767,12 @@ label.check {
     transform: none;
   }
 }
-/* The download menu opens below the file actions, at the right edge: beside its button it goes past the screen. */
+/* The download menu opens below the file actions, at the right edge: beside its button it goes past the screen.
+   The four choices of who can use a route do not fit on one line. */
 @media (max-width: 480px) {
+  .access-editor .segmented {
+    grid: auto-flow / 1fr 1fr;
+  }
   .fb-actions {
     position: relative;
   }

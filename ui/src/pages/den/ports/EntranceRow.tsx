@@ -48,7 +48,7 @@ export function EntranceRow({ e, into, controls, busy, now, onStart, onStop, onE
   const target = `${e.den_name || e.den}:${e.remote_port}${e.protocol === 'udp' ? '/udp' : ''}`
 
   return (
-    <tr className={started(e) ? 'item port-row' : 'item port-row off'}>
+    <tr className={['item port-row', started(e) ? '' : 'off', e.kind === 'relay_port' ? 'relay-port' : ''].filter(Boolean).join(' ')}>
       <td className="c-kind">
         <Tip text={`${KIND_LABEL[e.kind]}${e.mode === 'persistent' ? ' · persistent' : ' · ephemeral'}`} className="kind-icon">
           <KindIcon kind={e.kind} />
