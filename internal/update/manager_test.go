@@ -436,6 +436,34 @@ func TestAutoModeOnDesktopInstallsAtQuit(t *testing.T) {
 	}
 }
 
+// Auto mode downloaded an update, then the user turned the relay on: the quit of the app installs nothing.
+func TestAtQuitOfARelayHost(t *testing.T) {
+	s := newCLISetup(t)
+	SaveSettings(s.home, model.UpdateModeAuto, "", nil)
+	var relay atomic.Bool
+	cfg := s.config()
+	cfg.Desktop, cfg.Quit, cfg.RelayHost = true, func() {}, relay.Load
+	m := New(cfg)
+	defer m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.Run(ctx)
+	waitFor(t, "the download", func() bool { return m.Status().State == model.UpdateReady })
+	cancel()
+	relay.Store(true)
+	m.AtQuit()()
+	if runs := ListRuns(s.home); len(runs) != 0 {
+		t.Fatalf("the quit of a relay host started an update: %+v", runs[0].Run)
+	}
+	relay.Store(false)
+	m.AtQuit()()
+	runs := ListRuns(s.home)
+	if len(runs) != 1 {
+		t.Fatal("without a relay, the quit does not install")
+	}
+	waitFor(t, "the end", func() bool { g, _ := ReadRun(s.home, runs[0].Run.ID); return g.Run.State != model.UpdateRunRunning })
+}
+
 func TestBusyEngineBlocksApply(t *testing.T) {
 	s := newCLISetup(t)
 	cfg := s.config()

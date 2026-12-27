@@ -153,7 +153,7 @@ function AppSection({
   const newer = !!status.latest && status.latest !== status.current
   // The badge names the method; the detail line stays for what the badge does not say.
   const showDetail =
-    !!status.detail && (!INSTALLING_METHODS.includes(status.method) || status.state === 'ready' || unsupported)
+    !!status.detail && (!INSTALLING_METHODS.includes(status.method) || status.state === 'ready' || unsupported || !!status.relay_host)
   const checkNow = async () => {
     setChecking(true)
     setCheckError(null)

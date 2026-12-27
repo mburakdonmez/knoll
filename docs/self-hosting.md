@@ -443,7 +443,7 @@ Upgrading from a relay of version 0.1: the first start moves `relay.db` to the n
 
 Use the same commands with `all-in-one.yml` or `host-docker.yml`. Make a [backup](#backup) before an upgrade.
 
-Knoll does not update a container itself. On the **Relays** page, the operator sees the new version and these commands. A relay host that runs the `knoll` binary (from `install.sh` or a release archive) updates from the **Relays** page with **Upgrade relay**, or with `knoll relay upgrade`. See [Updates](updates.md#remote-upgrades).
+Knoll does not update a container itself. On the **Relays** page, the operator sees the new version and these commands. A relay host that runs the `knoll` binary (from `install.sh` or a release archive) or the desktop app updates from the **Relays** page with **Upgrade relay**, or with `knoll relay upgrade`. See [Updates](updates.md#remote-upgrades).
 
 ## Secrets
 

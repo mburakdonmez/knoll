@@ -315,7 +315,7 @@ func (m *Manager) Status() model.UpdateStatus {
 	if st.RelayHost {
 		st.Unit = m.unit
 	}
-	if st.RelayHost && !m.installed && (st.Method == model.UpdateMethodSelf || st.Method == model.UpdateMethodService || st.Method == model.UpdateMethodSystem) {
+	if st.RelayHost && !m.installed && st.Method != model.UpdateMethodNone && st.Method != model.UpdateMethodImage {
 		st.Detail = RelayHostDetail
 	}
 	if why := m.unsupported(); why != "" {
@@ -973,10 +973,10 @@ func (m *Manager) restart(ctx context.Context) error {
 
 // AtQuit prepares the install of an update that auto mode downloaded, when the desktop app quits. Call it while the
 // jobs of this process still run: a job that the quit would hide makes the update wait for the next quit. Then stop
-// the server and call install: the updater waits until the app has quit, and does not start it.
+// the server and call install: the updater waits until the app has quit, and does not start it. A relay host installs nothing.
 func (m *Manager) AtQuit() (install func()) {
 	none := func() {}
-	if m.settings().Mode != model.UpdateModeAuto || m.unsupported() != "" || !m.readyAtQuit() {
+	if m.settings().Mode != model.UpdateModeAuto || m.unsupported() != "" || m.relayHost() || !m.readyAtQuit() {
 		return none
 	}
 	if _, w := m.hold(context.Background()); w != nil { // the app quits: no release
