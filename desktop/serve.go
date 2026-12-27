@@ -30,25 +30,19 @@ func loadConfig() (config, error) {
 	return cfg, err
 }
 
-// serviceInstalled reports whether the file of the launchd service of this user is there.
-func serviceInstalled() bool {
-	u, err := launchd.ThisUser()
-	return err != nil || u.Installed()
-}
-
 // waitForService returns the server of the installed launchd service, or nil when this app runs the server itself.
-// waited is false when no service is installed.
-func (d *desktop) waitForService(cfg config) (hub *launch.Hub, waited bool) {
+// loss is nil when no service is installed.
+func (d *desktop) waitForService(cfg config) (hub *launch.Hub, loss *launch.ServiceLoss) {
 	u, err := launchd.ThisUser()
 	if runtime.GOOS != "darwin" || err != nil || !u.Look(d.ctx, cfg.Home).Installed {
-		return nil, false
+		return nil, nil
 	}
 	const waiting = "Waiting for the Knoll service…"
 	slog.Info("the launchd service runs the server: waiting for it", "service", launchd.Label)
 	d.status.Store(&pageStatus{Text: waiting})
 	d.showStatus(launch.Status{Engine: waiting})
 	shown := ""
-	hub = launch.ServiceWait{
+	hub, last := launch.ServiceWait{
 		User: u,
 		Home: cfg.Home,
 		Attach: func() (*launch.Hub, error) {
@@ -73,7 +67,7 @@ func (d *desktop) waitForService(cfg config) (hub *launch.Hub, waited bool) {
 		d.status.Store(&pageStatus{Text: "Starting Knoll…"})
 		d.showStatus(launch.Status{Engine: "Runtime: checking…"})
 	}
-	return hub, true
+	return hub, &launch.ServiceLoss{User: u, Home: cfg.Home, Service: last}
 }
 
 // takeOver starts this app again, because its service is gone. The new copy runs the server itself.
@@ -82,6 +76,7 @@ func (d *desktop) takeOver() error {
 	if err != nil {
 		return err
 	}
+	l.Env = launch.TakeOverEnv(os.Environ())
 	if _, err := update.StartDetached(l); err != nil {
 		return err
 	}

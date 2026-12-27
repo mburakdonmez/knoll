@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -483,11 +484,12 @@ func (d *desktop) start(cfg config, cfgErr error) {
 		slog.Warn("updates are off: cannot find this app", "err", err)
 	}
 	slog.Info("update method", "method", plan.Method, "kind", plan.Kind, "target", plan.Target, "detail", plan.Detail)
-	service, waited := d.waitForService(cfg)
+	service, loss := d.waitForService(cfg)
 	if d.ctx.Err() != nil {
 		return // the app quits
 	}
-	if waited && service == nil { // config.json can be a new one
+	if loss != nil && service == nil { // config.json can be a new one
+		loss = nil
 		if cfg, cfgErr = loadConfig(); cfgErr != nil {
 			d.fail("Knoll cannot read its configuration", cfgErr)
 			return
@@ -528,7 +530,7 @@ func (d *desktop) start(cfg config, cfgErr error) {
 	d.status.Store(&pageStatus{Text: "Opening Knoll…"})
 	d.window.SetURL(launch.WindowURL(hub.Base(), hub.Token(), runtime.GOOS, "/"))
 	d.notch = newNotchView(d, hub)
-	go d.statusLoop(hub, service != nil)
+	go d.statusLoop(hub, loss)
 	go d.firstRootSetup()
 	d.autoQuit()
 }
@@ -576,33 +578,51 @@ func (d *desktop) showStatus(st launch.Status) {
 	d.tray.SetTooltip(tip + "\n" + st.Engine)
 }
 
+// showBlocked shows the startup page with why this app does not run the server, or the UI again for "".
+func (d *desktop) showBlocked(hub *launch.Hub, why string) {
+	if why == "" {
+		d.hub.Store(hub)
+		d.window.SetURL(launch.WindowURL(hub.Base(), hub.Token(), runtime.GOOS, "/"))
+		return
+	}
+	slog.Warn("the launchd service is gone, and this app does not run the server", "why", why)
+	d.hub.Store(nil) // the tray items then only open the window
+	d.status.Store(&pageStatus{Text: launch.GoneText(why), Error: true})
+	d.window.SetURL("/")
+}
+
 // statusLoop refreshes the tray lines, the notch view and the knoll command
 // every 5 s, and at once after a settings change (notch_view, install_cli).
-// service: hub is the server of the launchd service.
-func (d *desktop) statusLoop(hub *launch.Hub, service bool) {
+// loss is not nil when hub is the server of the launchd service.
+func (d *desktop) statusLoop(hub *launch.Hub, loss *launch.ServiceLoss) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	var last launch.Status
 	first := true
-	loss := launch.ServiceLoss{Attached: service, Installed: serviceInstalled}
+	blocked := "" // why this app does not run the server in place of the service
 	for {
 		d.syncWatcher()
 		ctx, cancel := context.WithTimeout(d.ctx, 5*time.Second)
 		snap, err := hub.Snapshot(ctx)
 		cancel()
-		if gone := loss.Poll(err); gone && d.ctx.Err() == nil {
+		takeOver, why := loss.Poll(d.ctx, err)
+		if takeOver && d.ctx.Err() == nil {
 			if err := d.takeOver(); err != nil {
 				slog.Error("cannot start the app again", "err", err)
 			} else {
 				return
 			}
 		}
+		if why != blocked && d.ctx.Err() == nil {
+			blocked = why
+			d.showBlocked(hub, why)
+		}
 		var st launch.Status
 		if err != nil {
 			if d.ctx.Err() != nil {
 				return
 			}
-			st = launch.Status{Engine: "Knoll server not answering"}
+			st = launch.Status{Engine: cmp.Or(why, "Knoll server not answering")}
 			slog.Warn("status poll failed", "err", err)
 		} else {
 			st = launch.Describe(snap)
