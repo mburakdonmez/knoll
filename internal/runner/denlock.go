@@ -25,12 +25,16 @@ type denLock struct {
 	waits    map[*stopWaiter]struct{}              // the stops and deletes that wait for the lock (lockToStop)
 	ends     map[*context.CancelCauseFunc]struct{} // the contexts of untilStop
 	now      string                                // the engine call of a start or restart that runs now, "" for none
-	open     chan struct{}                         // the last start call to the engine, closed at its end (startContainer)
+	open     chan struct{}                         // the last start call to the engine, closed at its end (startContainer); nil: its container ran
 	deleting bool                                  // the holder deletes the den because of its DeleteOnStop (claimDelete)
+	offs     int                                   // how often the user turned DeleteOnStop off (setDeleteOnStop)
+	injects  bool                                  // the background injection runs (reinjectSoon)
+	again    chan struct{}                         // has a value when that injection must start again
 }
 
 func newDenLock() *denLock {
-	return &denLock{held: make(chan struct{}, 1), setting: make(chan struct{}, 1), waits: map[*stopWaiter]struct{}{}, ends: map[*context.CancelCauseFunc]struct{}{}}
+	return &denLock{held: make(chan struct{}, 1), setting: make(chan struct{}, 1), again: make(chan struct{}, 1),
+		waits: map[*stopWaiter]struct{}{}, ends: map[*context.CancelCauseFunc]struct{}{}}
 }
 
 func (l *denLock) unlock() {
@@ -172,36 +176,30 @@ func (l *denLock) setStep(what string) {
 	}
 }
 
-// startOpen reports whether the engine did not end the last start call yet. A call that Knoll gave up can still start the
-// container.
-func (l *denLock) startOpen() bool {
+// startOpen returns the last start call to the engine while the engine did not end it, else nil. A call that Knoll gave up
+// can still start the container.
+func (l *denLock) startOpen() <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.open == nil {
-		return false
-	}
 	select {
 	case <-l.open:
-		return false
+		l.open = nil
 	default:
-		return true
 	}
+	return l.open
 }
 
-// startEnds waits until the engine ended the last start call, see startOpen.
-func (l *denLock) startEnds(ctx context.Context) error {
-	if !l.startOpen() {
-		return nil
-	}
+func (l *denLock) setOpen(call chan struct{}) {
 	l.mu.Lock()
-	open := l.open
-	l.mu.Unlock()
-	select {
-	case <-open:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	}
+	defer l.mu.Unlock()
+	l.open = call
+}
+
+// offCount returns offs.
+func (l *denLock) offCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.offs
 }
 
 func (r *Runner) denLock(id string) *denLock {

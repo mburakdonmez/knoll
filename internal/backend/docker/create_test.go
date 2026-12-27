@@ -11,8 +11,8 @@ import (
 	"github.com/mburakdonmez/knoll/internal/backend"
 )
 
-// Only an answer of the engine proves that it makes no container.
-func TestCreateWithoutAnAnswer(t *testing.T) {
+// Only an answer of the engine proves that it makes no container, or does not start it.
+func TestCallWithoutAnAnswer(t *testing.T) {
 	answer := func(status int, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -54,6 +54,12 @@ func TestCreateWithoutAnAnswer(t *testing.T) {
 			_, err = be.Create(context.Background(), backend.Spec{Name: "knoll-x", Image: "x"})
 			if err == nil || errors.Is(err, backend.ErrUnavailable) != tc.open {
 				t.Fatalf("create: %v, want an open call: %v", err, tc.open)
+			}
+			if name == "half an answer" {
+				return // a start has no answer to read
+			}
+			if err = be.Start(context.Background(), "c1"); err == nil || errors.Is(err, backend.ErrUnavailable) != tc.open {
+				t.Fatalf("start: %v, want an open call: %v", err, tc.open)
 			}
 		})
 	}

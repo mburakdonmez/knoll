@@ -396,12 +396,12 @@ func (r *Runner) startAndInject(ctx context.Context, be backend.Backend, rec sto
 	if err := l.step("starts its container", start); err != nil {
 		return err
 	}
-	r.sweepSecretFiles(ctx, be, rec, false)
+	inject, end := l.untilStop(ctx)
+	defer end()
+	r.sweepSecretFiles(inject, be, rec, false) // the stop deletes the files that are left
 	if len(rec.Secrets) == 0 {
 		return nil
 	}
-	inject, end := l.untilStop(ctx)
-	defer end()
 	err := endedBy(inject)
 	if err == nil {
 		err = r.injectSecrets(inject, be, rec, vals)
@@ -434,28 +434,62 @@ func (r *Runner) scheduleReinject(be backend.Backend, recs []store.Record) {
 	}
 }
 
-// reinjectSoon puts the secrets of a den back in the background, when its container runs without them.
+// reinjectSoon puts the secrets of a den back in the background, when its container runs without them. One such injection
+// runs for each den: while it does, it starts again.
 func (r *Runner) reinjectSoon(be backend.Backend, rec store.Record) {
 	if len(rec.Secrets) == 0 || rec.ContainerID == "" {
 		return
 	}
-	if done, ok := r.track(); ok {
-		go func() {
-			defer done()
-			r.reinject(be, rec.ID)
-		}()
+	l := r.denLock(rec.ID)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.injects {
+		select {
+		case l.again <- struct{}{}:
+		default:
+		}
+		return
 	}
+	done, ok := r.track()
+	if !ok {
+		return
+	}
+	l.injects = true
+	go func() {
+		defer done()
+		for {
+			r.reinject(be, rec.ID)
+			l.mu.Lock()
+			if len(l.again) == 0 || r.ctx.Err() != nil {
+				l.injects = false
+				l.mu.Unlock()
+				return
+			}
+			<-l.again
+			l.mu.Unlock()
+		}
+	}()
 }
 
 // reinject retries for up to reinjectFor, for example while the link to the relay comes back. The wait for other work on
-// the den is not part of this time. A final failure goes in the den error; the den stays running.
+// the den is not part of this time. A final failure goes in the den error; the den stays running. A new reason
+// (denLock.again) gives it the full time again, and the next attempt comes after reinjectPause: calls that fail do not make
+// it ask the relay more often.
 func (r *Runner) reinject(be backend.Backend, id string) {
+	again := r.denLock(id).again
 	left := reinjectFor
 	for wait := reinjectPause; r.reinjectOnce(be, id, &left); wait = min(wait*2, 30*time.Second) {
 		pause := max(0, min(wait, left))
 		select {
 		case <-r.ctx.Done():
 			return
+		case <-again:
+			left, wait, pause = reinjectFor, reinjectPause, reinjectPause
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-time.After(pause):
+			}
 		case <-time.After(pause):
 		}
 		left -= pause
@@ -490,6 +524,8 @@ func (r *Runner) reinjectOnce(be backend.Backend, id string, left *time.Duration
 	return false
 }
 
+var errNotRunning = errors.New("the container does not run")
+
 // injectMissing puts the secrets of den id into its container when it runs without them.
 func (r *Runner) injectMissing(ctx context.Context, be backend.Backend, id string) error {
 	rec, err := r.store.Get(ctx, id)
@@ -497,6 +533,9 @@ func (r *Runner) injectMissing(ctx context.Context, be backend.Backend, id strin
 		return endedBy(ctx)
 	}
 	c, err := inspect(ctx, be, rec.ContainerID)
+	if err == nil && !c.Running && rec.State == model.StateError && r.denLock(id).startOpen() == nil {
+		return errNotRunning // a start call without an answer can still start it, and no list tells it in this state
+	}
 	if err != nil || !c.Running {
 		return endedBy(ctx)
 	}

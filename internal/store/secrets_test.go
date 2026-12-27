@@ -44,8 +44,7 @@ func TestSecretsColumns(t *testing.T) {
 		t.Fatalf("old row has secrets: %+v", r)
 	}
 	refs := []model.SecretRef{{Secret: "db", Env: "DB"}, {Secret: "tls", Version: 2, File: "tls.key"}}
-	r.Secrets, r.SecretsGrant, r.SecretsBy = refs, "g1", "u1"
-	if err := s.Update(ctx, r); err != nil {
+	if err := s.SetSecrets(ctx, r.ID, refs, "g1", "u1"); err != nil {
 		t.Fatal(err)
 	}
 	n := sample("bbbbbbbbbbbb", "new")
@@ -64,8 +63,7 @@ func TestSecretsColumns(t *testing.T) {
 	if b := got["bbbbbbbbbbbb"]; len(b.Secrets) != 1 || b.SecretsGrant != "g2" || b.SecretsBy != "u2" {
 		t.Fatalf("inserted row: %+v", b)
 	}
-	r.Secrets, r.SecretsGrant, r.SecretsBy = nil, "", ""
-	if err := s.Update(ctx, r); err != nil {
+	if err := s.SetSecrets(ctx, r.ID, nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ = s.Get(ctx, r.ID); r.Secrets != nil || r.SecretsGrant != "" {

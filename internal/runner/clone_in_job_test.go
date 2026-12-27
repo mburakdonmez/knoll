@@ -208,7 +208,7 @@ func (c *cloneTarget) sourceNode(t *testing.T) (a *Runner, fa *fakeBackend, src 
 	a = newTestRunner(t, tempHome(t), fa, Config{Clones: c.relay})
 	rec := cloneSourceDen(t, a, fa, "dev")
 	rec.LinkID = "l1"
-	if err := a.store.Update(context.Background(), rec); err != nil {
+	if err := a.store.MoveLink(context.Background(), "", "l1", []string{rec.ID}); err != nil {
 		t.Fatal(err)
 	}
 	return a, fa, rec.ID

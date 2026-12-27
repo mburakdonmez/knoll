@@ -173,7 +173,7 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 	if doomed := stoppedEphemeral(recs, conts, r.sweepBusy(ctx)); len(doomed) > 0 {
 		skip := map[string]bool{}
 		for _, rec := range doomed {
-			skip[rec.ID] = true
+			skip[rec.ID] = rec.RestartFrom == "" // the others stay, in their true state
 		}
 		recs = slices.DeleteFunc(recs, func(rec store.Record) bool { return skip[rec.ID] })
 	}
@@ -359,7 +359,7 @@ func (r *Runner) syncDens(ctx context.Context, v engineView, mine []store.Record
 	for _, u := range updates {
 		s.changed[u.ID] = u
 		old := mine[slices.IndexFunc(mine, func(rec store.Record) bool { return rec.ID == u.ID })]
-		if u.DeleteOnStop && u.State != model.StateRunning && u.ContainerID == old.ContainerID {
+		if u.DeleteOnStop && u.RestartFrom == "" && u.State != model.StateRunning && u.ContainerID == old.ContainerID {
 			continue // the next sweep deletes it, and tells why from the saved state (stoppedReason)
 		}
 		if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {

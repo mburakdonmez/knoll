@@ -294,7 +294,7 @@ func (r *Runner) startAfterClone(ctx context.Context, be backend.Backend, rec st
 	err := r.startWithSecrets(ctx, be, rec, func() error { return r.startContainer(ctx, be, rec) })
 	var ie *injectError
 	if errors.As(err, &ie) {
-		r.stopWithoutSecrets(ctx, be, rec)
+		r.stopWithoutSecrets(ctx, be, &rec)
 	}
 	if err == nil {
 		ready, end := r.denLock(rec.ID).untilStop(ctx)

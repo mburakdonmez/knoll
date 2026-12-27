@@ -801,7 +801,7 @@ func testContainerWithoutASavedID(t *testing.T, noIdentity, listed bool) {
 		if state == model.StateError {
 			atCreate.Error = "database is locked"
 		}
-		if err := r.store.Update(ctx, atCreate); err != nil {
+		if err := errors.Join(r.store.SetCreated(ctx, atCreate), r.store.SetState(ctx, b.ID, state, atCreate.Error)); err != nil {
 			t.Fatal(err)
 		}
 		r.Close()

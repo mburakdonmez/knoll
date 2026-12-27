@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mburakdonmez/knoll/internal/activity"
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
@@ -161,7 +160,7 @@ func TestRestartInErrorWithoutRunningContainer(t *testing.T) {
 			t.Fatal(err)
 		}
 		rec.ContainerID = ""
-		if err := r.store.Update(ctx, rec); err != nil {
+		if err := r.store.SetCreated(ctx, rec); err != nil {
 			t.Fatal(err)
 		}
 		_, startErr := r.Start(ctx, b.ID)
@@ -1078,9 +1077,8 @@ func TestStopOfAStoppedDenAsksTheEngine(t *testing.T) {
 	}
 }
 
-// The restart does not delete the den itself after its limit: an engine that hangs would hold the lock, and it can still
-// start the container. The sweep that deletes it after the end of the start call must know the reason.
-func TestRestartLimitKeepsTheReasonOfTheDelete(t *testing.T) {
+// The limit of a restart does not prove that the den did not start again. The den stays, and it tells why and what to do.
+func TestRestartLimitKeepsATemporaryDen(t *testing.T) {
 	for during, want := range map[string][]string{"start": {"stop"}, "injection": {"stop", "start", "stop"}} {
 		for _, state := range []model.DenState{model.StateError, model.StateRunning} {
 			t.Run(fmt.Sprintf("%s from %s", during, state), func(t *testing.T) {
@@ -1105,28 +1103,19 @@ func TestRestartLimitKeepsTheReasonOfTheDelete(t *testing.T) {
 				if during == "injection" {
 					reason += "den dev: " + msgNotInjected
 				}
-				if _, err := r.Restart(linkedCtx(), b.ID); err == nil {
-					t.Fatal("the restart has no error")
+				_, err := r.Restart(linkedCtx(), b.ID)
+				if Code(err) != model.ErrUnavailable || !strings.Contains(err.Error(), reason) || !strings.Contains(err.Error(), "Start it, keep it, or delete it") {
+					t.Fatalf("restart: %v", err)
 				}
 				wantCalls(t, f, want...)
 				r.sweepDeleteOnStop(context.Background())
-				if during == "start" {
-					getDen(t, r, b.ID)
-					close(f.startBlock)
-					waitFor(t, "the end of the start call", func() bool { return !r.denLock(b.ID).startOpen() })
-					f.exit(b.ID)
-					waitFor(t, "the delete", func() bool { r.sweepDeleteOnStop(context.Background()); return isGone(r, b.ID) })
+				if den := getDen(t, r, b.ID); den.State != model.StateError || err.Error() != "den dev: "+den.Error {
+					t.Fatalf("the den shows %s %q", den.State, den.Error)
 				}
-				wantGone(t, r, f, b.ID, reason)
-				r.act.Flush()
-				page, err := r.act.Query(context.Background(), b.ID, activity.Query{Groups: []string{model.ActivityGroupLifecycle}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !slices.ContainsFunc(page.Events, func(e model.ActivityEvent) bool {
-					return e.Action == "den.delete" && strings.Contains(e.Text, reason)
-				}) {
-					t.Fatalf("no delete with %q in the activity log: %+v", reason, page.Events)
+				if during == "injection" {
+					if den, err := r.Stop(linkedCtx(), b.ID); err != nil || !den.Deleted {
+						t.Fatalf("stop: %+v, %v", den, err)
+					}
 				}
 			})
 		}

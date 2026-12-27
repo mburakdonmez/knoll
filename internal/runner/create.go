@@ -349,12 +349,7 @@ func (r *Runner) provisionSteps(ctx context.Context, be backend.Backend, rec *st
 	if err := r.createContainer(ctx, be, rec, r.containerSpec(*rec)); err != nil {
 		return err
 	}
-	if err := r.startWithSecrets(ctx, be, *rec, func() error {
-		if err := be.Start(ctx, rec.ContainerID); err != nil {
-			return fmt.Errorf("start container: %w", err)
-		}
-		return nil
-	}); err != nil {
+	if err := r.firstStart(ctx, be, *rec); err != nil {
 		return err
 	}
 	if err := r.waitReady(ctx, be, *rec); err != nil {
@@ -365,6 +360,27 @@ func (r *Runner) provisionSteps(ctx context.Context, be backend.Backend, rec *st
 		return r.store.SetCreated(ctx, *rec)
 	}
 	return nil
+}
+
+// firstStart starts the container of a new den with the secrets that the den has now. A change of them waits for the
+// injection (SetSecrets takes the lock), and then it counts for the next start.
+func (r *Runner) firstStart(ctx context.Context, be backend.Backend, rec store.Record) error {
+	unlock, err := r.lockQuiet(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	now, err := r.store.Get(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	rec.Secrets, rec.SecretsGrant, rec.SecretsBy = now.Secrets, now.SecretsGrant, now.SecretsBy
+	return r.startWithSecrets(ctx, be, rec, func() error {
+		if err := be.Start(ctx, rec.ContainerID); err != nil {
+			return fmt.Errorf("start container: %w", err)
+		}
+		return nil
+	})
 }
 
 // hasKnollUser reports whether a custom image follows the image contract
@@ -456,7 +472,7 @@ func (r *Runner) untilReady(ctx context.Context, be backend.Backend, rec store.R
 			return fmt.Errorf("inspect container: %w", err)
 		}
 		if !c.Running {
-			return fmt.Errorf("container exited (code %d)%s", c.ExitCode, r.logTail(be, rec.ContainerID))
+			return &notStartedError{fmt.Errorf("container exited (code %d)%s", c.ExitCode, r.logTail(be, rec.ContainerID))}
 		}
 		if rec.Kind == model.KindDesktop {
 			lastErr = probeRFB(ctx, be, rec.ContainerID)
@@ -472,7 +488,7 @@ func (r *Runner) untilReady(ctx context.Context, be backend.Backend, rec store.R
 		select {
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return fmt.Errorf("not ready after %s: %v%s", timeout, lastErr, r.logTail(be, rec.ContainerID))
+				return &notStartedError{fmt.Errorf("not ready after %s: %v%s", timeout, lastErr, r.logTail(be, rec.ContainerID))}
 			}
 			return ctx.Err()
 		case <-time.After(300 * time.Millisecond):

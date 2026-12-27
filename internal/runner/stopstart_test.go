@@ -23,13 +23,16 @@ type stepEngine struct {
 	fs   *secretsFS
 	late sync.WaitGroup // calls that the engine still finishes
 
-	smu  sync.Mutex
-	at   string // the step
-	in   chan struct{}
-	gate chan struct{}
-	dies bool                      // the container ends at the next look if the den is ready
-	disk map[string]bool           // secret files outside the memory file system
-	away map[string]*fakeContainer // under fakeBackend.mu: the containers while another engine is in use
+	smu     sync.Mutex
+	at      string // the step
+	in      chan struct{}
+	gate    chan struct{}
+	dies    bool                      // the container ends at the next look if the den is ready
+	refuses error                     // the answer to a start call
+	drops   bool                      // the connection of the call at the step closes, and the engine finishes the call
+	silent  chan struct{}             // open while the engine answers no question about itself
+	disk    map[string]bool           // secret files outside the memory file system
+	away    map[string]*fakeContainer // under fakeBackend.mu: the containers while another engine is in use
 }
 
 func newStepEngine() *stepEngine {
@@ -84,12 +87,45 @@ func (e *stepEngine) finishes(ctx context.Context, step string, call func() erro
 		<-gate
 		done <- call()
 	}()
+	if e.dropped() {
+		return errDropped
+	}
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+var errDropped = fmt.Errorf("%w: unexpected EOF", backend.ErrUnavailable)
+
+func (e *stepEngine) dropped() bool {
+	e.smu.Lock()
+	defer e.smu.Unlock()
+	return e.drops
+}
+
+func (e *stepEngine) setSilent(on bool) {
+	e.smu.Lock()
+	defer e.smu.Unlock()
+	if e.silent != nil {
+		close(e.silent)
+		e.silent = nil
+	}
+	if on {
+		e.silent = make(chan struct{})
+	}
+}
+
+func (e *stepEngine) Info(ctx context.Context) (backend.EngineInfo, error) {
+	e.smu.Lock()
+	silent := e.silent
+	e.smu.Unlock()
+	if err := waitCall(ctx, silent); err != nil {
+		return backend.EngineInfo{}, err
+	}
+	return e.fakeBackend.Info(ctx)
 }
 
 func (e *stepEngine) PullImage(ctx context.Context, ref string, p func(backend.ImageProgress)) error {
@@ -112,6 +148,12 @@ func (e *stepEngine) Create(ctx context.Context, spec backend.Spec) (id string, 
 }
 
 func (e *stepEngine) Start(ctx context.Context, id string) error {
+	e.smu.Lock()
+	refuses := e.refuses
+	e.smu.Unlock()
+	if refuses != nil {
+		return refuses
+	}
 	return e.finishes(ctx, "start", func() error { return e.fakeBackend.Start(context.Background(), id) })
 }
 
@@ -158,7 +200,11 @@ func (e *stepEngine) Exec(ctx context.Context, id string, o backend.ExecOptions)
 			return backend.ExecResult{ExitCode: 1}, nil
 		}
 	case len(o.Cmd) > 2 && o.Cmd[2] == secretsSetup:
-		if err := waitCall(ctx, e.reach("injection")); err != nil {
+		gate := e.reach("injection")
+		if gate != nil && e.dropped() {
+			return backend.ExecResult{}, errDropped
+		}
+		if err := waitCall(ctx, gate); err != nil {
 			return backend.ExecResult{}, err
 		}
 	case len(o.Cmd) > 2 && o.Cmd[2] == secretsWrite:

@@ -404,6 +404,8 @@ func (r *Runner) sweepSecretsSoon(be backend.Backend, rec store.Record) {
 		defer unlock()
 		ctx, cancel := r.whileAnswers(r.ctx, be)
 		defer cancel()
+		ctx, end := r.denLock(rec.ID).untilStop(ctx)
+		defer end()
 		r.sweepSecretFiles(ctx, be, rec, false)
 	}()
 }

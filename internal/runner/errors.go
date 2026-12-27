@@ -21,6 +21,7 @@ type Error struct {
 	answers bool          // DetailEngineNotReady: the engine answers, but its dens are not known
 	silent  bool          // DetailEngineNotReady: the engine takes calls and does not answer them (isSilent)
 	away    error         // the proof that the engine is away (awayProof), or nil
+	proof   bool          // the engine answered that a den did not start (didNotStart)
 }
 
 func (e *Error) Error() string { return e.Message }

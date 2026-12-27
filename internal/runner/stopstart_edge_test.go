@@ -100,9 +100,7 @@ func TestCallsOfAnotherTeam(t *testing.T) {
 		unlock := r.lock(b.ID)
 		start := async(func() error { return callOp(r, linkedCtx(), "start", b.ID) })
 		waitFor(t, "a start that waits", func() bool { return startWaits(r, b.ID) })
-		rec := stored(t, r, b.ID)
-		rec.LinkID = "link-2"
-		if err := r.store.Update(context.Background(), rec); err != nil {
+		if err := r.store.MoveLink(context.Background(), testLink, "link-2", []string{b.ID}); err != nil {
 			t.Fatal(err)
 		}
 		stop := async(func() error { return callOp(r, other, "stop", b.ID) })
@@ -159,16 +157,15 @@ func TestTemporaryDenStaysWhileTheEngineStartsIt(t *testing.T) {
 			}
 			open()
 			e.late.Wait()
-			waitFor(t, "the end of the call", func() bool { return !r.denLock(b.ID).startOpen() })
-			if tc == "it does not run" {
+			if tc == "it does not run" { // it started, and then its main process ended
 				e.exit(b.ID)
 				waitFor(t, "the delete", func() bool { r.sweepDeleteOnStop(ctx); return isGone(r, b.ID) })
-				wantGone(t, r, e.fakeBackend, b.ID, "did not start again")
+				wantGone(t, r, e.fakeBackend, b.ID, "its main process ended")
 				return
 			}
 			r.sweepDeleteOnStop(ctx)
-			if c := denContainer(e.fakeBackend, b.ID); c == nil || !c.Running || getDen(t, r, b.ID).ID == "" {
-				t.Fatalf("container %+v", c)
+			if c, den := denContainer(e.fakeBackend, b.ID), getDen(t, r, b.ID); c == nil || !c.Running || den.State != model.StateRunning || den.Error != "" {
+				t.Fatalf("container %+v, the den shows %s %q", c, den.State, den.Error)
 			}
 		})
 	}
@@ -439,7 +436,7 @@ func TestCallerOfADeleteGoesAwayWhileTheCreationEnds(t *testing.T) {
 	del := async(func() error { return r.Delete(ctx, b.ID) })
 	time.Sleep(20 * time.Millisecond) // it waits by then
 	cancel()
-	if err := within(t, "the delete", del); !errors.Is(err, context.Canceled) {
+	if err := within(t, "the delete", del); err == nil || SkipEvent(err) { // it did something: it gets an entry in the activity log
 		t.Fatalf("delete: %v", err)
 	}
 	close(block)
