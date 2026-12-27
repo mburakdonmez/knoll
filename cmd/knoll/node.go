@@ -163,8 +163,14 @@ func nodeRmCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
 		Use:   "rm <node>",
-		Short: "Remove a node from its team (the node's link closes; its dens in that team are deleted)",
-		Args:  cobra.ExactArgs(1),
+		Short: "Remove a node from its team (its dens stay on the machine)",
+		Long: `Remove a node from its team, also when the node is offline. The dens of the node stay on its machine.
+
+To delete them, the owner of the machine runs "knoll link rm <link id>" there. It deletes all dens of the
+link. "knoll link ls" on that machine shows the link id.
+
+The own node of a relay host has no link. To delete its dens, use "knoll den rm" on that machine.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := commandContext(cmd)
 			defer cancel()

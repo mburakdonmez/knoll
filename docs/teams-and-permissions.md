@@ -166,8 +166,12 @@ A node joins a team through a link. To link a node, you must be an owner or a ma
 ```sh
 knoll node ls
 knoll node rename build-box builder
-knoll node rm builder            # the link closes, the dens of that team on the node are deleted
+knoll node rm builder            # the node leaves the team, its dens stay on the machine
 ```
+
+`knoll node rm` removes the node from the team, also when the node is offline. The link of the node stops working, but the dens of the link stay on the machine. To delete them, the owner of the machine runs `knoll link rm <link id>` there. `knoll link ls` on that machine shows the link id.
+
+The own node of a relay host has no link. Its dens stay too, and `knoll den rm` on that machine deletes them. The node joins the team of the relay operator again when `knoll serve` starts there, or when someone saves the settings of that machine.
 
 ## Errors
 

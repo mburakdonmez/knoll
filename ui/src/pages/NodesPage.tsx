@@ -549,8 +549,8 @@ function NodeRow({ n, teams, usage, tags, level, onChanged }: RowProps) {
               }}
             >
               <p>
-                Remove <strong>{n.name}</strong> from this team? Its link closes. The node deletes the dens it runs for
-                this team when it comes back online.
+                Remove <strong>{n.name}</strong> from this team? Its link stops working. Its dens stay on the machine
+                until the owner of the machine deletes them there, for example with <code>knoll link rm</code>.
               </p>
             </ConfirmDialog>
           </>

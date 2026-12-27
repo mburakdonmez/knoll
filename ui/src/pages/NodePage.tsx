@@ -357,7 +357,7 @@ function SettingsTab({ node, summary, onChanged }: { node?: NodeInfo; summary: N
         <section className="card stack danger-zone" aria-label="Danger zone">
           <h2 className="h3">Danger zone</h2>
           <div className="row space-between">
-            <p className="small">Remove {summary.name} from the team {summary.team_name}. Its link closes.</p>
+            <p className="small">Remove {summary.name} from the team {summary.team_name}. Its link stops working.</p>
             <button type="button" className="btn ghost danger-text" onClick={() => setForget(true)}>
               Remove from team
             </button>
@@ -376,8 +376,8 @@ function SettingsTab({ node, summary, onChanged }: { node?: NodeInfo; summary: N
             }}
           >
             <p>
-              Remove <strong>{summary.name}</strong> from {summary.team_name}? The node deletes the dens it runs for this team when
-              it comes back online.
+              Remove <strong>{summary.name}</strong> from {summary.team_name}? Its link stops working. Its dens stay on the machine
+              until the owner of the machine deletes them there, for example with <code>knoll link rm</code>.
             </p>
           </ConfirmDialog>
         </section>

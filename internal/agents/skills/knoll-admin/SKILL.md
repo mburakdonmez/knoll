@@ -7,7 +7,7 @@ description: Administer Knoll from the CLI as a team owner or manager, or as a r
 
 Only the CLI does these tasks. Add `--json` when you parse the output. Use `--team TEAM` to act on a team that is not the default team of the profile.
 
-Ask the user before each change. Commands that delete ask first on a terminal. Without a terminal they need `--yes`. Give `--yes` only after the user agrees.
+Ask the user before each change. Most commands that delete ask first on a terminal, and without a terminal they need `--yes`. Give `--yes` only after the user agrees. Some commands do not stop for you: `knoll den rm` deletes at once without a terminal, also without `--yes`. `knoll rule rm`, `knoll group rm`, `knoll invite rm`, `knoll token rm` and `knoll session rm` never ask.
 
 ## Who may do what
 
@@ -83,7 +83,7 @@ knoll link add
 - `knoll profile rm` and `knoll logout` need `--yes` without a terminal when they can delete dens. The error names the links and the number of dens. Show it to the user, and add `--yes` only after the user agrees.
 - `knoll link rm LINK` leaves the team and deletes all dens of the link. Ask first.
 - `knoll link ls` (without `--json`) also shows lost links: dens of this machine have them, but `config.json` does not. Knoll keeps these dens. Show the user the ways out: restore the `config.json` that has the link, `knoll link move-dens LOST --to LINK` or `--local`, or `knoll link rm LOST`, which deletes the dens. Never pick one without the user. After `--to`, the members of that team can use the dens with all files and environment variables in them, also the ones with secret values. `--to` needs all dens of the lost link to be stopped: ask before you stop them. It also refuses a den whose container the runtime does not know. If this machine already has a new link to the same team, use `--to` with that link, not the restore.
-- `knoll node rm` removes a node from the team, and deletes its dens in that team. Ask first.
+- `knoll node rm NODE` removes a node from the team. Its link stops working, but its dens stay on the machine. Ask first. To delete the dens is a separate decision of the owner of the machine: `knoll link rm LINK` there deletes all dens of the link. The own node of a relay host has no link, so its dens stay until the user deletes them there with `knoll den rm`. Without a terminal, this command deletes at once, also without `--yes`. Run it only when the user asks for it and names the dens.
 
 ## Upgrades
 

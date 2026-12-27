@@ -68,6 +68,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - After mode **Auto** installed a version, **Update now** and `knoll node upgrade` check that the new version answers, and go back when it does not. Before, they only restarted Knoll. This works when this version, or a newer one, runs (#118).
 - `install.sh --uninstall` and `install.ps1 -Uninstall` also remove the kept older version next to the binary (#118).
 - A relay with billing on sends no client telemetry to Stripe any more. Before, the Stripe library sent the time, the duration and the result of the last call, the operating system and CPU type of the relay, and a random telemetry ID. This data went only to Stripe, and it had nothing about teams, users or dens. The library kept the ID in the file `stripe/telemetry_id` in the config folder of the user (`~/.config`, on Windows `%APPDATA%`). Knoll does not use this file any more, and you can delete it (#80).
+- The help of `knoll node rm`, the dialogs that remove a node, the docs and the skill for agents say what happens to the dens of the node: they stay on the machine until its owner deletes them there, for example with `knoll link rm`. Before, these texts said that the node deletes the dens. The help of `knoll admin teams delete`, and the questions of `knoll team rm`, `knoll admin teams delete` and `knoll admin users delete`, had the same mistake (#62).
 
 ## [0.3.2] - 2026-12-25
 

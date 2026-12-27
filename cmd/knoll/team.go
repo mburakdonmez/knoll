@@ -265,6 +265,8 @@ func teamRenameCmd() *cobra.Command {
 	}
 }
 
+const deleteTeamQuestion = "Delete team %s and everything it has on the relay? Its nodes leave it, and their dens stay on the machines."
+
 func teamRmCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
@@ -279,7 +281,7 @@ func teamRmCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := confirm(cmd, yes, fmt.Sprintf("Delete team %s and everything in it?", args[0])); err != nil {
+			if err := confirm(cmd, yes, fmt.Sprintf(deleteTeamQuestion, args[0])); err != nil {
 				return err
 			}
 			if err := c.DeleteTeam(ctx, args[0]); err != nil {
