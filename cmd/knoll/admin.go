@@ -150,7 +150,8 @@ func adminUserDeleteCmd() *cobra.Command {
 			}
 			q := fmt.Sprintf("Delete user %s?", d.User.Email)
 			if len(gone) > 0 {
-				q = fmt.Sprintf("Delete user %s and the teams %s with their nodes and dens?", d.User.Email, strings.Join(gone, ", "))
+				q = fmt.Sprintf("Delete user %s and the teams %s? The nodes leave these teams, and their dens stay on the machines.",
+					d.User.Email, strings.Join(gone, ", "))
 			}
 			if err := confirm(cmd, yes, q); err != nil {
 				return err
@@ -287,9 +288,9 @@ func adminTeamsCmd() *cobra.Command {
 		})
 	transfer.Flags().BoolVarP(&yesTransfer, "yes", "y", false, "do not ask for confirmation")
 	var yesDelete bool
-	del := adminRun("delete <team>", "Delete a team: its nodes leave it and their dens of the team go", cobra.ExactArgs(1),
+	del := adminRun("delete <team>", "Delete a team: its nodes leave it, and their dens stay on the machines", cobra.ExactArgs(1),
 		func(cmd *cobra.Command, c *apiclient.Client, args []string) error {
-			if err := confirm(cmd, yesDelete, fmt.Sprintf("Delete team %s and everything in it?", args[0])); err != nil {
+			if err := confirm(cmd, yesDelete, fmt.Sprintf(deleteTeamQuestion, args[0])); err != nil {
 				return err
 			}
 			if err := c.AdminDeleteTeam(cmd.Context(), args[0]); err != nil {
