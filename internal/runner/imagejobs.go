@@ -137,13 +137,14 @@ func (m *imageManager) runDownload(ctx context.Context, id string, kind model.De
 // It deletes the tarball after a load; a canceled or failed load leaves no
 // image (the tarball stays only after a failure).
 func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKind, im releaseImage, report func(*model.Progress)) error {
-	_, be, _, err := m.r.engineBackend(ctx, id)
+	_, be, info, err := m.r.engineBackend(ctx, id)
 	if err != nil {
 		return err
 	}
 	dst := m.tarballPath(im)
 	ref := images.Tag(string(kind))
 	if st, _, _ := engineState(ctx, be, kind); st == model.ImageReady {
+		m.setKnown(id, info.Identity, kind, st)
 		removeFile(m.r, dst)
 		return nil
 	}
@@ -239,6 +240,7 @@ func (m *imageManager) runBuild(ctx context.Context, id string, kind model.DenKi
 	}
 	ref := images.Tag(string(kind))
 	if st, _, _ := engineState(ctx, be, kind); st == model.ImageReady {
+		m.setKnown(id, info.Identity, kind, st)
 		return nil
 	}
 	before, err := takeSnapshot(ctx, be)

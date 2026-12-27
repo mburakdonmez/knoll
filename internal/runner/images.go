@@ -29,7 +29,7 @@ type imageManager struct {
 
 	mu     sync.Mutex
 	failed map[imageKey]imageFailure // last failed job, until the next prepare
-	states map[imageKey]string       // last engineState of the node info
+	known  map[imageKey]knownImage   // see knownKey
 	late   map[string]time.Time      // engine -> when it did not answer an image list in time
 	pulls  map[string]*pullState     // den id -> custom image pull
 
@@ -54,11 +54,26 @@ type imageFailure struct {
 	err    string
 }
 
+// imageLook is one look at a kind on an engine: its image jobs and its last failure (nil: none) at one moment, and then
+// what the engine answered (see engineState).
+type imageLook struct {
+	jobs   []model.Job
+	failed *imageFailure
+	status string
+	imgs   []backend.Image
+}
+
+// knownImage is the last known status of a kind on an engine ("": not known). changes counts the jobs and removals.
+type knownImage struct {
+	status  string
+	changes int
+}
+
 func newImageManager(r *Runner) *imageManager {
 	return &imageManager{
 		r:       r,
 		failed:  map[imageKey]imageFailure{},
-		states:  map[imageKey]string{},
+		known:   map[imageKey]knownImage{},
 		late:    map[string]time.Time{},
 		pulls:   map[string]*pullState{},
 		cloneMu: make(chan struct{}, 1),
@@ -125,23 +140,51 @@ func isImageJob(j model.Job, engine string, kind model.DenKind) bool {
 	return j.Engine == engine && j.Target == string(kind) && slices.Contains(imageJobKinds, j.Kind)
 }
 
-// activeJobs are the queued or running jobs of kind on engine: running first,
-// then queued in run order.
-func (m *imageManager) activeJobs(engine string, kind model.DenKind) []model.Job {
+// jobsOf are the jobs of kind on engine: running first, then queued in run order, then finished.
+func (m *imageManager) jobsOf(engine string, kind model.DenKind) []model.Job {
+	return slices.DeleteFunc(m.r.jobs.List(), func(j model.Job) bool { return !isImageJob(j, engine, kind) })
+}
+
+// active are the queued or running jobs of js.
+func active(js []model.Job) []model.Job {
 	var out []model.Job
-	for _, j := range m.r.jobs.List() {
-		if isImageJob(j, engine, kind) && (j.State == model.JobQueued || j.State == model.JobRunning) {
+	for _, j := range js {
+		if j.State == model.JobQueued || j.State == model.JobRunning {
 			out = append(out, j)
 		}
 	}
 	return out
 }
 
-// dismissible reports whether kind on engine has failed or canceled jobs.
-func (m *imageManager) dismissible(engine string, kind model.DenKind) bool {
-	return slices.ContainsFunc(m.r.jobs.List(), func(j model.Job) bool {
-		return isImageJob(j, engine, kind) && (j.State == model.JobFailed || j.State == model.JobCanceled)
-	})
+// activeJobs are the queued or running jobs of kind on engine: running first,
+// then queued in run order.
+func (m *imageManager) activeJobs(engine string, kind model.DenKind) []model.Job {
+	return active(m.jobsOf(engine, kind))
+}
+
+// look reads the jobs and the last failure of kind, for a look at the engine. This comes first: an answer that is older
+// than the end of a job then belongs to a job that still runs in the list.
+func (m *imageManager) look(engine string, kind model.DenKind) imageLook {
+	m.mu.Lock() // a job sets its failure before it ends
+	defer m.mu.Unlock()
+	l := imageLook{jobs: m.jobsOf(engine, kind)}
+	if f, ok := m.failed[imageKey{engine, kind}]; ok {
+		l.failed = &f
+	}
+	return l
+}
+
+// knownKey is the key of the known status of kind on the engine with this identity: another engine can come in its place.
+func knownKey(engine, identity string, kind model.DenKind) imageKey {
+	return imageKey{engine + " " + identity, kind}
+}
+
+// setKnown records what a job or a removal ("") left. A look that began before it does not replace it.
+func (m *imageManager) setKnown(engine, identity string, kind model.DenKind, status string) {
+	k := knownKey(engine, identity, kind)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.known[k] = knownImage{status, m.known[k].changes + 1}
 }
 
 // dismiss drops the failed and canceled jobs of kind on engine from the job
@@ -174,58 +217,58 @@ func jobSource(kind string) string {
 	return model.ImageSourceRelease
 }
 
-// state is engineState for the node info. For an engine that is late (be nil: slow) it gives the last known state.
-func (m *imageManager) state(ctx context.Context, engine string, be backend.Backend, kind model.DenKind) string {
-	k := imageKey{engine, kind}
-	last := func() string {
+// state is a look for the node info at the engine with this identity. For an engine that is late (be nil: slow) it gives
+// the last known status.
+func (m *imageManager) state(ctx context.Context, engine, identity string, be backend.Backend, kind model.DenKind) imageLook {
+	k := knownKey(engine, identity, kind)
+	last := func(l imageLook) imageLook {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		return cmp.Or(m.states[k], model.ImageError)
+		l.status = cmp.Or(m.known[k].status, model.ImageError)
+		return l
 	}
+	l := m.look(engine, kind)
 	m.mu.Lock()
-	late := be == nil || time.Since(m.late[engine]) < engineInfoTTL
+	late, before := be == nil || time.Since(m.late[engine]) < engineInfoTTL, m.known[k].changes
 	m.mu.Unlock()
 	if late {
-		return last()
+		return last(l)
 	}
 	st, err := ask(ctx, callWait, func(ctx context.Context) (string, error) {
 		st, _, err := engineState(ctx, be, kind)
 		return st, err
 	})
+	// A load can set the tag before its end, and a cancel removes it.
+	made := st == model.ImageReady && len(active(l.jobs)) > 0
 	m.mu.Lock()
 	switch {
 	case isSilent(err):
 		m.late[engine] = time.Now()
-	case err == nil:
-		m.states[k] = st
+	case err == nil && !made && m.known[k].changes == before:
+		m.known[k] = knownImage{st, before}
 	}
 	m.mu.Unlock()
 	if isSilent(err) {
-		return last()
+		return last(l)
 	}
-	return st
+	l.status = st
+	return l
 }
 
 // imageStatus is the status of the knoll image of kind on engine, and
 // whether dens can start from it now (ready or outdated). It asks only
 // the engine (see state) and the job queue, never the network.
-func (r *Runner) imageStatus(ctx context.Context, engine string, be backend.Backend, kind model.DenKind) (string, bool) {
-	st := r.img.state(ctx, engine, be, kind)
-	usable := st == model.ImageReady || st == model.ImageOutdated
-	if active := r.img.activeJobs(engine, kind); len(active) > 0 {
-		s, _ := jobStatus(active)
+func (r *Runner) imageStatus(ctx context.Context, engine, identity string, be backend.Backend, kind model.DenKind) (string, bool) {
+	l := r.img.state(ctx, engine, identity, be, kind)
+	usable := l.status == model.ImageReady || l.status == model.ImageOutdated
+	if busy := active(l.jobs); len(busy) > 0 {
+		s, _ := jobStatus(busy)
 		return s, usable
 	}
-	if st == model.ImageReady {
-		return st, true
-	}
-	r.img.mu.Lock()
-	_, failed := r.img.failed[imageKey{engine, kind}]
-	r.img.mu.Unlock()
-	if failed {
+	if l.failed != nil && l.status != model.ImageReady {
 		return model.ImageError, usable
 	}
-	return st, usable
+	return l.status, usable
 }
 
 // imageUse is who uses the versions of a kind on an engine.
@@ -309,13 +352,15 @@ func (m *imageManager) row(ctx context.Context, engine string, be backend.Backen
 		Engine: engine, Kind: kind, Ref: ref, Version: images.Version,
 		AvailableSources: []string{}, Actions: []string{}, UsedBy: use.names,
 	}
-	status, imgs, err := engineState(ctx, be, kind)
-	st.Status = status
+	l := m.look(engine, kind)
+	var err error
+	l.status, l.imgs, err = engineState(ctx, be, kind)
+	st.Status = l.status
 	if err != nil {
 		st.Error = err.Error()
 	}
 	removable := false
-	for _, im := range imgs {
+	for _, im := range l.imgs {
 		for _, t := range im.Tags {
 			if t == ref {
 				st.SizeBytes = im.Size
@@ -328,20 +373,17 @@ func (m *imageManager) row(ctx context.Context, engine string, be backend.Backen
 	if bt := m.buildTime(engine, kind); bt != nil {
 		st.BuildSecs = bt.Secs
 	}
-	active := m.activeJobs(engine, kind)
-	m.mu.Lock()
-	failed, hasFailed := m.failed[imageKey{engine, kind}]
-	m.mu.Unlock()
+	busy := active(l.jobs)
 	switch {
-	case len(active) > 0:
+	case len(busy) > 0:
 		var j model.Job
-		st.Status, j = jobStatus(active)
+		st.Status, j = jobStatus(busy)
 		st.JobID, st.Source = j.ID, jobSource(j.Kind)
 		if j.State == model.JobRunning {
 			st.Progress = j.Progress
 		}
-	case hasFailed && status != model.ImageReady:
-		st.Status, st.Source, st.Error = model.ImageError, failed.source, failed.err
+	case l.failed != nil && l.status != model.ImageReady:
+		st.Status, st.Source, st.Error = model.ImageError, l.failed.source, l.failed.err
 	}
 	if im, err := rel.find(kind, info.Arch); err == nil {
 		st.AvailableSources = append(st.AvailableSources, model.ImageSourceRelease)
@@ -350,16 +392,17 @@ func (m *imageManager) row(ctx context.Context, engine string, be backend.Backen
 		st.ReleaseDetail = err.Error()
 	}
 	st.AvailableSources = append(st.AvailableSources, model.ImageSourceBuild)
-	if len(active) > 0 {
+	if len(busy) > 0 {
 		st.Actions = append(st.Actions, model.ImageActionCancel)
 	} else {
-		if status != model.ImageReady {
+		if l.status != model.ImageReady {
 			st.Actions = append(st.Actions, model.ImageActionPrepare)
 		}
 		if removable {
 			st.Actions = append(st.Actions, model.ImageActionRemove)
 		}
-		if hasFailed || m.dismissible(engine, kind) {
+		dismissible := func(j model.Job) bool { return j.State == model.JobFailed || j.State == model.JobCanceled }
+		if l.failed != nil || slices.ContainsFunc(l.jobs, dismissible) {
 			st.Actions = append(st.Actions, model.ImageActionDismiss)
 		}
 	}
@@ -554,9 +597,10 @@ func (m *imageManager) cancel(ctx context.Context, engine string, kind model.Den
 	return nil
 }
 
-// cleanup removes the other versions of kind on the engine that no den
+// cleanup records that a job made the current version of kind, and removes the other versions on the engine that no den
 // record uses. The engine refuses images that containers use. identity: see stillEngine.
 func (m *imageManager) cleanup(ctx context.Context, engine string, be backend.Backend, identity string, kind model.DenKind) {
+	m.setKnown(engine, identity, kind, model.ImageReady)
 	ref := images.Tag(string(kind))
 	imgs, err := be.ListImages(ctx, repository(kind))
 	if err != nil {
@@ -616,6 +660,7 @@ func (m *imageManager) remove(ctx context.Context, engine string, be backend.Bac
 				return err
 			}
 			err := be.RemoveImage(ctx, t)
+			m.setKnown(engine, identity, kind, "") // also after an error: the engine can have removed it
 			switch {
 			case err == nil:
 				removed++

@@ -237,7 +237,7 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 			v.image = newestOld(imgs, v.rec.Kind)
 			v.rec.Image = v.image
 		default:
-			st, _ := r.imageStatus(ctx, engine, be, v.rec.Kind)
+			st, _ := r.imageStatus(ctx, engine, info.Identity, be, v.rec.Kind)
 			return model.Den{}, imageMissing(engine, v.rec.Kind,
 				"The %s image is not ready on the %s runtime (%s). Prepare it first: knoll image prepare %s",
 				v.rec.Kind, engineName(engine), st, v.rec.Kind)
