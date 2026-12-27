@@ -43,17 +43,18 @@ Before you start:
 
 Then move the server:
 
-1. Run `knoll move-server --to app`. The command shows its question one time. The relay and the node are away for some seconds, and running jobs stop.
-2. When the command says that macOS waits for your permission, allow Knoll in **System Settings**, **General**, **Login Items**.
-3. Check the result: `knoll node ls` shows the nodes online, `knoll admin secrets status` shows the health `ok`, and **Settings**, **Start at login** is on.
+1. Quit Knoll if it is open: menu bar icon, **Quit Knoll**.
+2. Run `knoll move-server --to app`. The command shows its question one time. The relay and the node are away for some seconds, and running jobs stop.
+3. When the command says that macOS waits for your permission, allow Knoll in **System Settings**, **General**, **Login Items**.
+4. Check the result: `knoll node ls` shows the nodes online, `knoll admin secrets status` shows the health `ok`, and **Settings**, **Start at login** is on.
 
 What the command does:
 
 - It writes the flags and variables of the service into `config.json` (see [Options in config.json](#options-in-configjson)) and turns **Start at login** on. When an option has no key, for example `--smtp-url`, the command names it and changes nothing.
 - It renames the file of the service, `~/Library/LaunchAgents/com.mburakdonmez.knoll.serve.plist`, to `….plist.off`, and stops the service.
-- It opens the app, waits until the server and the relay answer, and compares the relay options. When this fails, it starts the service again.
+- It opens the app and waits until the server and the relay answer. When this fails, it starts the service again.
 
-While the service is installed, the app waits for it and uses its server. When launchd does not have the service, the app runs the server itself only when `config.json` has the options of the service. Else the window names the options and tells how to start the service. The same rule applies when you remove the service while the app is open. The log of the service is `~/Library/Logs/Knoll/serve.log`.
+While the service is installed, the app waits for it and uses its server. When launchd does not have the service, the app runs the server itself only when `config.json` has the options of the service. Else the window names the options and tells how to start the service. When you remove the service, quit Knoll and open it again: an open app does not start a server in its place. The log of the service is `~/Library/Logs/Knoll/serve.log`.
 
 The way back is `knoll move-server --to service`. It needs the `.plist.off` file, and a `knoll` with the version of the app. When the `knoll` of the service is older, run `knoll update --version <version>` with the version of the app. When it is newer, update the app. The separate `knoll` of `install.sh` stays on the disk after the move, and it does not update with the app. An older version cannot open the `relay.db` of a newer one.
 
@@ -120,7 +121,7 @@ The desktop app gets no flags. It reads the options from `config.json` in `$KNOL
 | `--secrets-passphrase-file` | `KNOLL_SECRETS_PASSPHRASE_FILE` | `secrets_passphrase_file` | text |
 | `--secrets-versions` | `KNOLL_SECRETS_VERSIONS` | `secrets_versions` | number |
 
-The other options, for example SMTP, the plan limits and Stripe, have no key.
+These options have a key too: `--node-name` (`node_name`), `--runtime` (`runtime`), `--metrics` (`metrics`) and `--metrics-history-days` (`metrics_history_days`). The rest, for example SMTP, the plan limits and Stripe, has no key.
 
 While the relay is on, **Settings**, **Host a relay** changes the listener, the public URL, the trusted proxy and the routes URL. **Save** starts the relay again, and nodes and people connect again after some seconds. It does not write the value of a flag or a variable that you did not change. For the other keys, quit Knoll, change the file, and start Knoll again.
 

@@ -109,10 +109,22 @@ func (u User) Target() string { return u.Domain() + "/" + Label }
 // Domain is the desktop login of the user in launchd.
 func (u User) Domain() string { return "gui/" + strconv.Itoa(u.UID) }
 
+// Job reports whether launchd has the service, and the process of it. pid is 0 when launchctl does not print one.
+func (u User) Job(ctx context.Context) (loaded bool, pid int) {
+	out, err := u.Run(ctx, "/bin/launchctl", "print", u.Target())
+	for line := range strings.Lines(out) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "pid = "); ok {
+			pid, _ = strconv.Atoi(v)
+			break
+		}
+	}
+	return err == nil, pid
+}
+
 // Loaded reports whether launchd has the service.
 func (u User) Loaded(ctx context.Context) bool {
-	_, err := u.Run(ctx, "/bin/launchctl", "print", u.Target())
-	return err == nil
+	loaded, _ := u.Job(ctx)
+	return loaded
 }
 
 // StartCommand starts the installed service. launchd refuses kickstart for a service that it did not load.
@@ -130,15 +142,9 @@ type State struct {
 	Service   *Service // nil when nobody can read the file
 }
 
-// Installed reports whether the file of the service is there, also when nobody can read it.
-func (u User) Installed() bool {
-	_, err := os.Stat(u.Plist())
-	return !errors.Is(err, fs.ErrNotExist)
-}
-
 // Look finds the service for the state folder knollHome.
 func (u User) Look(ctx context.Context, knollHome string) State {
-	if !u.Installed() {
+	if _, err := os.Stat(u.Plist()); errors.Is(err, fs.ErrNotExist) {
 		return State{}
 	}
 	s, err := u.Read(ctx, u.Plist())

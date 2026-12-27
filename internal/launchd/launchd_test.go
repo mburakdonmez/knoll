@@ -78,6 +78,24 @@ func TestServiceNotInstalled(t *testing.T) {
 	}
 }
 
+func TestJob(t *testing.T) {
+	for _, c := range []struct {
+		out    string
+		err    error
+		loaded bool
+		pid    int
+	}{
+		{"gui/501/x = {\n\tactive count = 1\n\tstate = running\n\n\tpid = 4711\n\timmediate reason = speculative\n}\n", nil, true, 4711},
+		{"gui/501/x = {\n\tstate = spawn scheduled\n\tlast exit code = 1\n}\n", nil, true, 0},
+		{"", errors.New("exit status 113"), false, 0},
+	} {
+		u := User{UID: 501, Run: func(context.Context, string, ...string) (string, error) { return c.out, c.err }}
+		if loaded, pid := u.Job(t.Context()); loaded != c.loaded || pid != c.pid || u.Loaded(t.Context()) != c.loaded {
+			t.Errorf("%q: %v, %d", c.out, loaded, pid)
+		}
+	}
+}
+
 // The options that are only flags or variables of the service are missing in the config.json of the app. No text has a value.
 func TestOptionsDiffFile(t *testing.T) {
 	home := t.TempDir()
