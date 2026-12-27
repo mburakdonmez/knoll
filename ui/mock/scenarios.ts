@@ -29,6 +29,8 @@ export const SCENARIOS: Record<string, string> = {
   'create-no-release': 'Like create, but the release has no images: only Build locally.',
   runtimes: 'Docker runs, no default runtime, Built-in not installed: Recommended on Built-in.',
   settings: 'Onboarded; Docker is the default with ready images.',
+  'relay-host':
+    'Like settings; this machine runs the relay relay.example.org, is in its team Acme without a link, and no profile is signed in there: the note in both forms of New den. After a sign-in as demo@knoll.dev in Profiles, the note names the runner.',
   'link-dens':
     'Like settings; the team Acme has 2 dens on this machine and Home lab has none: Remove on the Profiles page and in Settings → This machine → Shared with.',
   'link-dens-unknown': 'Like link-dens, but the runner is off: the number of dens is not known.',
@@ -105,6 +107,7 @@ export function applyScenario(
     image_update_mode: name === 'update-off' ? 'off' : 'ask',
     image_source: 'release',
     runner_enabled: true,
+    relay_host: name === 'relay-host',
   }
   patchSettings(settings)
   studio.settings = { image_update_mode: settings.image_update_mode!, image_source: 'release' }

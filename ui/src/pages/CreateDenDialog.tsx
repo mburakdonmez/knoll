@@ -121,14 +121,20 @@ function runnerChoices(nodes: NodeSummary[]): NodeSummary[] {
   return nodes.filter((n) => can(n.allowed, 'create')).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
 }
 
+/** The group of a node in the runner select. */
+function groupLabel(n: NodeSummary): string {
+  const p = nodePlace(n)
+  return p.detail ? `${p.label} · ${p.detail}` : p.label
+}
+
 /** Runner groups for the select: this machine, then one per team. */
 function runnerGroups(runners: NodeSummary[]) {
   const groups = new Map<string, { label: string; nodes: NodeSummary[] }>()
   for (const n of runners) {
-    const p = nodePlace(n)
-    const g = groups.get(p.key) ?? { label: p.detail ? `${p.label} · ${p.detail}` : p.label, nodes: [] }
+    const { key } = nodePlace(n)
+    const g = groups.get(key) ?? { label: groupLabel(n), nodes: [] }
     g.nodes.push(n)
-    groups.set(p.key, g)
+    groups.set(key, g)
   }
   return [...groups.values()]
 }
@@ -293,6 +299,7 @@ function CreateForm({ nodes, initialRef, onClose, onCreated }: Omit<Props, 'open
         onChoose={chooseRunner}
         onClose={onClose}
       />
+      {runner?.via === 'local' && <LocalDenNote runner={runner} runners={runners} />}
 
       <fieldset className="field">
         <legend className="label">Kind</legend>
@@ -622,29 +629,39 @@ function RunnerField({ runners, runner, noRuntime, onChoose, onClose }: RunnerFi
 
 type ImportPhase = 'idle' | 'upload' | 'create'
 
-/** For an import into this machine when it has team links: the den is local. Says how to get it into a team. */
-function LocalImportNote({ runner, runners }: { runner: NodeSummary; runners: NodeSummary[] }) {
+/** A team that this machine is in: through a link, or on the relay in the process of its hub. */
+type LinkedTeam = Pick<NodeLink, 'relay_url' | 'team_id' | 'team_name' | 'connected'>
+
+/** A relay in the note. Plain http shows its scheme: the sign-in form needs it. */
+const relayName = (url: string) => (/^http:/i.test(url) ? `http://${relayHost(url)}` : relayHost(url))
+
+/** For a new den on this machine when it is in a team: the den is local. Says how to get it into a team. */
+function LocalDenNote({ runner, runners }: { runner: NodeSummary; runners: NodeSummary[] }) {
   const { client } = useApp()
-  // A link from an old config can have no team until its relay answers.
-  const links = (usePoll((signal) => client.links(signal), 0, 'import-links').data ?? []).filter((l) => l.team_id)
+  const list = usePoll((signal) => client.linkList(signal), 0, 'local-den-links').data
+  const host = list?.host
+  const links: LinkedTeam[] = [
+    // This machine is always connected to the relay in the process of its hub.
+    ...(host ? [{ ...host, connected: true }] : []),
+    // A link from an old config can have no team until its relay answers.
+    ...(list?.links ?? []).filter((l) => l.team_id && l.team_id !== host?.team_id),
+  ]
   if (links.length === 0) return null
   const teamRunners = runners.filter((n) => links.some((l) => l.team_id === n.team_id))
   const selves = teamRunners.filter((n) => n.via === 'self')
   const inTeam = selves.find((n) => n.online) ?? teamRunners.find((n) => n.online)
-  const isOffline = (l: NodeLink) => !l.connected || selves.some((n) => n.team_id === l.team_id)
-  const names = (list: NodeLink[], word: string) =>
-    list.map((l) => `${l.team_name || l.team_id} on ${relayHost(l.relay_url)}`).join(word)
+  const isOffline = (l: LinkedTeam) => l.team_id !== host?.team_id && (!l.connected || selves.some((n) => n.team_id === l.team_id))
+  const names = (list: LinkedTeam[], word: string) =>
+    list.map((l) => `${l.team_name || l.team_id} on ${relayName(l.relay_url)}`).join(word)
   const offline = names(links.filter(isOffline), ' and ')
   const online = names(links.filter((l) => !isOffline(l)), ' or ')
-  // Two links can be to one team: name one, a connected one first.
-  const chosen = links.filter((l) => l.team_id === inTeam?.team_id).sort((a, b) => Number(b.connected) - Number(a.connected))
   return (
-    <div className="callout small" role="note" data-testid="import-local">
+    <div className="callout small" role="note" data-testid="local-den">
       <span>
         This den is local: it is in no team, and team secrets cannot attach to it.{' '}
         {inTeam ? (
           <>
-            To make it in a team, choose {inTeam.name} under {names(chosen.slice(0, 1), '')} in the Runner list.
+            To make it in a team, choose {inTeam.name} under {groupLabel(inTeam)} in the Runner list.
           </>
         ) : (
           <>
@@ -748,7 +765,7 @@ function ImportForm({ nodes, initialRef, onClose, onCreated, onBusy }: Omit<Prop
         </p>
       )}
       {/* A link in the note leaves the page, which stops an import that runs. */}
-      {runner?.via === 'local' && !busy && <LocalImportNote runner={runner} runners={runners} />}
+      {runner?.via === 'local' && !busy && <LocalDenNote runner={runner} runners={runners} />}
 
       <label className="field">
         <span className="label">Archive</span>
