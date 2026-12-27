@@ -26,7 +26,7 @@ The apps are not signed yet. On macOS, Gatekeeper can say that Knoll is damaged 
 ## What the app does
 
 - It starts the Knoll server in its own process, with the same settings as `knoll serve`.
-- If `knoll serve` already runs with the same `~/.knoll`, the app uses that server. On quit, it does not stop that server.
+- If `knoll serve` already runs with the same `~/.knoll`, the app uses that server, also when its version is older. On quit, it does not stop that server. All functions of the window work, for example **Pop out**, **Sync clipboard** and the save dialogs. The window then has its own address: `127.0.0.1` with the port of the server + 1 (`7778` by default), or a free port when that one is taken. This address ends when you quit the app. So a **This machine** proxy URL that you make in the window stops then too. To make one that stays, open the UI of `knoll serve` in a browser (`knoll ui --open`).
 - It opens the UI. On the first start, the UI shows the setup flow: choose a runtime, connect to relays, done.
 - It adds a tray icon (the menu bar on macOS). The tray menu shows the profiles, the relay host status, the teams this machine is shared with (select one, or **Share this machine with a team…**, to open Settings → This machine), the runtime status, **Update to vX…** (when a new version is available), **Check for updates…**, **Open logs folder** and **Quit Knoll**.
 - Only one copy runs. A second start shows the window of the first copy. A second start with `--background` does not show it.
@@ -82,7 +82,7 @@ Turn on **Settings → Start at login → Start Knoll when you log in**, or run 
 - If you turn Knoll off in **Task Manager → Startup apps** (Windows) or in the startup apps of your Linux desktop, Settings tells you so. The app does not turn it back on.
 - When you turn the setting off, the app removes its entry. The Windows uninstaller also removes it. On Linux, the entry has `TryExec`, so a removed app does not start.
 - The app checks its entry at each start. An AppImage that you moved gets a new entry.
-- `knoll serve` alone does not apply this setting: Settings shows the switch disabled, with "Only the desktop app can start at login." For a headless `knoll serve` service, use `install.sh --service`.
+- `knoll serve` without the app does not apply this setting: Settings in a browser shows the switch disabled, with "Only the desktop app can start at login." In the window of the app the switch works, also when the app uses a `knoll serve` that already runs. For a headless `knoll serve` service, use `install.sh --service`.
 
 ## Notch view (macOS)
 

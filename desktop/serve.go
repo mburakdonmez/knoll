@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"net/http"
 
 	"github.com/mburakdonmez/knoll/desktop/internal/launch"
 	"github.com/mburakdonmez/knoll/internal/server"
@@ -26,14 +25,11 @@ func loadConfig() (config, error) {
 	return cfg, err
 }
 
-// startServer starts the Knoll server in this process with the desktop's
-// own local endpoints and updater. When that fails because `knoll serve`
-// already runs with the same home, it attaches to that server instead; stop
-// is nil then. stop is Server.Quit: it also installs an update that auto mode downloaded; settingsChanged runs after each settings change.
-// hubStuck runs when the self-check finds the local listener of the in-process server stuck.
-func startServer(ctx context.Context, cfg config, handlers map[string]http.Handler, updates *update.Config, settingsChanged func(),
+// startServer starts the Knoll server in this process. stop is Server.Quit: it also installs a downloaded update.
+// When `knoll serve` already runs with the same home, hub is a front of that server (launch.ServeFront), and stop is nil.
+func startServer(ctx context.Context, cfg config, windows launch.WindowHandlers, updates *update.Config, settingsChanged func(),
 	hubStuck func(*server.Server, string)) (hub *launch.Hub, stop func() error, err error) {
-	cfg.ExtraHandlers = handlers
+	cfg.ExtraHandlers = windows.Routes()
 	cfg.Updates = updates
 	cfg.SettingsChanged = settingsChanged
 	cfg.HubStuck = hubStuck
@@ -41,11 +37,12 @@ func startServer(ctx context.Context, cfg config, handlers map[string]http.Handl
 	if err == nil {
 		return launch.NewHub(srv.LocalURL(), srv.LocalToken()), srv.Quit, nil
 	}
-	hub, attachErr := launch.Attach(ctx, cfg.Home, cfg.Listen)
+	running, attachErr := launch.Attach(ctx, cfg.Home, cfg.Listen)
 	if attachErr != nil {
 		slog.Info("no running Knoll server to attach to", "err", attachErr)
 		return nil, nil, err
 	}
-	slog.Warn("server did not start; using the Knoll server that already runs", "url", hub.Base(), "start_err", err)
-	return hub, nil, nil
+	slog.Warn("server did not start; using the Knoll server that already runs", "url", running.Base(), "start_err", err)
+	hub, err = launch.ServeFront(ctx, running, windows)
+	return hub, nil, err
 }

@@ -5,8 +5,9 @@ The desktop app runs the Knoll server inside its own process and shows the local
 ## What it does
 
 - Starts the server with `server.ConfigFromEnv()` and `server.Start(ctx, cfg)`. The same environment variables and `$KNOLL_HOME/config.json` apply as for `knoll serve`.
-- If the server cannot start because `knoll serve` already runs with the same `KNOLL_HOME`, the app attaches to that server. It uses `$KNOLL_HOME/local-token` and does not stop that server on quit.
-- Opens `LocalURL()/?shell=desktop&os=<goos>#token=<LocalToken()>`. The UI handles onboarding and the "no runtime" state. The app shows no dialog at start.
+- If the server cannot start because `knoll serve` already runs with the same `KNOLL_HOME`, the app attaches to that server. It uses `$KNOLL_HOME/local-token` and does not stop that server on quit. That server does not have the `/api/v1/desktop/` endpoints, so the app opens a front (`launch.ServeFront`): a listener on `127.0.0.1`, on the port of the server + 1 or a free one. The front serves these endpoints and passes everything else to the server. All windows and `launch.Hub` use the front.
+- The endpoints of the window are the fields of `launch.WindowHandlers`, and `Routes` is their only table. The in-process server and the front both use it.
+- Opens `LocalURL()/?shell=desktop&os=<goos>#token=<LocalToken()>`, or the same page of the front. The UI handles onboarding and the "no runtime" state. The app shows no dialog at start.
 - Tray menu: Open Knoll, the profiles (a check mark on the current one, a click makes it current), Add profile… (opens `/profiles?add=1`), relay host status, one line per node link (connected or the error), runtime status, Open logs folder, Quit Knoll. The menu refreshes every 5 s.
 - Single instance: a second launch shows the window of the first one.
 - Closing the window keeps the app in the tray on macOS and Windows. On Linux it quits, because not every Linux desktop shows tray icons.
@@ -41,7 +42,7 @@ Every package ships `knoll` built with the same version: `Knoll.app/Contents/Res
 | Windows | Copies `knoll.exe` to `%LOCALAPPDATA%\Knoll\bin` with the marker file `knoll-desktop.json` next to it, and adds that directory to the user PATH (`HKCU\Environment`, then `WM_SETTINGCHANGE`). | Removes the copy and the marker, and the PATH entry when the app added it. |
 
 - The app never replaces a `knoll` it did not install: a regular file, or a symlink that does not point into a `Knoll*.app` or the app's copy (macOS, Linux), or a `knoll.exe` without the marker (Windows). It reports a conflict instead.
-- `GET /api/v1/desktop/cli` (local listener, local token, only while the app runs the server) applies the setting and returns `{"enabled","state","path","target","path_note","message"}`; `state` is `installed`, `removed`, `conflict`, `unsupported`, `error` or `pending`. The Settings page shows it next to the toggle.
+- `GET /api/v1/desktop/cli` (local token, in the server of the app or in its front) applies the setting and returns `{"enabled","state","path","target","path_note","message"}`; `state` is `installed`, `removed`, `conflict`, `unsupported`, `error` or `pending`. The Settings page shows it next to the toggle.
 - `knoll-desktop --remove-cli` removes what the app installed and exits. The Windows uninstaller runs it.
 
 ### Start at login
