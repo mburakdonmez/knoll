@@ -84,6 +84,14 @@ Turn on **Settings → Start at login → Start Knoll when you log in**, or run 
 - The app checks its entry at each start. An AppImage that you moved gets a new entry.
 - `knoll serve` without the app does not apply this setting: Settings in a browser shows the switch disabled, with "Only the desktop app can start at login." In the window of the app the switch works, also when the app uses a `knoll serve` that already runs. For a headless `knoll serve` service, use `install.sh --service`.
 
+## Run a relay in the app
+
+Turn on **Settings → Host a relay → Run a relay in this process**. The same card has the listener, the public URL, the trusted proxy and the routes URL. See [Relay](relay.md).
+
+- **Quit:** when you quit an app that runs a relay, it asks "Quit Knoll and stop the relay?". All nodes and people of the relay lose their connection until Knoll runs again, and the dens keep running. The app does not ask at a logout, restart or shutdown of the machine, at a signal, and when an update restarts it. An app that uses the server of a `knoll serve` does not ask, because that server continues to run.
+- **Crash:** while the app runs a relay, a small second Knoll process watches it. When the app ends without a quit, this process starts it again in the background. When the app ran for less than 60 seconds, the process waits until 60 seconds after its start. A **Force Quit** also counts as a crash: to stop Knoll, use **Quit Knoll**. The log says "the app ended without a quit".
+- **Updates:** the app does not install an update on its own. The relay operator starts it with **Upgrade relay**. See [Updates](updates.md#how-each-installation-updates).
+
 ## Notch view (macOS)
 
 The notch view shows your running dens at the MacBook notch, on all your nodes.

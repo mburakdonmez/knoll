@@ -8,6 +8,8 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 - **Settings**, **Host a relay** has fields for the listener, the public URL, the trusted proxy and the routes URL of the relay in this process. **Save** starts the relay again. `PUT /api/v1/settings` takes `public_url`, `routes_url` and `trusted_proxy`.
 - `config.json` takes `trusted_proxy` and `plans` (`on` or `off`). `docs/relay.md`, "Options in config.json", lists each option of a relay with its flag, its environment variable and its key.
+- The desktop app asks "Quit Knoll and stop the relay?" when you quit it while it runs a relay. It does not ask at a logout, restart or shutdown, at a signal, or when an update restarts it.
+- The desktop app starts again after a crash while it runs a relay, at most one time a minute. A **Force Quit** counts as a crash. See `docs/desktop-app.md`, "Run a relay in the app".
 
 ### Fixed
 

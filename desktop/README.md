@@ -11,6 +11,8 @@ The desktop app runs the Knoll server inside its own process and shows the local
 - Tray menu: Open Knoll, the profiles (a check mark on the current one, a click makes it current), Add profile… (opens `/profiles?add=1`), relay host status, one line per node link (connected or the error), runtime status, Open logs folder, Quit Knoll. The menu refreshes every 5 s.
 - Single instance: a second launch shows the window of the first one.
 - Closing the window keeps the app in the tray on macOS and Windows. On Linux it quits, because not every Linux desktop shows tray icons.
+- While the server in this app runs a relay, a quit of the user asks first (`launch.Quit` has the rule). `ShouldQuit` returns false, a dialog opens, and its **Quit** button quits without a question. A logout does not ask: on macOS, the quit event then has a reason (`internal/session`), and Windows sends `WM_ENDSESSION`.
+- While the server in this app runs a relay, the app keeps a crash watcher (`launch.Watcher`): the same executable with `--watch-app`. The app holds its stdin. `stop` on it is a wanted end. When the pipe closes without it, the watcher waits for the end of the app and starts it again with the command of `selfRelaunch`, at most one time a minute. The watcher sends no signal.
 - Quit (tray, Cmd+Q, SIGINT, SIGTERM) stops the server cleanly. If the toolkit does not quit within 3 s (AppKit refuses while a dialog sheet is open), the app stops the server and exits by itself.
 - Logs: `$KNOLL_HOME/logs/desktop.log`. The file moves to `desktop.log.1` at 10 MiB.
 

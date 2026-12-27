@@ -194,11 +194,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		if uc.Version == "" {
 			uc.Version = buildinfo.Version
 		}
-		uc.RelayHost = func() bool {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			return s.cfg.RelayHost
-		}
+		uc.RelayHost = s.RelayHost
 		s.updates = update.New(uc)
 		s.releases = &hubReleases{home: cfg.Home, newSource: uc.NewSource, log: slog.Default().With("component", "releases")}
 		if s.releases.newSource == nil {
@@ -263,6 +259,13 @@ func (s *Server) LocalURL() string { return s.localURL }
 
 // LocalToken is the bearer token of the local listener.
 func (s *Server) LocalToken() string { return s.token }
+
+// RelayHost reports whether this process hosts a relay, also while the relay starts again.
+func (s *Server) RelayHost() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.RelayHost
+}
 
 // RelayAddr is the address of the relay listener, "" when no relay runs.
 func (s *Server) RelayAddr() string {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mburakdonmez/knoll/desktop/internal/autostart"
+	"github.com/mburakdonmez/knoll/desktop/internal/launch"
 	"github.com/mburakdonmez/knoll/internal/server"
 	"github.com/mburakdonmez/knoll/internal/update"
 )
@@ -35,6 +36,64 @@ func (d *desktop) hubStuck(_ *server.Server, dump string) {
 	case <-time.After(hubStuckExitWait):
 	}
 	os.Exit(1)
+}
+
+// runWatcher is this executable as the crash watcher of the app that started it (launch.Watcher).
+func runWatcher() int {
+	err := launch.RunWatcher(os.Stdin, launch.WatchSys{Now: time.Now, Sleep: time.Sleep, WaitPID: update.WaitPID, Start: func(l update.Launch) error {
+		_, err := update.StartDetached(l)
+		logWatcher(err)
+		return err
+	}})
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
+// logWatcher writes the result of a start after a crash into the log of the app.
+func logWatcher(err error) {
+	home, herr := server.HomeFromEnv()
+	if herr != nil {
+		return
+	}
+	f, ferr := launch.OpenLog(home)
+	if ferr != nil {
+		return
+	}
+	defer f.Close()
+	log := slog.New(slog.NewTextHandler(f, nil))
+	if err != nil {
+		log.Error("the app ended without a quit, and it cannot start again", "err", err)
+		return
+	}
+	log.Warn("the app ended without a quit: starting it again")
+}
+
+// newWatcher is nil when the app cannot find its own executable.
+func newWatcher() *launch.Watcher {
+	l, err := selfRelaunch(os.Getpid())
+	if err != nil {
+		slog.Warn("no start after a crash: cannot find this app", "err", err)
+		return nil
+	}
+	return &launch.Watcher{Args: []string{launch.WatchFlag}, Order: launch.WatchOrder{PID: os.Getpid(), Started: time.Now(), Relaunch: l}}
+}
+
+// hostsRelay reports whether the server in this app runs a relay.
+func (d *desktop) hostsRelay() bool {
+	srv := d.srv.Load()
+	return srv != nil && srv.RelayHost()
+}
+
+// syncWatcher keeps the crash watcher while the server in this app runs a relay.
+func (d *desktop) syncWatcher() {
+	if d.watcher == nil {
+		return
+	}
+	if err := d.watcher.Set(d.hostsRelay()); err != nil {
+		slog.Warn("cannot start the crash watcher", "err", err)
+	}
 }
 
 // selfRelaunch is the command that starts this app again in the background

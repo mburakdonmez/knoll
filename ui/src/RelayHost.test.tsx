@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { App } from './App'
 import { LOCAL_TOKEN_KEY } from './api/token'
 import type { Settings } from './api/types'
+import { SHELL_KEY } from './lib/shell'
 import { json, mockFetch } from './test/helpers'
 
 const RELAY: Settings = {
@@ -79,6 +80,12 @@ describe('relay options', () => {
     const c = await card()
     await waitFor(() => expect(within(c).getByText('127.0.0.1:7780')).toBeTruthy())
     expect(within(c).queryByRole('form', { name: 'Relay options' })).toBeNull()
+  })
+
+  it('tells in the desktop app that it starts again after a crash', async () => {
+    sessionStorage.setItem(SHELL_KEY, JSON.stringify({ shell: 'desktop', os: 'darwin' }))
+    settingsPage(RELAY)
+    expect(within(await card()).getByText(/starts again after a crash/)).toBeTruthy()
   })
 
   it('has no form while the relay is off', async () => {

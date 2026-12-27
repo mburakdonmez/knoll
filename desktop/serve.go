@@ -25,17 +25,17 @@ func loadConfig() (config, error) {
 	return cfg, err
 }
 
-// startServer starts the Knoll server in this process. stop is Server.Quit: it also installs a downloaded update.
-// When `knoll serve` already runs with the same home, hub is a front of that server (launch.ServeFront), and stop is nil.
+// startServer starts the Knoll server srv in this process.
+// When `knoll serve` already runs with the same home, hub is a front of that server (launch.ServeFront), and srv is nil.
 func startServer(ctx context.Context, cfg config, windows launch.WindowHandlers, updates *update.Config, settingsChanged func(),
-	hubStuck func(*server.Server, string)) (hub *launch.Hub, stop func() error, err error) {
+	hubStuck func(*server.Server, string)) (hub *launch.Hub, srv *server.Server, err error) {
 	cfg.ExtraHandlers = windows.Routes()
 	cfg.Updates = updates
 	cfg.SettingsChanged = settingsChanged
 	cfg.HubStuck = hubStuck
-	srv, err := server.Start(ctx, cfg)
+	srv, err = server.Start(ctx, cfg)
 	if err == nil {
-		return launch.NewHub(srv.LocalURL(), srv.LocalToken()), srv.Quit, nil
+		return launch.NewHub(srv.LocalURL(), srv.LocalToken()), srv, nil
 	}
 	running, attachErr := launch.Attach(ctx, cfg.Home, cfg.Listen)
 	if attachErr != nil {
