@@ -65,7 +65,10 @@ jobs:
           bun run build
       # THIRD_PARTY_LICENSES and NOTICE match the Go modules and npm packages of the programs.
       - run: scripts/third-party-licenses.sh --check
+      # TestSecretsDocker makes its image from the programs of the runner: Docker Hub limits the pulls.
       - run: go test ./...
+        env:
+          KNOLL_TEST_SECRETS_IMAGE: machine
 
   # The desktop PATH logic has a Windows-only registry layer (scratch key, never the real user PATH).
   desktop-windows:
