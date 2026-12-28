@@ -427,16 +427,15 @@ func (d *desktop) start(cfg config, cfgErr error) {
 	}
 	slog.Info("update method", "method", plan.Method, "kind", plan.Kind, "target", plan.Target, "detail", plan.Detail)
 	cfg.AgentCommand = d.agentCommand
-	hub, stop, err := startServer(d.ctx, cfg, map[string]http.Handler{
-		"GET /api/v1/desktop/cli":                           d.cliHandler(),
-		"GET /api/v1/desktop/start-at-login":                d.loginHandler(),
-		"POST /api/v1/desktop/start-at-login/open-settings": d.openLoginItemsHandler(),
-		"POST /api/v1/desktop/open-url":                     d.openURLHandler(),
-		"POST /api/v1/desktop/save-dialog":                  d.saveDialogHandler(),
-		"POST /api/v1/desktop/screen-window":                d.screenWindowHandler(),
-		"POST /api/v1/desktop/screen-window/close":          d.closeScreenWindowHandler(),
-		"GET /api/v1/desktop/clipboard":                     d.clipboardHandler(),
-		"PUT /api/v1/desktop/clipboard":                     d.clipboardHandler(),
+	hub, stop, err := startServer(d.ctx, cfg, launch.WindowHandlers{
+		CLI:               d.cliHandler(),
+		StartAtLogin:      d.loginHandler(),
+		OpenLoginItems:    d.openLoginItemsHandler(),
+		OpenURL:           d.openURLHandler(),
+		SaveDialog:        d.saveDialogHandler(),
+		ScreenWindow:      d.screenWindowHandler(),
+		CloseScreenWindow: d.closeScreenWindowHandler(),
+		Clipboard:         d.clipboardHandler(),
 	}, &update.Config{Plan: plan, Desktop: true, Args: relaunchArgs(), Quit: d.quit, UpdaterExe: clipath.Bundled()}, d.wake, d.hubStuck)
 	if err != nil {
 		d.fail("Knoll cannot start its server", err)
@@ -578,7 +577,7 @@ func (d *desktop) syncCLI(installCLI *bool) clipath.Status {
 	return st
 }
 
-// cliHandler serves GET /api/v1/desktop/cli on the local listener. It applies
+// cliHandler serves GET /api/v1/desktop/cli. It applies
 // install_cli first, so the answer right after a settings change is current.
 func (d *desktop) cliHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

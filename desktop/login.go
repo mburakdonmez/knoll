@@ -65,8 +65,8 @@ func (d *desktop) applyLogin(v *bool, apply func(*autostart.Manager, bool) autos
 	return st
 }
 
-// loginHandler serves GET /api/v1/desktop/start-at-login on the local
-// listener. It applies start_at_login first, so the answer is current.
+// loginHandler serves GET /api/v1/desktop/start-at-login. It applies
+// start_at_login first, so the answer is current.
 func (d *desktop) loginHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := autostart.Status{State: autostart.StatePending, Message: "Knoll is still starting."}
