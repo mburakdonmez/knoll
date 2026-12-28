@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FakeAudio, FakeAudioContext, FakeSocket, lastContext, lastSocket, SinkAudioContext, stubDevices, stubElementSound, stubSound } from '../test/sound'
+import { FakeAudio, FakeAudioContext, FakeSocket, lastContext, lastSocket, SinkAudioContext, stubActivation, stubDevices, stubElementSound, stubSound } from '../test/sound'
 import { loadSoundPrefs, outputDevices, pcmDecoder, Player, saveSoundPrefs, Speaker, type OutputDevice, type OutputState, type SpeakerState } from './speaker'
 
 const FRAME = 960
@@ -33,13 +33,13 @@ describe('Player', () => {
   })
 
   it('takes a larger buffer after each gap, at most 200 ms, and a smaller one after a calm minute', () => {
-    const { ctx, p, ahead } = player()
+    const { ctx, p } = player()
     p.push(frame(), true)
     const seen: number[] = []
     for (let i = 0; i < 6; i++) {
       ctx.currentTime += 1
       p.push(frame(), false)
-      seen.push(Math.round((ahead() - 0.02) * 1000))
+      seen.push(Math.round(p.target * 1000))
     }
     expect(seen).toEqual([100, 140, 180, 200, 200, 200])
     ctx.currentTime += 30
@@ -48,6 +48,30 @@ describe('Player', () => {
     ctx.currentTime += 61
     p.push(frame(), true)
     expect(p.target).toBeCloseTo(0.16)
+  })
+
+  it.each([
+    [1, 'and the next frames come at once', true],
+    [1, 'and all later frames too', false],
+    [113, 'and the next frames come at once', true],
+  ])('makes a short hole when a frame comes %i ms too late %s', (late, _, burst) => {
+    const { ctx, p, ahead, breaks } = player()
+    const pause = 0.06 + late / 1000
+    for (let i = 0; i < 1500; i++) {
+      const at = 1 + i * 0.02
+      const held = 1 + 500 * 0.02 + pause
+      ctx.currentTime = i < 500 ? at : burst ? Math.max(at, held) : at + pause
+      p.push(frame(), i === 0)
+    }
+    const l = ctx.planned
+    const hole = Math.max(...l.map((x, i) => (i ? x.at - l[i - 1].at - l[i - 1].samples / 48000 : 0)))
+    expect(hole).toBeLessThan((late + 21) / 1000)
+    expect(breaks()).toBe(1)
+    expect(l).toHaveLength(1500) // no sound is dropped
+    // The larger buffer against the next pause is there again, and the delay did not grow more than that.
+    expect(ahead() - 0.02).toBeGreaterThan(p.target - 0.025)
+    expect(ahead() - 0.02).toBeLessThan(Math.max(p.target + 0.025, pause + 0.025))
+    expect(Math.abs(p.speed - 1)).toBeLessThan(0.002)
   })
 
   it('drops the sound that comes late in one burst, then plays the new sound with a short delay', () => {
@@ -215,7 +239,7 @@ describe('Speaker', () => {
     expect(ctx.planned[1].at).toBeCloseTo(10.06, 4)
     ctx.currentTime = 20
     s.audio(40, 19000) // both jump: the node dropped sound
-    expect(ctx.planned[2].at).toBeCloseTo(20.1, 4)
+    expect(ctx.planned[2].at).toBeCloseTo(20.02, 4)
   })
 
   it('connects again after 5 s without a message, for example after a suspend', async () => {
@@ -336,6 +360,46 @@ describe('Speaker', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(state()).toEqual({ kind: 'blocked' })
     expect(lastSocket().closed).toBe(true)
+  })
+
+  it('says "blocked" only when the audio does not start 4 s after a click', async () => {
+    FakeAudioContext.start = 'suspended'
+    FakeAudioContext.mayResume = false
+    stubActivation(true) // the click that turned the sound on
+    await listen()
+    await vi.advanceTimersByTimeAsync(2000)
+    lastContext().setState('running') // Firefox needs this long
+    await settle()
+    lastSocket().header()
+    expect(states.map((x) => x.kind)).not.toContain('blocked')
+
+    lastContext().setState('suspended')
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(state()).toEqual({ kind: 'on' })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(state()).toEqual({ kind: 'blocked' })
+  })
+
+  it('says "connecting" after the first click on the page, while the audio starts', async () => {
+    FakeAudioContext.start = 'suspended'
+    FakeAudioContext.mayResume = false
+    stubActivation(false)
+    await listen()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(state()).toEqual({ kind: 'blocked' })
+    document.dispatchEvent(new Event('keydown')) // for example Escape, which permits nothing
+    await vi.advanceTimersByTimeAsync(10)
+    expect(state()).toEqual({ kind: 'blocked' })
+    stubActivation(true)
+    document.dispatchEvent(new Event('pointerdown'))
+    expect(state()).toEqual({ kind: 'blocked' }) // the click still finds what the user saw
+    await vi.advanceTimersByTimeAsync(1)
+    expect(state()).toEqual({ kind: 'connecting' })
+    await vi.advanceTimersByTimeAsync(2000)
+    lastContext().setState('running')
+    await settle()
+    lastSocket().header()
+    expect(states.map((x) => x.kind)).toEqual(['connecting', 'blocked', 'connecting', 'connecting', 'on'])
   })
 
   it('leaves nothing open after close', async () => {

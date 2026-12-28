@@ -10,6 +10,8 @@ export const RATE = 48_000
 const TARGET_MIN = 0.06
 const TARGET_MAX = 0.2
 const TARGET_STEP = 0.04
+/** The buffer after a gap. The frames that were late follow at once, and the slower speed fills the rest up to the target. */
+const RESTART = 0.02
 /** Sound above the target plus this is dropped, down to the target: the delay never grows. */
 const SLACK = 0.1
 /** The target shrinks by one step after this time without a gap. */
@@ -101,14 +103,15 @@ export class Player {
     const ahead = this.next - now
     // The den says what is silence, so a full buffer drops the sound also then.
     if (ahead <= 0 || (fresh && ahead < this.target)) {
-      if (this.next > 0 && !fresh) {
+      const gap = this.next > 0 && !fresh
+      if (gap) {
         this.target = Math.min(TARGET_MAX, this.target + TARGET_STEP)
         this.lastGap = now
       } else if (now - this.lastGap > CALM) {
         this.target = Math.max(TARGET_MIN, this.target - TARGET_STEP)
       }
       this.dropping = false
-      this.next = Math.ceil((now + this.target) * RATE) / RATE
+      this.next = Math.ceil((now + (gap ? RESTART : this.target)) * RATE) / RATE
       this.level = this.target
     } else if (ahead > this.target + SLACK) {
       this.dropping = true
@@ -229,6 +232,8 @@ const NO_ANSWER_MS = 60_000
 const NO_ANSWER_MAX_MS = 300_000
 /** The browser blocks the sound when its audio does not run for this long. */
 const BLOCKED_MS = 1000
+/** The same after a click or a key on the page: then the browser permits the sound, but Firefox needs up to 2 s to start. */
+const SLOW_START_MS = 4000
 
 /** An output device of this computer. */
 export interface OutputDevice {
@@ -238,6 +243,9 @@ export interface OutputDevice {
 
 // setSinkId of an AudioContext is not in the DOM types yet.
 type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void> }
+
+/** Whether a click or a key came since the page load. Undefined: the browser does not tell. */
+const clicked = () => (navigator.userActivation as UserActivation | undefined)?.hasBeenActive
 
 /** False when this browser only follows the output of the system. */
 export const canSelectOutput = () =>
@@ -343,6 +351,8 @@ export class Speaker {
   /** Nothing connects before the browser plays. */
   private blocked = true
   private blockedTimer?: number
+  /** The last state was 'blocked'. */
+  private told = false
   /** The last time that the program started the audio again. */
   private woke = -Infinity
   private closed = false
@@ -435,6 +445,18 @@ export class Speaker {
 
   /** The sound starts only when the browser permits it. A click permits it. */
   readonly resume = () => {
+    this.wake()
+    if (!this.told || clicked() === false) return
+    // After the event: a click on the control must still find the state that the user saw.
+    window.clearTimeout(this.blockedTimer)
+    this.blockedTimer = window.setTimeout(() => {
+      this.told = false
+      this.opts.onState({ kind: 'connecting' })
+      this.follow()
+    })
+  }
+
+  private wake() {
     if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => {})
   }
 
@@ -454,20 +476,21 @@ export class Speaker {
     const wake = !this.switching && Date.now() - this.woke >= BLOCKED_MS
     if (wake) {
       this.woke = Date.now()
-      this.resume()
+      this.wake()
     }
     this.blockedTimer = window.setTimeout(() => {
       // Only a start that did not help says that the browser blocks the sound.
       if (this.switching || !wake) return this.follow()
-      this.blocked = true
+      this.blocked = this.told = true
       this.hangUp?.()
       window.clearTimeout(this.retry)
       this.opts.onState({ kind: 'blocked' })
-    }, BLOCKED_MS)
+    }, wake && clicked() ? SLOW_START_MS : BLOCKED_MS)
   }
 
   private start() {
     window.clearTimeout(this.retry)
+    this.told = false
     this.opts.onState({ kind: 'connecting' })
     this.connect()
   }
@@ -608,7 +631,7 @@ export class Speaker {
     if (!device || output !== 'ok') await this.sendTo('').catch(() => {})
     if (this.closed) return
     // Chrome does not start the audio again after a device that failed or that it refused.
-    if (!this.blocked) this.resume()
+    if (!this.blocked) this.wake()
     this.output = output
     this.opts.onOutput(output)
   }

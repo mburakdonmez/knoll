@@ -128,6 +128,21 @@ describe('SoundControl', () => {
     expect(lastSocket().closed).toBe(false)
   })
 
+  it('shows that it connects while the audio of the browser starts slowly after a click, and stays on', async () => {
+    localStorage.setItem('knoll.sound', '{"on":true}')
+    FakeAudioContext.start = 'suspended'
+    FakeAudioContext.mayResume = false
+    renderControl()
+    const click = await screen.findByRole('button', { name: 'Click to hear' }, { timeout: 2000 })
+    fireEvent.pointerDown(click)
+    await waitFor(() => expect(click.textContent).toContain('Sound…')) // the button is still down
+    fireEvent.click(click)
+    expect(click.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText('Connecting to the sound…')).toBeTruthy()
+    act(() => lastContext().setState('running'))
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1))
+  })
+
   it('names the version that an old node or an old relay needs, and does not connect', async () => {
     localStorage.setItem('knoll.sound', '{"on":true}')
     const { unmount } = renderControl({ n: { ...node, version: '0.3.2', api_features: ['fs'] } })

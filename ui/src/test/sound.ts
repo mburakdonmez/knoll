@@ -120,6 +120,11 @@ export class FakeAudio {
   }
 }
 
+/** Tells whether a click or a key came since the page load. jsdom has no userActivation. */
+export function stubActivation(hasBeenActive: boolean) {
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as object, { userActivation: { hasBeenActive } }))
+}
+
 export class FakeSocket {
   static all: FakeSocket[] = []
   /** The node takes each new connection. False: the line is down, or the test opens it. */
