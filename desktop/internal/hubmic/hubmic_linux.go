@@ -13,8 +13,9 @@ static _Atomic(const char *) knoll_hub;
 
 static void knoll_allow(const char *hub) { atomic_store(&knoll_hub, hub); }
 
-// The address can be the one of the next page while it loads, or of a page in a sandbox. WebKit refuses the microphone by
-// itself when the page that asks has another origin than this address.
+// The address of the view is also the one of the next page while that page loads, and the one of a page in a sandbox.
+// These pages do not get here: WebKit asks only when this address has the origin of the page that wants the microphone,
+// and refuses by itself otherwise (decidePolicyForUserMediaPermissionRequest in UserMediaPermissionRequestManagerProxy.cpp).
 static gboolean knoll_of_hub(WebKitWebView *view) {
 	const char *hub = atomic_load(&knoll_hub), *uri = webkit_web_view_get_uri(view);
 	if (hub == NULL || uri == NULL) return FALSE;
