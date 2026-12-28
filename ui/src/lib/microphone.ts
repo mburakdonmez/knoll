@@ -20,6 +20,8 @@ export type MicrophoneEnd =
   | 'busy'
   /** The selected device is not connected. */
   | 'gone'
+  /** The browser does not know the id of the selected device, but a device with the same name is connected. */
+  | 'unclear'
   /** The browser opened another device than the selected one. */
   | 'other'
   /** The browser does not say which device is the system default. */
@@ -63,6 +65,8 @@ const FRAME_MS = 20
 const IN_FLIGHT = 25
 /** The capture gives sound each 10 ms, and a timer runs before it. After a longer gap, the computer slept. */
 const ASLEEP_MS = 3000
+/** The time between two calls of onWatch. */
+const WATCH_MS = 5000
 
 const CLEAN = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
 
@@ -73,9 +77,6 @@ const stop = (stream: MediaStream) => stream.getTracks().forEach((t) => t.stop()
 /** Chrome also lists the system default under these ids. */
 const DEFAULTS = ['default', 'communications']
 
-/** The pages (their navigator.mediaDevices) whose browser gave no names of microphones before its permission. */
-const unnamed = new WeakSet<MediaDevices>()
-
 /**
  * The microphones with a name, and the one that is the system default. Empty before the browser may give the names. none:
  * this computer has no microphone.
@@ -84,7 +85,6 @@ async function inputs(): Promise<{ list: Device[]; standard?: Device; none: bool
   const all = ((await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []).filter((d) => d.kind === 'audioinput')
   const named = all.filter((d) => d.label !== '')
   const none = all.length === 0
-  if (!none && named.length === 0) unnamed.add(navigator.mediaDevices)
   const list = named.filter((d) => d.deviceId !== '' && !DEFAULTS.includes(d.deviceId)).map((d) => ({ id: d.deviceId, label: d.label }))
   // Chrome names the default "Default - <name of the device>", and only "Default" on Linux. Firefox and Safari list the
   // default first.
@@ -97,15 +97,6 @@ async function inputs(): Promise<{ list: Device[]; standard?: Device; none: bool
 
 /** The microphones of this computer. Empty without HTTPS, and before the browser may give the names. */
 export const microphones = async () => (await inputs()).list
-
-/**
- * The selected device in list. The id decides. A browser that gives no names before its permission can also give new ids
- * at each page load: only then the name decides, when exactly one device has it.
- */
-export function findMicrophone(list: Device[], device: Device): Device | undefined {
-  const same = list.filter((d) => d.label === device.label)
-  return list.find((d) => d.id === device.id) ?? (unnamed.has(navigator.mediaDevices) && same.length === 1 ? same[0] : undefined)
-}
 
 /** Why this page can never use a microphone; null when it can. */
 export function noMicrophone(): 'insecure' | 'unsupported' | null {
@@ -213,8 +204,8 @@ interface MicrophoneOptions {
   onState: (state: MicrophoneState) => void
   /** The loudest sample (0 to 1) of the sound that the den got. */
   onLevel: (peak: number) => void
-  /** The browser gave the selected device a new id. */
-  onDevice: (device: Device) => void
+  /** Runs every 5 s while the microphone records, also in a hidden page: the sound is its clock, and no timer. */
+  onWatch: () => void
 }
 
 export class Microphone {
@@ -232,6 +223,7 @@ export class Microphone {
   private heard = Date.now()
   /** The last sound of the capture, or the last run of the timer before the capture runs. */
   private awake = 0
+  private watched = 0
   private capturing = false
   private header = false
   /** The frame that fills now. */
@@ -311,9 +303,8 @@ export class Microphone {
     await this.connect(codec, label)
   }
 
-  /** Opens the selected device, and never another one. */
+  /** Opens the selected device, and never another one. Only the id decides: two devices can have the same name. */
   private async openDevice(device: Device): Promise<string> {
-    let wanted = device
     try {
       await this.listen(device.id)
     } catch (err) {
@@ -324,16 +315,13 @@ export class Microphone {
         this.release()
         list = (await inputs()).list
       }
-      const found = findMicrophone(list, device)
-      if (!found) throw new Ended('gone')
-      wanted = { id: found.id, label: device.label }
-      await this.listen(found.id)
+      if (!list.some((d) => d.id === device.id)) throw new Ended(list.some((d) => d.label === device.label) ? 'unclear' : 'gone')
+      await this.listen(device.id)
     }
     const track = this.stream!.getAudioTracks()[0]
     const id = track.getSettings().deviceId
-    if (id ? id !== wanted.id : track.label !== device.label) throw new Ended('other')
-    if (wanted.id !== device.id) this.opts.onDevice(wanted)
-    this.running = id ?? wanted.id
+    if (id ? id !== device.id : track.label !== device.label) throw new Ended('other')
+    this.running = id ?? device.id
     return track.label
   }
 
@@ -362,6 +350,12 @@ export class Microphone {
     })
   }
 
+  /** Ends after a sleep or without a message of the node. A browser slows the timers of a hidden page, so the sound and the messages call it too. */
+  private check(now: number) {
+    if (now - this.awake > ASLEEP_MS) this.end('asleep')
+    else if (now - this.heard > (this.header ? SILENT_MS : START_MS)) this.end('lost')
+  }
+
   private connect(codec: Codec, label: string): Promise<void> {
     return new Promise((_, reject) => {
       const ws = new WebSocket(this.opts.url(codec))
@@ -370,8 +364,7 @@ export class Microphone {
       this.heard = this.awake = Date.now()
       this.watch = window.setInterval(() => {
         const now = Date.now()
-        if (now - this.awake > ASLEEP_MS) this.end('asleep')
-        else if (now - this.heard > (this.header ? SILENT_MS : START_MS)) this.end('lost')
+        this.check(now)
         if (!this.capturing) this.awake = now
       }, 1000)
       ws.onclose = (e) => this.end(ENDS[e.code] ?? 'lost')
@@ -388,6 +381,10 @@ export class Microphone {
           }
           return
         }
+        // The header is the first message. Another one must not move the time limit of the start.
+        if (!this.header) return this.end('failed')
+        if (this.capturing) this.check(this.heard)
+        if (this.closed) return
         const v = new DataView(e.data)
         if (v.getUint8(0) === ACK) this.acked(v.getUint32(1))
       }
@@ -408,8 +405,13 @@ export class Microphone {
     node.port.onmessage = (e: MessageEvent<Float32Array<ArrayBuffer>>) => {
       if (this.closed) return
       const now = Date.now()
-      if (now - this.awake > ASLEEP_MS) return this.end('asleep')
+      this.check(now)
+      if (this.closed) return
       this.awake = now
+      if (now - this.watched >= WATCH_MS) {
+        this.watched = now
+        this.opts.onWatch()
+      }
       let piece = e.data
       if (stretch) {
         const out = new Float32Array(stretch.count(piece.length, speed))
@@ -428,6 +430,7 @@ export class Microphone {
       if (ctx.state !== 'running') this.end('asleep')
     }
     this.capturing = true
+    this.awake = this.watched = Date.now()
     this.opts.onState({ kind: 'on', label })
   }
 

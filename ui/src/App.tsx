@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Redirect, Route, Switch, useLocation, useSearch } from 'wouter'
 import { ApiClient, isApiError } from './api/client'
 import { RelayApi } from './api/relay'
@@ -23,6 +23,7 @@ import { ProfilesPage, ProfilePage } from './pages/ProfilesPage'
 import { RelaysPage } from './pages/RelaysPage'
 import { SecretPage, SecretsPage } from './pages/SecretsPage'
 import { RelayPage } from './pages/RelayPage'
+import { microphoneSign } from './pages/den/microphoneContext'
 import { OnboardingGate } from './components/OnboardingGate'
 import { JobsProvider } from './components/jobs/JobsProvider'
 import { explainError } from './lib/errors'
@@ -83,6 +84,8 @@ const SCREEN_PATH = /^\/dens\/([^/]+)\/([^/]+)\/screen$/
 export function App({ baseUrl = '' }: { baseUrl?: string }) {
   const [boot, setBoot] = useState<Boot>({ kind: 'loading' })
   const [bootRun, setBootRun] = useState(0)
+  /** The session ended while the page showed the sign of the microphone. */
+  const [microphoneOff, setMicrophoneOff] = useState(false)
   const [location] = useLocation()
   const rerunBoot = useCallback(() => setBootRun((n) => n + 1), [])
   const [client] = useState(
@@ -91,7 +94,10 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
         baseUrl,
         getToken: () => currentToken(),
         getTeam: () => (hasLocalToken() ? null : currentTeam()),
-        onUnauthorized: rerunBoot,
+        onUnauthorized: () => {
+          if (microphoneSign.shown) setMicrophoneOff(true)
+          rerunBoot()
+        },
       }),
   )
   const [relay] = useState(() => new RelayApi(client, baseUrl || window.location.origin))
@@ -99,7 +105,9 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
   useEffect(() => {
     let cancelled = false
     void bootstrap(client, relay).then((next) => {
-      if (!cancelled) setBoot(next)
+      if (cancelled) return
+      if (next.kind === 'ready') setMicrophoneOff(false)
+      setBoot(next)
     })
     return () => {
       cancelled = true
@@ -165,6 +173,21 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
     )
   }
 
+  const withReason = (page: ReactNode) => (
+    <>
+      {page}
+      {microphoneOff && (
+        <div className="mic-sign" role="alert">
+          <div className="mic-text">
+            <strong>Microphone off.</strong> Your session ended.
+          </div>
+          <button type="button" className="btn small" onClick={() => setMicrophoneOff(false)}>
+            Close
+          </button>
+        </div>
+      )}
+    </>
+  )
   switch (boot.kind) {
     case 'loading':
       return (
@@ -174,13 +197,13 @@ export function App({ baseUrl = '' }: { baseUrl?: string }) {
         </div>
       )
     case 'relay-auth':
-      return <SignInPage relay={relay} info={boot.info} onSignedIn={rerunBoot} />
+      return withReason(<SignInPage relay={relay} info={boot.info} onSignedIn={rerunBoot} />)
     case 'unverified':
-      return <UnverifiedPage relay={relay} onSignOut={() => void signOut()} onRetry={rerunBoot} />
+      return withReason(<UnverifiedPage relay={relay} onSignOut={() => void signOut()} onRetry={rerunBoot} />)
     case 'no-access':
-      return <NoAccessPage hadToken={boot.hadToken} />
+      return withReason(<NoAccessPage hadToken={boot.hadToken} />)
     case 'offline':
-      return <OfflinePage error={boot.error} onRetry={rerunBoot} />
+      return withReason(<OfflinePage error={boot.error} onRetry={rerunBoot} />)
     case 'ready': {
       const screen = SCREEN_PATH.exec(location)
       if (screen) {

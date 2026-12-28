@@ -27,6 +27,17 @@ export function Dialog({ open, title, onClose, children, wide }: DialogProps) {
     }
   }, [open])
 
+  // Back can hide the tab of an open dialog. The dialog then does not show, but the page still takes no click.
+  useEffect(() => {
+    const panel = ref.current?.closest<HTMLElement>('[role="tabpanel"]')
+    if (!open || !panel) return
+    const look = () => panel.hidden && onClose()
+    look() // the render that hides the tab can also start this effect again
+    const watch = new MutationObserver(look)
+    watch.observe(panel, { attributeFilter: ['hidden'] })
+    return () => watch.disconnect()
+  }, [open, onClose])
+
   return (
     <dialog
       ref={ref}

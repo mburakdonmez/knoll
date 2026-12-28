@@ -12,7 +12,7 @@ const settle = () => vi.advanceTimersByTimeAsync(0)
 describe('Microphone', () => {
   let states: MicrophoneState[]
   let levels: number[]
-  let renamed: OutputDevice[]
+  let watched: number
   let made: Microphone[]
 
   const turnOn = async (device: OutputDevice | null = null) => {
@@ -21,7 +21,7 @@ describe('Microphone', () => {
       device,
       onState: (x) => states.push(x),
       onLevel: (x) => levels.push(x),
-      onDevice: (x) => renamed.push(x),
+      onWatch: () => void watched++,
     })
     made.push(m)
     await settle()
@@ -40,7 +40,7 @@ describe('Microphone', () => {
     vi.useFakeTimers()
     states = []
     levels = []
-    renamed = []
+    watched = 0
     made = []
   })
   afterEach(() => {
@@ -228,6 +228,43 @@ describe('Microphone', () => {
       await expectOff(computer, why)
     })
 
+    it('at a message before the header, so a node cannot hold the start open', async () => {
+      const computer = stubMicrophone([builtin])
+      await turnOn()
+      lastSocket().heartbeat()
+      await expectOff(computer, 'failed')
+    })
+
+    it('when the header does not come in 40 s', async () => {
+      const computer = stubMicrophone([builtin])
+      await turnOn()
+      await vi.advanceTimersByTimeAsync(39_000)
+      expect(state().kind).toBe('connecting')
+      await vi.advanceTimersByTimeAsync(3000)
+      await expectOff(computer, 'lost')
+    })
+
+    // Date goes on, and no timer runs: Chrome slows them to one each minute.
+    it('when the node says nothing for 5 s and the timers of a hidden page do not run', async () => {
+      const computer = stubMicrophone([builtin])
+      await on()
+      for (let i = 0; i < 7; i++) {
+        vi.setSystemTime(Date.now() + 1000)
+        say(20)
+      }
+      await expectOff(computer, 'lost')
+    })
+
+    it('when the capture gives nothing and the timers of a hidden page do not run', async () => {
+      const computer = stubMicrophone([builtin])
+      await on()
+      for (let i = 0; i < 5; i++) {
+        vi.setSystemTime(Date.now() + 1000)
+        lastSocket().heartbeat()
+      }
+      await expectOff(computer, 'asleep')
+    })
+
     it('when the node says nothing for 5 s', async () => {
       const computer = stubMicrophone([builtin])
       await on()
@@ -364,26 +401,20 @@ describe('Microphone', () => {
     await expectOff(computer, 'gone')
   })
 
-  it('finds the selected device by its name after the permission, when the browser gave it a new id', async () => {
+  it('finds the selected device after the permission, when the browser gives no names before it', async () => {
     const computer = stubMicrophone([builtin, headset], 'safari')
-    await on({ id: 'old', label: 'The headset' })
+    await on(headset)
     expect(computer.open()).toEqual(['The headset'])
-    expect(renamed).toEqual([{ id: 'b2', label: 'The headset' }])
   })
 
-  it('opens no other device with the name of the selected one, when the browser gives the ids', async () => {
-    const computer = stubMicrophone([builtin, { id: 'x2', label: 'USB' }], 'chrome')
+  // The browser gives the names at the page load (chrome), or only after its permission (safari).
+  it.each(['chrome', 'safari'] as const)('opens no other device with the name of the selected one in %s', async (browser) => {
+    const computer = stubMicrophone([builtin, { id: 'x2', label: 'USB' }], browser)
+    await microphones()
     await turnOn({ id: 'x1', label: 'USB' })
-    expect(computer.tracks).toHaveLength(0)
-    expect(renamed).toEqual([])
-    await expectOff(computer, 'gone')
-  })
-
-  it('opens none of two devices with the name, when the browser gave new ids', async () => {
-    const computer = stubMicrophone([{ id: 'x1', label: 'USB' }, { id: 'x2', label: 'USB' }], 'safari')
-    await turnOn({ id: 'old', label: 'USB' })
+    expect(computer.tracks.map((t) => t.label)).not.toContain('USB')
     expect(FakeSocket.all).toHaveLength(0)
-    await expectOff(computer, 'gone')
+    await expectOff(computer, 'unclear')
   })
 
   // The list of the devices waits, and the user turns the microphone off in that time.
@@ -396,7 +427,7 @@ describe('Microphone', () => {
       if (++calls === n) await new Promise<void>((r) => (go = r))
       return list()
     })
-    const m = await turnOn({ id: 'old', label: 'The headset' })
+    const m = await turnOn(headset)
     const asked = computer.media.getUserMedia.mock.calls.length
     m.close()
     go()
@@ -411,6 +442,17 @@ describe('Microphone', () => {
     expect(computer.tracks).toHaveLength(1)
     expect(FakeSocket.all).toHaveLength(0)
     await expectOff(computer, 'gone')
+  })
+
+  it('gives a clock for the questions about the rights that needs no timer', async () => {
+    stubMicrophone([builtin])
+    await on()
+    for (let i = 0; i < 21; i++) {
+      vi.setSystemTime(Date.now() + 1000)
+      lastSocket().heartbeat()
+      say(20)
+    }
+    expect(watched).toBe(4)
   })
 
   it('stops when the browser opens another device than the selected one', async () => {

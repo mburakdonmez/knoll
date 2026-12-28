@@ -99,6 +99,22 @@ describe.each([
     }
   })
 
+  it('ends when the user loses use in a hidden page whose timers do not run', async () => {
+    const { computer } = await speak(Page)
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    answer = () => json(200, den({ allowed: ['view'] }))
+    for (let i = 0; i < 7; i++) {
+      vi.setSystemTime(Date.now() + 1000) // no timer runs
+      act(() => {
+        if (lastSocket().closed) return
+        lastSocket().heartbeat()
+        say(20)
+      })
+    }
+    await waitFor(() => expect(computer.open()).toEqual([]))
+    expect(why()).toMatch(/permission "use" on this den any more/)
+  })
+
   it('goes on after an error that says nothing about the rights, and asks for nothing after its end', async () => {
     const { computer } = await speak(Page)
     answer = refuse(503)

@@ -25,6 +25,8 @@ export function endText(why: MicrophoneEnd, device: string): string {
       return `${device} did not open. Another program can be using it.`
     case 'gone':
       return `${device} is not connected. Connect it, or select another microphone.`
+    case 'unclear':
+      return `Knoll does not know if the connected ${device} is the one that you selected. Select the microphone again.`
     case 'other':
       return `The browser opened another microphone than ${device}, so Knoll stopped it. Select the microphone again.`
     case 'unknown-default':

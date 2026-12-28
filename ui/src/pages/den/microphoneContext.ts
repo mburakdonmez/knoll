@@ -13,6 +13,9 @@ export interface MicrophoneControls {
   turnOff: () => void
 }
 
+/** The page shows the sign of a microphone. The sign goes away with the page, so App asks this when the session ends. */
+export const microphoneSign = { shown: false }
+
 export const MicrophoneContext = createContext<MicrophoneControls | null>(null)
 
 export function useMicrophone(): MicrophoneControls {

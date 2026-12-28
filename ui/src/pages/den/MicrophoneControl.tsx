@@ -3,7 +3,7 @@ import type { Den } from '../../api/types'
 import { MicrophoneIcon } from '../../components/Icons'
 import { Menu } from '../../components/Menu'
 import { notAllowed } from '../../lib/allowed'
-import { findMicrophone, microphones, noMicrophone, reason, type MicrophoneEnd } from '../../lib/microphone'
+import { microphones, noMicrophone, reason, type MicrophoneEnd } from '../../lib/microphone'
 import { allowOutputNames, type OutputDevice as Device } from '../../lib/speaker'
 import { useMicrophone } from './microphoneContext'
 import { endText } from './microphoneText'
@@ -116,7 +116,7 @@ function Off({ device, onSelect, onTurnOn, blocked, usable }: OffProps) {
       setError(reason(err))
     }
   }
-  const selected = device && (findMicrophone(devices, device) ?? device)
+  const selected = device && (devices.find((d) => d.id === device.id) ?? device)
   const list = selected && !devices.includes(selected) ? [...devices, selected] : devices
   const never = error === 'insecure' || error === 'unsupported'
   return (

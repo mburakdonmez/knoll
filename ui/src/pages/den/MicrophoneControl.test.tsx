@@ -207,12 +207,33 @@ describe('MicrophoneControl', () => {
     await listed()
     expect(select().value).toBe('x1')
     fireEvent.click(start())
-    expect((await screen.findByRole('alert')).textContent).toContain('USB is not connected.')
+    expect((await screen.findByRole('alert')).textContent).toContain('Select the microphone again.')
     expect(computer.tracks).toHaveLength(0)
     await listed()
     fireEvent.change(select(), { target: { value: 'x2' } })
     await turnOn()
     expect(computer.open()).toEqual(['USB'])
+  })
+
+  // The page loads without the names. The user selects x1, and later only the other device with its name is connected.
+  it('never opens another device with the name of the selected one', async () => {
+    const [x1, x2] = ['x1', 'x2'].map((id) => ({ id, label: 'USB' }))
+    const computer = stubMicrophone([x1, x2], 'safari')
+    renderControl()
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: 'Show the devices', hidden: true }))
+    const select = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Input', hidden: true })
+    await waitFor(() => expect(select().options).toHaveLength(3))
+    fireEvent.change(select(), { target: { value: 'x1' } })
+    await turnOn()
+    act(() => computer.change([x2]))
+    await waitFor(() => expect(computer.open()).toEqual([]))
+    const asked = computer.media.getUserMedia.mock.calls.length
+    fireEvent.click(start())
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Select the microphone again.'))
+    expect(computer.media.getUserMedia.mock.calls.slice(asked)).toEqual([[{ audio: expect.objectContaining({ deviceId: { exact: 'x1' } }) }]])
+    expect(JSON.parse(localStorage.getItem('knoll.microphone')!)).toEqual(x1)
+    expect(select().value).toBe('x1')
   })
 
   // The browser makes all inert that is not in an open modal dialog.
