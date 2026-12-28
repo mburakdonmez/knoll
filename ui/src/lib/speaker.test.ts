@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FakeAudioContext, FakeSocket, lastContext, lastSocket, stubDevices, stubSound } from '../test/sound'
-import { loadSoundPrefs, outputDevices, pcmDecoder, Player, Speaker, type OutputDevice, type SpeakerState } from './speaker'
+import { FakeAudio, FakeAudioContext, FakeSocket, lastContext, lastSocket, SinkAudioContext, stubDevices, stubElementSound, stubSound } from '../test/sound'
+import { loadSoundPrefs, outputDevices, pcmDecoder, Player, saveSoundPrefs, Speaker, type OutputDevice, type OutputState, type SpeakerState } from './speaker'
 
 const FRAME = 960
 const frame = () => [new Float32Array(FRAME), new Float32Array(FRAME)]
@@ -15,7 +15,7 @@ function player() {
   /** The delay that a listener has now. */
   const ahead = () => end() - ctx.currentTime
   /** The planned pieces that do not follow the one before without a gap. */
-  const breaks = () => ctx.planned.filter((x, i) => i > 0 && Math.abs(x.at - ctx.planned[i - 1].at - 0.02) > 1e-9).length
+  const breaks = () => ctx.planned.filter((x, i, l) => i > 0 && Math.abs(x.at - l[i - 1].at - l[i - 1].samples / 48000) > 1e-9).length
   return { ctx, p, ahead, breaks }
 }
 
@@ -66,15 +66,73 @@ describe('Player', () => {
     expect(breaks()).toBe(1) // only the stall
   })
 
-  it.each([1.01, 0.99])('never collects a delay when the clock of the den runs at %s', (speed) => {
-    const { ctx, p, ahead } = player()
+  /** Network jitter that is the same in each run. The sound never comes in another order. */
+  const arrivals = (n: number, clock: number, jitter = 0.04) => {
+    let seed = 1
+    let last = 0
+    return Array.from({ length: n }, (_, i) => {
+      seed = (seed * 16807) % 2147483647
+      return (last = Math.max(last, 1 + (i * 0.02) / clock + (seed / 2147483647) * jitter))
+    })
+  }
+
+  it.each([1.015, 0.985])('plays 5 minutes without a hole or a cut when the clock of the den runs at %s', (clock) => {
+    const { ctx, p, ahead, breaks } = player()
+    const n = 15_000
     let most = 0
-    for (let i = 0; i < 30_000; i++) {
-      ctx.currentTime = (i * 0.02) / speed
+    let steady = [1, 1]
+    arrivals(n, clock).forEach((at, i) => {
+      ctx.currentTime = at
       p.push(frame(), i === 0)
       most = Math.max(most, ahead())
-    }
-    expect(most).toBeLessThan(0.33)
+      const speed = ctx.planned[ctx.planned.length - 1].samples / FRAME
+      expect(Math.abs(speed - 1)).toBeLessThan(0.022)
+      if (i === n - 1500) steady = [speed, speed]
+      if (i > n - 1500) steady = [Math.min(steady[0], speed), Math.max(steady[1], speed)]
+    })
+    expect(breaks()).toBe(0)
+    expect(ctx.planned).toHaveLength(n)
+    expect(most).toBeLessThan(0.16)
+    // The speed is the one of the den clock, and it does not swing: 960 samples more or less a few.
+    expect(steady[0]).toBeGreaterThan(1 / clock - 0.004)
+    expect(steady[1]).toBeLessThan(1 / clock + 0.004)
+  })
+
+  it('changes no sample while the clock of the den is right', () => {
+    const { ctx, p } = player()
+    const ramp = (i: number) => Float32Array.from({ length: FRAME }, (_, j) => Math.sin(i * FRAME + j))
+    const all: number[] = []
+    arrivals(3000, 1, 0.02).forEach((at, i) => {
+      ctx.currentTime = at
+      p.push([ramp(i), ramp(i)], i === 0)
+      if (i < 50) all.push(...ramp(i))
+    })
+    expect(new Set(ctx.planned.map((x) => x.samples))).toEqual(new Set([FRAME]))
+    const got = ctx.planned.slice(0, 50).flatMap((x) => [...x.data])
+    expect(got.slice(8)).toEqual(all.slice(0, -8)) // 8 samples later
+  })
+
+  it.each([1.015, 0.985])('makes no click between two pieces of a tone at speed %s', (clock) => {
+    const { ctx, p } = player()
+    const w = (2 * Math.PI * 440) / 48000
+    arrivals(1500, clock).forEach((at, i) => {
+      ctx.currentTime = at
+      const tone = Float32Array.from({ length: FRAME }, (_, j) => Math.sin(w * (i * FRAME + j)))
+      p.push([tone, tone], i === 0)
+    })
+    const x = ctx.planned.slice(1).flatMap((y) => [...y.data])
+    let bend = 0
+    for (let i = 2; i < x.length; i++) bend = Math.max(bend, Math.abs(x[i] - 2 * x[i - 1] + x[i - 2]))
+    // A tone bends by at most w² for each sample. A click bends 10 times more.
+    expect(bend).toBeLessThan(w * w * 1.1)
+  })
+
+  it('keeps the buffer small when the den says silence before each frame', () => {
+    const { ctx, p, ahead } = player()
+    ctx.currentTime = 1
+    for (let i = 0; i < 5000; i++) p.push(frame(), true)
+    expect(ctx.planned.length).toBeLessThan(12)
+    expect(ahead()).toBeLessThan(0.2)
   })
 })
 
@@ -98,7 +156,8 @@ const settle = () => vi.advanceTimersByTimeAsync(0)
 
 describe('Speaker', () => {
   let states: SpeakerState[]
-  let missing: boolean[]
+  let outputs: OutputState[]
+  let picked: OutputDevice[]
   let open: Speaker[]
 
   const listen = async (device: OutputDevice | null = null) => {
@@ -107,7 +166,8 @@ describe('Speaker', () => {
       volume: 0.4,
       device,
       onState: (x) => states.push(x),
-      onMissing: (x) => missing.push(x),
+      onOutput: (x) => outputs.push(x),
+      onDevice: (x) => picked.push(x),
     })
     open.push(s)
     await settle()
@@ -119,7 +179,8 @@ describe('Speaker', () => {
     vi.useFakeTimers()
     stubSound()
     states = []
-    missing = []
+    outputs = []
+    picked = []
     open = []
   })
   afterEach(() => {
@@ -138,11 +199,7 @@ describe('Speaker', () => {
       lastSocket().audio(i, i * 20)
     }
     lastSocket().heartbeat()
-    expect(lastSocket().sent).toEqual([
-      [3, 0, 0, 0, 3],
-      [3, 0, 0, 0, 6],
-      [3, 0, 0, 0, 7],
-    ])
+    expect(lastSocket().sent).toEqual([1, 2, 3, 4, 5, 6, 7, 7].map((seq) => [3, 0, 0, 0, seq]))
     expect(lastContext().planned.map((x) => x.samples)).toEqual(Array(7).fill(960))
     expect(lastContext().gains[0].gain.value).toBe(0.4)
   })
@@ -200,6 +257,37 @@ describe('Speaker', () => {
     expect(state()).toEqual({ kind: 'reconnecting', attempt: 1 })
   })
 
+  it('waits for minutes after a start without an answer, so an engine that hangs collects no helpers', async () => {
+    const s = await listen()
+    await vi.advanceTimersByTimeAsync(310_000)
+    expect(state()).toEqual({ kind: 'no-answer' })
+    expect(FakeSocket.all).toHaveLength(3) // at 0, about 100 and about 260 s
+    await vi.advanceTimersByTimeAsync(55 * 60_000)
+    expect(FakeSocket.all.length).toBeLessThan(14)
+    s.again()
+    await settle()
+    const n = FakeSocket.all.length
+    lastSocket().header()
+    lastSocket().end(4012) // it answered: the short waits are back
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(FakeSocket.all).toHaveLength(n + 1)
+  })
+
+  it('starts each connection with an empty buffer', async () => {
+    await listen()
+    const ctx = lastContext()
+    ctx.currentTime = 1
+    lastSocket().header()
+    for (let i = 1; i <= 30; i++) lastSocket().audio(i, i * 40)
+    lastSocket().end(4012)
+    await vi.advanceTimersByTimeAsync(1000)
+    lastSocket().header()
+    const old = ctx.planned.length
+    lastSocket().audio(1, 0)
+    expect(ctx.planned[old].at).toBeCloseTo(1.06, 4)
+    expect(ctx.gains[1].to).toBeNull() // nothing of the old connection plays
+  })
+
   it.each([
     [4010, 'no-server'],
     [4011, 'too-many'],
@@ -216,6 +304,7 @@ describe('Speaker', () => {
 
   it('does not connect while the browser blocks the sound', async () => {
     FakeAudioContext.start = 'suspended'
+    FakeAudioContext.mayResume = false
     await listen()
     await vi.advanceTimersByTimeAsync(1000)
     expect(state()).toEqual({ kind: 'blocked' })
@@ -229,6 +318,7 @@ describe('Speaker', () => {
     lastSocket().header()
     // Safari takes the sound away, for example during a call.
     lastContext().setState('suspended')
+    await vi.advanceTimersByTimeAsync(1000)
     expect(state()).toEqual({ kind: 'blocked' })
     expect(lastSocket().closed).toBe(true)
   })
@@ -273,55 +363,119 @@ describe('Speaker', () => {
     await listen(headset)
     const ctx = lastContext()
     expect(ctx.sinks).toEqual(['headset'])
-    expect(missing).toEqual([false])
+    expect(outputs).toEqual(['ok'])
     dev.outputs(['tv'])
     await settle()
     expect(ctx.sinks).toEqual(['headset', ''])
-    expect(missing).toEqual([false, true])
+    expect(outputs).toEqual(['ok', 'gone'])
     dev.outputs(['tv', 'headset'])
     await settle()
     expect(ctx.sinks).toEqual(['headset', '', 'headset'])
-    expect(missing).toEqual([false, true, false])
+    expect(outputs).toEqual(['ok', 'gone', 'ok'])
   })
 
-  it('uses the system default when the browser refuses the device', async () => {
-    stubDevices([])
-    FakeAudioContext.refuse = ['headset']
+  // An unplug in Chrome: the audio stops with an error, and the list changes before or after it.
+  it.each(['before', 'after'])('plays on after an error of the device, with the new list %s it', async (order) => {
+    const dev = stubDevices(['tv', 'headset'])
+    await listen(headset)
+    lastSocket().header()
+    const ctx = lastContext() as SinkAudioContext
+    if (order === 'before') dev.outputs(['tv'])
+    ctx.fail()
+    if (order === 'after') {
+      await settle()
+      expect(ctx.state).toBe('running')
+      expect(outputs[outputs.length - 1]).toBe('failed') // the list still has it
+      dev.outputs(['tv'])
+    }
+    await vi.advanceTimersByTimeAsync(3000)
+    lastSocket().heartbeat()
+    expect(ctx.state).toBe('running')
+    expect(ctx.sinks[ctx.sinks.length - 1]).toBe('')
+    expect(outputs[outputs.length - 1]).toBe('gone')
+    dev.outputs(['tv', 'headset'])
+    await settle()
+    expect(ctx.sinks[ctx.sinks.length - 1]).toBe('headset')
+    expect(outputs[outputs.length - 1]).toBe('ok')
+    expect(FakeSocket.all).toHaveLength(1)
+    expect(states.map((x) => x.kind)).not.toContain('blocked')
+  })
+
+  it('keeps the connection while a device opens slowly', async () => {
+    stubDevices(['headset'])
+    let opened = () => {}
+    SinkAudioContext.wait = new Promise((r) => (opened = r))
+    await listen(headset)
+    lastSocket().header()
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(1000)
+      lastSocket().heartbeat()
+    }
+    expect(lastContext().state).toBe('suspended')
+    opened()
+    await settle()
+    expect(lastContext().state).toBe('running')
+    expect(FakeSocket.all).toHaveLength(1)
+    expect(states.map((x) => x.kind)).not.toContain('blocked')
+  })
+
+  it('does not start a device again and again when each start fails', async () => {
+    await listen()
+    const ctx = lastContext()
+    const n = ctx.resumes
+    for (let i = 0; i < 20; i++) {
+      ctx.setState('suspended')
+      await settle()
+    }
+    expect(ctx.resumes).toBeLessThanOrEqual(n + 1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(state()).toEqual({ kind: 'blocked' })
+  })
+
+  it('uses the system default when the browser refuses the device, and plays on', async () => {
+    stubDevices(['headset'])
+    FakeAudioContext.refuse = (id) => (id === 'headset' ? 'NotFoundError' : null)
     const s = await listen(headset)
     expect(lastContext().sinks).toEqual(['headset'])
-    expect(missing).toEqual([true])
+    expect(lastContext().state).toBe('running')
+    expect(outputs).toEqual(['failed'])
+    document.body.click() // a click helps only in WebKit and Firefox
+    await settle()
+    expect(lastContext().sinks).toEqual(['headset'])
     s.setDevice(null)
     await settle()
-    expect(missing).toEqual([true, false])
+    expect(outputs).toEqual(['failed', 'ok'])
+    expect(FakeSocket.all).toHaveLength(1)
   })
 
   it('finds the device by its name when the browser gave it a new id', async () => {
     stubDevices(['headset'])
     await listen({ id: 'old-id', label: 'The headset' })
     expect(lastContext().sinks).toEqual(['headset'])
-    expect(missing).toEqual([false])
+    expect(outputs).toEqual(['ok'])
   })
 
-  it('plays through an audio element where only that selects a device', async () => {
-    stubSound(FakeAudioContext)
-    stubDevices(['headset'])
-    const el = { setSinkId: vi.fn(async () => {}), play: vi.fn(async () => {}), pause: vi.fn(), srcObject: null }
-    vi.stubGlobal(
-      'Audio',
-      class {
-        constructor() {
-          return el
-        }
-      },
-    )
+  it('plays through an audio element where only that selects a device, and needs no click when the device comes back', async () => {
+    stubElementSound()
+    const dev = stubDevices(['tv', 'headset'])
     const s = await listen(headset)
     const gain = lastContext().gains[0]
-    expect(el.setSinkId).toHaveBeenCalledWith('headset')
-    expect(el.play).toHaveBeenCalled()
+    const [el] = FakeAudio.all
+    expect(el.sinkId).toBe('headset')
+    expect(el.playing).toBe(true)
     expect(gain.to).toEqual({ stream: { fake: 'stream' } })
+    FakeAudioContext.refuse = () => 'NotAllowedError' // no click
+    dev.outputs(['tv'])
+    await settle()
+    expect(el.playing).toBe(false)
+    expect(gain.to).toBe(lastContext().destination)
+    dev.outputs(['tv', 'headset'])
+    await settle()
+    expect(gain.to).toEqual({ stream: { fake: 'stream' } })
+    expect(outputs).toEqual(['ok', 'gone', 'ok'])
     s.setDevice(null)
     await settle()
-    expect(el.pause).toHaveBeenCalled()
+    expect(el.playing).toBe(false)
     expect(gain.to).toBe(lastContext().destination)
   })
 })
@@ -343,5 +497,12 @@ describe('loadSoundPrefs', () => {
       localStorage.setItem('knoll.sound', v)
       expect(loadSoundPrefs()).toEqual(off)
     }
+  })
+
+  it('keeps the choices that another window saved', () => {
+    const device = { id: 'headset', label: 'The headset' }
+    saveSoundPrefs({ device })
+    saveSoundPrefs({ volume: 0.3 })
+    expect(loadSoundPrefs()).toEqual({ on: false, volume: 0.3, device })
   })
 })

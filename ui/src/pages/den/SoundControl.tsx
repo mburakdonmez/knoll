@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Den } from '../../api/types'
 import { useApp } from '../../app-context'
 import { CopyField } from '../../components/CopyButton'
@@ -8,14 +8,16 @@ import { Menu } from '../../components/Menu'
 import { hasFeature, RELAY_FEATURE_SINCE, relayHasFeature } from '../../lib/features'
 import {
   allowOutputNames,
+  canSelectOutput,
+  findOutput,
   hasOutputPicker,
   loadSoundPrefs,
   outputDevices,
-  outputWay,
   pickOutput,
   saveSoundPrefs,
   Speaker,
   type OutputDevice,
+  type OutputState,
   type SoundPrefs,
   type SpeakerState,
 } from '../../lib/speaker'
@@ -32,6 +34,7 @@ const TEXT: Record<Shown, string> = {
   on: 'The sound is on.',
   blocked: 'The browser blocks the sound until you click.',
   reconnecting: 'The sound connection was lost. Reconnecting…',
+  'no-answer': 'The den gives no answer. Knoll tries again after some minutes.',
   'no-server': 'This den has no sound server.',
   'too-many': 'Too many people listen to this den now.',
 }
@@ -41,8 +44,32 @@ const LABEL: Partial<Record<Shown, string>> = {
   connecting: 'Sound…',
   blocked: 'Click to hear',
   reconnecting: 'Sound…',
+  'no-answer': 'No sound',
   'no-server': 'No sound',
   'too-many': 'No sound',
+}
+
+/** The reason after a refused question for the microphone. */
+function noNames(err: unknown): string {
+  return err instanceof DOMException && err.name === 'NotFoundError'
+    ? 'This computer has no microphone, so the browser gives no names.'
+    : 'The browser has no permission for the microphone, so it gives no names.'
+}
+
+/** Why the sound does not use the selected device; null when it does. */
+function outputText(output: OutputState, label: string): string | null {
+  switch (output) {
+    case 'ok':
+      return null
+    case 'gone':
+      return `${label} is not connected. The sound uses the system default.`
+    case 'hidden':
+      return `The sound uses the system default now. The browser uses ${label} only after a click and with the permission for the microphone. Knoll opens the microphone for a moment and sends nothing.`
+    case 'click':
+      return `The sound uses the system default now. The browser uses ${label} only after a click.`
+    case 'failed':
+      return `The sound uses the system default now, because ${label} did not open.`
+  }
 }
 
 /**
@@ -54,7 +81,8 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
   const { env, node, nodes } = usePortsEnv(nodeId, den)
   const [prefs, setPrefs] = useState(loadSoundPrefs)
   const [state, setState] = useState<SpeakerState>({ kind: 'connecting' })
-  const [missing, setMissing] = useState(false)
+  const [output, setOutput] = useState<OutputState>('ok')
+  const [outputError, setOutputError] = useState<string | null>(null)
   /** The user turned the sound on in this view: a problem then opens the menu. */
   const [asked, setAsked] = useState(false)
   const speaker = useRef<Speaker | null>(null)
@@ -71,23 +99,41 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
   const denId = den.id
   const url = useCallback((codec: string) => client.wsUrl(nodeId, denId, 'audio/speaker', { codec }), [client, nodeId, denId])
 
+  const change = useCallback((next: Partial<SoundPrefs>) => {
+    saveSoundPrefs(next)
+    setPrefs((p) => ({ ...p, ...next }))
+  }, [])
   useEffect(() => {
     latest.current = prefs
-    saveSoundPrefs(prefs)
   }, [prefs])
   useEffect(() => {
     if (!active) return
-    const s = new Speaker({ url, volume: latest.current.volume, device: latest.current.device, onState: setState, onMissing: setMissing })
+    const { volume, device } = latest.current
+    const s = new Speaker({ url, volume, device, onState: setState, onOutput: setOutput, onDevice: (d) => change({ device: d }) })
     speaker.current = s
     return () => {
       speaker.current = null
       s.close()
+      setOutput('ok')
     }
-  }, [active, url])
+  }, [active, url, change])
 
-  const change = (next: Partial<SoundPrefs>) => setPrefs((p) => ({ ...p, ...next }))
   const shown: Shown = active ? state.kind : 'off'
-  const problem = shown === 'no-server' || shown === 'too-many'
+  const problem = shown === 'no-server' || shown === 'too-many' || shown === 'no-answer'
+  const outputNote = prefs.device && outputText(output, prefs.device.label)
+  const useDevice = prefs.device && output !== 'ok' && output !== 'gone' && (
+    <button
+      type="button"
+      className="btn small sound-use"
+      title={outputError ?? outputNote ?? undefined}
+      onClick={() => {
+        setOutputError(null)
+        speaker.current?.use(true).catch((err: unknown) => setOutputError(noNames(err)))
+      }}
+    >
+      Use {prefs.device.label}
+    </button>
+  )
   const note = () => {
     wasBlocked.current = shown === 'blocked'
   }
@@ -105,6 +151,7 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
 
   return (
     <span className="toolbar-group sound-control">
+      {useDevice}
       <button
         type="button"
         className={`btn small${problem ? ' warn-text' : ''}`}
@@ -160,13 +207,24 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
             </label>
             <Output
               device={prefs.device}
-              missing={active && missing}
+              state={output}
+              error={outputError}
+              onError={setOutputError}
+              onNames={() => speaker.current?.route()}
               onSelect={(device) => {
                 change({ device })
-                setMissing(false)
+                setOutput('ok')
+                setOutputError(null)
                 speaker.current?.setDevice(device)
               }}
-            />
+            >
+              {outputNote && (
+                <p className="warn-text" role="status">
+                  {outputNote}
+                </p>
+              )}
+              {useDevice}
+            </Output>
           </div>
         )}
       </Menu>
@@ -186,15 +244,19 @@ function NoServer() {
 
 interface OutputProps {
   device: OutputDevice | null
-  /** The selected device is not there now. */
-  missing: boolean
+  state: OutputState
+  error: string | null
+  onError: (error: string | null) => void
+  /** The browser gives the names of the devices now. */
+  onNames: () => void
   onSelect: (device: OutputDevice | null) => void
+  /** What the user can do for the selected device. */
+  children: ReactNode
 }
 
 /** The output device of this computer. */
-function Output({ device, missing, onSelect }: OutputProps) {
+function Output({ device, state, error, onError, onNames, onSelect, children }: OutputProps) {
   const [devices, setDevices] = useState<OutputDevice[]>([])
-  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let gone = false
@@ -205,9 +267,9 @@ function Output({ device, missing, onSelect }: OutputProps) {
       gone = true
       navigator.mediaDevices?.removeEventListener?.('devicechange', load)
     }
-  }, [])
+  }, [state]) // a change of the state can come from a new permission
 
-  if (!outputWay()) return <p className="muted small">The sound follows the output of the system: this browser cannot select a device.</p>
+  if (!canSelectOutput()) return <p className="muted small">The sound follows the output of the system: this browser cannot select a device.</p>
   if (!navigator.mediaDevices) {
     return (
       <p className="muted small">
@@ -217,7 +279,7 @@ function Output({ device, missing, onSelect }: OutputProps) {
   }
   const picker = hasOutputPicker()
   const show = async () => {
-    setError(null)
+    onError(null)
     try {
       if (picker) {
         const d = await pickOutput()
@@ -228,22 +290,21 @@ function Output({ device, missing, onSelect }: OutputProps) {
         return
       }
       await allowOutputNames()
-      setDevices(await outputDevices())
+      onNames()
+      const list = await outputDevices()
+      setDevices(list)
+      if (list.length === 0) onError('The browser gives no list of output devices.')
     } catch (err) {
-      const name = err instanceof Error ? err.name : ''
-      setError(
-        name === 'NotFoundError'
-          ? 'This computer has no microphone, so the browser gives no names.'
-          : 'The browser has no permission for the microphone, so it gives no names.',
-      )
+      onError(noNames(err))
     }
   }
-  const list = device && !devices.some((d) => d.id === device.id) ? [...devices, device] : devices
+  const selected = device && (findOutput(devices, device) ?? device)
+  const list = selected && !devices.includes(selected) ? [...devices, selected] : devices
   return (
     <div className="stack small">
       <label className="sound-row">
         <span>Output</span>
-        <select value={device?.id ?? ''} onChange={(e) => onSelect(list.find((d) => d.id === e.target.value) ?? null)}>
+        <select value={selected?.id ?? ''} onChange={(e) => onSelect(list.find((d) => d.id === e.target.value) ?? null)}>
           <option value="">System default</option>
           {list.map((d) => (
             <option key={d.id} value={d.id}>
@@ -252,11 +313,7 @@ function Output({ device, missing, onSelect }: OutputProps) {
           ))}
         </select>
       </label>
-      {missing && device && (
-        <p className="warn-text" role="status">
-          {device.label} is not connected. The sound uses the system default.
-        </p>
-      )}
+      {children}
       {(picker || devices.length === 0) && (
         <>
           <button type="button" className="btn small" onClick={() => void show()}>

@@ -4,7 +4,8 @@ import { vi } from 'vitest'
 export interface Planned {
   at: number
   samples: number
-  first: number
+  /** The left channel. */
+  data: Float32Array
 }
 
 export class FakeAudioContext extends EventTarget {
@@ -17,8 +18,10 @@ export class FakeAudioContext extends EventTarget {
   planned: Planned[] = []
   gains: { gain: { value: number }; to: unknown }[] = []
   sinks: string[] = []
-  /** The devices that setSinkId refuses. */
-  static refuse: string[] = []
+  /** The name of the error of setSinkId; null: it works. Browsers look for the click at the call. */
+  static refuse: (id: string) => string | null = () => null
+  /** The browser lets the program start the sound without a click. */
+  static mayResume = true
   resumes = 0
 
   constructor() {
@@ -39,21 +42,18 @@ export class FakeAudioContext extends EventTarget {
     this.gains.push(g)
     return g
   }
-  createBuffer(_channels: number, samples: number) {
-    const b = {
-      samples,
-      first: 0,
-      copyToChannel(data: Float32Array, ch: number) {
-        if (ch === 0) b.first = data[0]
-      },
-    }
-    return b
+  createBuffer(channels: number, samples: number) {
+    const data = Array.from({ length: channels }, () => new Float32Array(samples))
+    return { getChannelData: (ch: number) => data[ch] }
   }
   createBufferSource() {
     const src = {
-      buffer: null as null | { samples: number; first: number },
+      buffer: null as null | { getChannelData: (ch: number) => Float32Array },
       connect() {},
-      start: (at: number) => this.planned.push({ at, samples: src.buffer!.samples, first: src.buffer!.first }),
+      start: (at: number) => {
+        const data = src.buffer!.getChannelData(0)
+        this.planned.push({ at, samples: data.length, data })
+      },
     }
     return src
   }
@@ -62,6 +62,8 @@ export class FakeAudioContext extends EventTarget {
   }
   async resume() {
     this.resumes++
+    await Promise.resolve()
+    if (FakeAudioContext.mayResume && this.state === 'suspended') this.setState('running')
   }
   async close() {
     this.setState('closed')
@@ -72,11 +74,49 @@ export class FakeAudioContext extends EventTarget {
   }
 }
 
-/** A context of a browser that selects the output with AudioContext.setSinkId. */
+/**
+ * A context of a browser that selects the output with AudioContext.setSinkId. It changes its state as Blink does: the
+ * audio stops during the change, and it stays stopped after a refused device and after an error of the device.
+ */
 export class SinkAudioContext extends FakeAudioContext {
+  /** Holds the end of setSinkId back, for a device that opens slowly. */
+  static wait: Promise<void> | undefined
   async setSinkId(id: string) {
     this.sinks.push(id)
-    if (FakeAudioContext.refuse.includes(id)) throw new DOMException('no such device', 'NotFoundError')
+    const error = FakeAudioContext.refuse(id)
+    if (error === 'NotAllowedError') throw new DOMException('no click', error)
+    const ran = this.state === 'running'
+    if (ran) this.setState('suspended')
+    await SinkAudioContext.wait
+    if (error) throw new DOMException('no such device', error)
+    if (ran) this.setState('running')
+  }
+  /** The output device fails, for example at an unplug. */
+  fail() {
+    this.dispatchEvent(new Event('error'))
+    this.setState('suspended')
+  }
+}
+
+/** The audio element of a browser that selects the output only there. */
+export class FakeAudio {
+  static all: FakeAudio[] = []
+  sinkId = ''
+  playing = false
+  srcObject: unknown = null
+  constructor() {
+    FakeAudio.all.push(this)
+  }
+  async setSinkId(id: string) {
+    const error = FakeAudioContext.refuse(id)
+    if (error) throw new DOMException('refused', error)
+    this.sinkId = id
+  }
+  async play() {
+    this.playing = true
+  }
+  pause() {
+    this.playing = false
   }
 }
 
@@ -125,9 +165,19 @@ export function stubSound(ctx: typeof FakeAudioContext = SinkAudioContext) {
   FakeSocket.all = []
   FakeAudioContext.all = []
   FakeAudioContext.start = 'running'
-  FakeAudioContext.refuse = []
+  FakeAudioContext.refuse = () => null
+  FakeAudioContext.mayResume = true
+  SinkAudioContext.wait = undefined
+  FakeAudio.all = []
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('AudioContext', ctx)
+}
+
+/** A browser that selects the output only with an audio element: Firefox and WebKit. */
+export function stubElementSound() {
+  stubSound(FakeAudioContext)
+  vi.stubGlobal('Audio', FakeAudio)
+  vi.stubGlobal('HTMLMediaElement', FakeAudio)
 }
 
 /** Replaces navigator.mediaDevices. outputs changes the list, as a plug or unplug does. */

@@ -15,11 +15,74 @@ const SLACK = 0.1
 /** The target shrinks by one step after this time without a gap. */
 const CALM = 60
 
+// The clock of a den can be wrong by more than 1 %, so the playback speed follows the level of the buffer. A level within
+// LEVEL_OK of the target is jitter and changes nothing. LEVEL_SMOOTH and SPEED_LEARN are for each frame.
+const SPEED_MAX = 0.02
+const LEVEL_OK = 0.02
+const LEVEL_SMOOTH = 0.04
+const SPEED_LEVEL = 0.8
+const SPEED_LEARN = 0.0032
+
 type PlayerContext = Pick<BaseAudioContext, 'currentTime' | 'createBuffer' | 'createBufferSource'>
+
+const clamp = (v: number, max: number) => Math.max(-max, Math.min(max, v))
+
+const TAPS = 16
+const PHASES = 512
+/** Row p has the weights of TAPS samples for the position p / PHASES after the middle one: a sinc with a Hann window. */
+const SINC = new Float32Array((PHASES + 1) * TAPS)
+for (let p = 0; p <= PHASES; p++) {
+  const row = SINC.subarray(p * TAPS, (p + 1) * TAPS)
+  for (let i = 0; i < TAPS; i++) {
+    const d = p / PHASES - i + TAPS / 2 - 1
+    row[i] = Number.isInteger(d) ? Number(d === 0) : (Math.sin(Math.PI * d) / (Math.PI * d)) * (0.5 + 0.5 * Math.cos((2 * Math.PI * d) / TAPS))
+  }
+}
+
+/** Changes the speed of a stream of pieces, also across the joints, so a joint makes no click. Speed 1 changes no sample. */
+class Stretch {
+  /** The last TAPS - 1 samples of each channel. */
+  private readonly tail: Float32Array<ArrayBuffer>[] = []
+  /** The position of the next output sample in the piece, in samples. */
+  private at = 0
+
+  /** The number of samples that the next piece of n samples gives. */
+  count(n: number, speed: number): number {
+    return Math.ceil((n - this.at) / speed)
+  }
+
+  /** Writes channel ch of a piece to out, which has count() samples. */
+  write(piece: Float32Array<ArrayBuffer>, ch: number, speed: number, out: Float32Array<ArrayBuffer>) {
+    const n = piece.length
+    const x = new Float32Array(n + TAPS - 1)
+    if (this.tail[ch]) x.set(this.tail[ch])
+    x.set(piece, TAPS - 1)
+    for (let i = 0; i < out.length; i++) {
+      const pos = this.at + i * speed
+      const k = Math.min(Math.floor(pos), n - 1)
+      const row = Math.round((pos - k) * PHASES) * TAPS
+      let sum = 0
+      for (let j = 0; j < TAPS; j++) sum += x[k + j] * SINC[row + j]
+      out[i] = sum
+    }
+    this.tail[ch] = x.subarray(n)
+  }
+
+  /** Goes to the next piece, after write for each channel. */
+  next(n: number, count: number, speed: number) {
+    this.at = Math.max(0, this.at + count * speed - n)
+  }
+}
 
 /** Plays decoded sound without gaps, a short time after it comes. The clock is the one of the audio device. */
 export class Player {
   target = TARGET_MIN
+  speed = 1
+  /** The smooth level of the buffer, in seconds. */
+  private level = 0
+  /** The error of the den clock, as a part of the speed. */
+  private learned = 0
+  private readonly stretch = new Stretch()
   /** The end of the sound that is planned; 0 before the first. */
   private next = 0
   private lastGap = -Infinity
@@ -36,7 +99,8 @@ export class Player {
   push(channels: Float32Array<ArrayBuffer>[], fresh: boolean) {
     const now = this.ctx.currentTime
     const ahead = this.next - now
-    if (fresh || ahead <= 0) {
+    // The den says what is silence, so a full buffer drops the sound also then.
+    if (ahead <= 0 || (fresh && ahead < this.target)) {
       if (this.next > 0 && !fresh) {
         this.target = Math.min(TARGET_MAX, this.target + TARGET_STEP)
         this.lastGap = now
@@ -44,16 +108,24 @@ export class Player {
         this.target = Math.max(TARGET_MIN, this.target - TARGET_STEP)
       }
       this.dropping = false
-      this.next = Math.max(this.next, Math.ceil((now + this.target) * RATE) / RATE)
+      this.next = Math.ceil((now + this.target) * RATE) / RATE
+      this.level = this.target
     } else if (ahead > this.target + SLACK) {
       this.dropping = true
     } else if (ahead <= this.target) {
       this.dropping = false
     }
     if (this.dropping) return
-    const samples = channels[0].length
+    this.level += (this.next - now - this.level) * LEVEL_SMOOTH
+    const off = this.level - this.target
+    const wrong = off - clamp(off, LEVEL_OK)
+    this.learned = clamp(this.learned + wrong * SPEED_LEARN, SPEED_MAX)
+    this.speed = 1 + clamp(this.learned + wrong * SPEED_LEVEL, SPEED_MAX)
+
+    const samples = this.stretch.count(channels[0].length, this.speed)
     const buffer = this.ctx.createBuffer(channels.length, samples, RATE)
-    channels.forEach((c, i) => buffer.copyToChannel(c, i))
+    channels.forEach((c, i) => this.stretch.write(c, i, this.speed, buffer.getChannelData(i)))
+    this.stretch.next(channels[0].length, samples, this.speed)
     const src = this.ctx.createBufferSource()
     src.buffer = buffer
     src.connect(this.out)
@@ -133,6 +205,8 @@ export type SpeakerState =
   /** The browser starts no sound before a click or a key. */
   | { kind: 'blocked' }
   | { kind: 'reconnecting'; attempt: number }
+  /** The den or its engine does not answer. The next try comes after minutes. */
+  | { kind: 'no-answer' }
   /** The den has no sound server. */
   | { kind: 'no-server' }
   /** The den has too many listeners. */
@@ -144,13 +218,16 @@ const TOO_MANY = 4011
 
 const AUDIO = 1
 const ACK = 3
-/** An ack for each 60 ms of sound, and one for each heartbeat. */
-const ACK_EVERY = 3
 /** The helper in the den can need this long for its start. After it, a heartbeat comes each second. */
 const START_MS = 40_000
 const SILENT_MS = 5000
 /** A connection that lived this long starts the waits before a reconnect again at 1 s. */
 const STEADY_MS = 10_000
+/** The wait after a start without an answer, which took longer than STEADY_MS. It doubles up to the maximum. Each start
+ * is one more exec in the engine, and an engine that hangs collects them. */
+const NO_ANSWER_MS = 60_000
+const NO_ANSWER_MAX_MS = 300_000
+/** The browser blocks the sound when its audio does not run for this long. */
 const BLOCKED_MS = 1000
 
 /** An output device of this computer. */
@@ -162,30 +239,38 @@ export interface OutputDevice {
 // setSinkId of an AudioContext is not in the DOM types yet.
 type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void> }
 
-/** How this browser selects the output device: null when it only follows the system. */
-export function outputWay(): 'context' | 'element' | null {
-  if (typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype) return 'context'
-  if (typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype) return 'element'
-  return null
+/** False when this browser only follows the output of the system. */
+export const canSelectOutput = () =>
+  (typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype) ||
+  (typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype)
+
+/** The output devices with a name. named: the browser gives the names, so a device that is not in the list is not there. */
+async function outputs(): Promise<{ list: OutputDevice[]; named: boolean }> {
+  const all = (await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []
+  const named = all.filter((d) => d.kind === 'audiooutput' && d.label !== '')
+  // Chrome lists the system default also as "default" and "communications".
+  const list = named.filter((d) => !['', 'default', 'communications'].includes(d.deviceId))
+  return { list: list.map((d) => ({ id: d.deviceId, label: d.label })), named: named.length > 0 }
 }
 
 /** The output devices with a name. Empty without HTTPS, and before the browser may give the names. */
-export async function outputDevices(): Promise<OutputDevice[]> {
-  const all = (await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []
-  // Chrome lists the system default also as "default" and "communications".
-  return all
-    .filter((d) => d.kind === 'audiooutput' && d.label !== '' && !['', 'default', 'communications'].includes(d.deviceId))
-    .map((d) => ({ id: d.deviceId, label: d.label }))
-}
+export const outputDevices = async () => (await outputs()).list
 
-type OutputPicker = MediaDevices & { selectAudioOutput?: () => Promise<MediaDeviceInfo> }
+/** Finds device in list. A browser can give a device a new id, for example after its site data is gone. */
+export const findOutput = (list: OutputDevice[], device: OutputDevice) =>
+  list.find((d) => d.id === device.id) ?? list.find((d) => d.label === device.label)
+
+type OutputPicker = MediaDevices & { selectAudioOutput?: (o?: { deviceId: string }) => Promise<MediaDeviceInfo> }
 
 /** Firefox has its own list of output devices, and it needs no microphone permission. */
 export const hasOutputPicker = () => !!(navigator.mediaDevices as OutputPicker | undefined)?.selectAudioOutput
 
-/** Opens the list of Firefox. Null when the user selects nothing. */
-export async function pickOutput(): Promise<OutputDevice | null> {
-  return (navigator.mediaDevices as OutputPicker).selectAudioOutput!().then(
+/**
+ * Opens the list of Firefox. Null when the user selects nothing. Firefox shows no list for a device that the user
+ * selected before on this address and that is connected.
+ */
+export async function pickOutput(device?: OutputDevice): Promise<OutputDevice | null> {
+  return (navigator.mediaDevices as OutputPicker).selectAudioOutput!(device && { deviceId: device.id }).then(
     (d) => ({ id: d.deviceId, label: d.label }),
     () => null,
   )
@@ -197,13 +282,27 @@ export async function allowOutputNames(): Promise<void> {
   stream.getTracks().forEach((t) => t.stop())
 }
 
+/** What happened to the selected output device. For all but 'ok', the sound uses the system default. */
+export type OutputState =
+  /** The sound uses it, or the user selected none. */
+  | 'ok'
+  /** It is not connected. */
+  | 'gone'
+  /** The browser does not use it before the page may use the microphone. */
+  | 'hidden'
+  /** The browser wants a click before it uses it. */
+  | 'click'
+  /** It does not open. */
+  | 'failed'
+
 interface SpeakerOptions {
   url: (codec: Codec) => string
   volume: number
   device: OutputDevice | null
   onState: (state: SpeakerState) => void
-  /** The selected device is not there: the sound uses the system default. */
-  onMissing: (missing: boolean) => void
+  onOutput: (state: OutputState) => void
+  /** The user selected another device in the list of Firefox. */
+  onDevice: (device: OutputDevice) => void
 }
 
 /** Listens to one den from its construction to close(). It connects again after each end that is not final. */
@@ -211,19 +310,35 @@ export class Speaker {
   private readonly opts: SpeakerOptions
   private readonly ctx: SinkContext
   private readonly gain: GainNode
-  private readonly player: Player
   private readonly bestCodec = bestCodec()
   private usePCM = false
   private device: OutputDevice | null
+  private output: OutputState = 'ok'
+  /** The id that the browser has now for the selected device. */
+  private found = ''
+  /** The selected devices that this page could see. */
+  private readonly seen = new Set<string>()
   private routing: Promise<void> = Promise.resolve()
-  /** The id of the device that plays now; empty: the system default. */
-  private at = ''
+  /** The number of changes of the output device that run now. */
+  private switching = 0
+  /** use() runs. */
+  private using = false
+  /** This page asked Firefox for the device after a click. */
+  private picked = false
+  /** The id of the device that plays now; empty: the system default; null: it failed. */
+  private at: string | null = ''
   private stream?: { node: MediaStreamAudioDestinationNode; el: HTMLAudioElement }
   /** Ends the connection that is open or starts. */
   private hangUp: (() => void) | null = null
   private attempt = 0
+  /** The number of starts without an answer, one after the other. */
+  private unanswered = 0
   private retry?: number
-  private readonly blockedTimer: number
+  /** Nothing connects before the browser plays. */
+  private blocked = true
+  private blockedTimer?: number
+  /** The last time that the program started the audio again. */
+  private woke = -Infinity
   private closed = false
 
   constructor(opts: SpeakerOptions) {
@@ -233,18 +348,16 @@ export class Speaker {
     this.gain = this.ctx.createGain()
     this.gain.gain.value = opts.volume
     this.gain.connect(this.ctx.destination)
-    this.player = new Player(this.ctx, this.gain)
     this.ctx.addEventListener('statechange', this.follow)
+    this.ctx.addEventListener('error', this.failed)
     navigator.mediaDevices?.addEventListener?.('devicechange', this.route)
     opts.onState({ kind: 'connecting' })
     // The browser can wait for the first click or key anywhere on the page.
     document.addEventListener('pointerdown', this.resume, true)
     document.addEventListener('keydown', this.resume, true)
-    this.blockedTimer = window.setTimeout(() => {
-      if (this.ctx.state !== 'running') this.follow()
-    }, BLOCKED_MS)
-    this.resume()
-    if (this.ctx.state === 'running') this.follow()
+    document.addEventListener('click', this.gesture, true)
+    document.addEventListener('keydown', this.gesture, true)
+    this.follow()
     if (this.device) this.route()
   }
 
@@ -255,7 +368,10 @@ export class Speaker {
     window.clearTimeout(this.blockedTimer)
     document.removeEventListener('pointerdown', this.resume, true)
     document.removeEventListener('keydown', this.resume, true)
+    document.removeEventListener('click', this.gesture, true)
+    document.removeEventListener('keydown', this.gesture, true)
     this.ctx.removeEventListener('statechange', this.follow)
+    this.ctx.removeEventListener('error', this.failed)
     navigator.mediaDevices?.removeEventListener?.('devicechange', this.route)
     this.stream?.el.pause()
     void this.ctx.close().catch(() => {})
@@ -272,10 +388,44 @@ export class Speaker {
 
   /** Connects again now, for example after the user installed the sound server. */
   again() {
-    if (this.hangUp || this.closed) return
-    this.attempt = 0
-    this.follow()
+    if (this.hangUp || this.blocked || this.closed) return
+    this.attempt = this.unanswered = 0
+    this.start()
   }
+
+  /**
+   * Uses the selected device after the browser refused it. It runs in the handler of a click or a key. asked: the user
+   * clicked a control that names the device and the microphone. Rejects without the permission for the microphone.
+   */
+  async use(asked: boolean): Promise<void> {
+    const device = this.device
+    if (!device || this.using || this.closed || this.output === 'ok' || this.output === 'gone') return
+    const picker = hasOutputPicker()
+    // Another click on the page opens no microphone, and it can open the list of Firefox only one time.
+    if (!asked && (this.output !== 'click' || (picker && this.picked))) return
+    this.using = true
+    try {
+      if (picker) {
+        this.picked = true
+        const d = await pickOutput(device)
+        if (d && this.device === device && !this.closed) {
+          this.device = d
+          if (d.id !== device.id) this.opts.onDevice(d)
+        }
+      } else if (this.output === 'hidden') {
+        await allowOutputNames()
+      } else {
+        // WebKit looks for the click at the call of setSinkId, so nothing waits before it.
+        await this.sendTo(this.found).catch(() => {})
+      }
+      this.route()
+      await this.routing
+    } finally {
+      this.using = false
+    }
+  }
+
+  private readonly gesture = () => void this.use(false).catch(() => {})
 
   /** The sound starts only when the browser permits it. A click permits it. */
   readonly resume = () => {
@@ -285,15 +435,33 @@ export class Speaker {
   /** Connects while the browser plays, and never without it. */
   private readonly follow = () => {
     if (this.closed) return
-    if (this.ctx.state !== 'running') {
+    window.clearTimeout(this.blockedTimer)
+    if (this.ctx.state === 'running') {
+      if (this.blocked) {
+        this.blocked = false
+        this.start()
+      }
+      return
+    }
+    // Chrome also suspends the audio while the output device changes, and after an error of the device. Then the program
+    // may start it again, and the connection stays. One start each second: a device can fail again and again.
+    if (!this.switching && Date.now() - this.woke > BLOCKED_MS) {
+      this.woke = Date.now()
+      this.resume()
+    }
+    this.blockedTimer = window.setTimeout(() => {
+      if (this.switching) return this.follow()
+      this.blocked = true
       this.hangUp?.()
       window.clearTimeout(this.retry)
       this.opts.onState({ kind: 'blocked' })
-    } else if (!this.hangUp) {
-      window.clearTimeout(this.retry)
-      this.opts.onState({ kind: 'connecting' })
-      this.connect()
-    }
+    }, BLOCKED_MS)
+  }
+
+  private start() {
+    window.clearTimeout(this.retry)
+    this.opts.onState({ kind: 'connecting' })
+    this.connect()
   }
 
   private connect() {
@@ -302,10 +470,16 @@ export class Speaker {
     let watch: number | undefined
     let started = 0
     let ended = false
+    const begun = Date.now()
+    // Its own output and buffer: nothing of this connection plays after its end, and the next one starts new.
+    const out = this.ctx.createGain()
+    out.connect(this.gain)
+    const player = new Player(this.ctx, out)
     const end = () => {
       ended = true
       this.hangUp = null
       window.clearInterval(watch)
+      out.disconnect()
       decoder?.close()
       if (ws) {
         ws.onmessage = ws.onclose = null
@@ -317,6 +491,12 @@ export class Speaker {
       end()
       if (code === NO_SERVER || code === TOO_MANY) {
         this.opts.onState({ kind: code === NO_SERVER ? 'no-server' : 'too-many' })
+        return
+      }
+      if (started) this.unanswered = 0
+      else if (Date.now() - begun > STEADY_MS) {
+        this.opts.onState({ kind: 'no-answer' })
+        this.retry = window.setTimeout(() => this.start(), Math.min(NO_ANSWER_MS * 2 ** this.unanswered++, NO_ANSWER_MAX_MS))
         return
       }
       if (started && Date.now() - started > STEADY_MS) this.attempt = 0
@@ -334,10 +514,9 @@ export class Speaker {
       let heard = Date.now()
       let seq = 0
       let ms = 0
-      let unacked = 0
       let fresh = true
       const sink: Sink = (channels) => {
-        this.player.push(channels, fresh)
+        player.push(channels, fresh)
         fresh = false
       }
       const ack = () => {
@@ -345,7 +524,6 @@ export class Speaker {
         msg.setUint8(0, ACK)
         msg.setUint32(1, seq)
         sock.send(msg.buffer)
-        unacked = 0
       }
       watch = window.setInterval(() => {
         // A suspended computer or a dead line: no close comes for minutes.
@@ -378,41 +556,62 @@ export class Speaker {
         if (gotSeq === seq + 1 && gotMs !== (ms + 20) >>> 0) fresh = true
         seq = gotSeq
         ms = gotMs
-        if (++unacked >= ACK_EVERY) ack()
+        ack()
         decoder?.decode(new Uint8Array(e.data, 9), gotMs)
       }
     })
   }
 
   /** Sends the sound to the selected device, else to the system default. One change after the other. */
-  private readonly route = () => {
-    this.routing = this.routing.then(async () => {
-      if (this.closed) return
-      const device = this.device
-      let want = device?.id ?? ''
-      let missing = false
-      if (device) {
-        const list = await outputDevices()
-        // A browser can give a device a new id, for example after its site data is gone.
-        const found = list.find((d) => d.id === device.id) ?? list.find((d) => d.label === device.label)
-        want = found?.id ?? want
-        missing = list.length > 0 && !found
+  readonly route = () => {
+    this.routing = this.routing.then(() => this.settle(false))
+  }
+
+  /** The output device failed, for example because it is unplugged. The browser follows the system default by itself. */
+  private readonly failed = () => {
+    if (this.at === '') return
+    this.at = null
+    this.routing = this.routing.then(() => this.settle(true))
+  }
+
+  private async settle(failed: boolean) {
+    if (this.closed) return
+    const device = this.device
+    let output: OutputState = 'ok'
+    if (device) {
+      const { list, named } = await outputs()
+      const found = findOutput(list, device)
+      this.found = found?.id ?? device.id
+      if (found) this.seen.add(device.id)
+      // Firefox gives only the devices that the user selected on this page.
+      const known = hasOutputPicker() ? this.seen.has(device.id) : named
+      if (known && !found) output = 'gone'
+      else if (failed) output = 'failed'
+      else {
+        await this.sendTo(this.found).catch((err: unknown) => {
+          const click = hasOutputPicker() || (err instanceof DOMException && err.name === 'NotAllowedError')
+          output = !known && !hasOutputPicker() ? 'hidden' : click ? 'click' : 'failed'
+        })
       }
-      try {
-        await this.sendTo(missing ? '' : want)
-      } catch {
-        missing = true
-        await this.sendTo('').catch(() => {})
-      }
-      if (!this.closed) this.opts.onMissing(missing)
-    })
+    }
+    if (!device || output !== 'ok') await this.sendTo('').catch(() => {})
+    if (this.closed) return
+    // Chrome does not start the audio again after a device that failed or that it refused.
+    if (!this.blocked) this.resume()
+    this.output = output
+    this.opts.onOutput(output)
   }
 
   private async sendTo(id: string) {
     if (id === this.at) return
-    if (this.ctx.setSinkId) await this.ctx.setSinkId(id)
-    else await this.sendToElement(id)
-    this.at = id
+    this.switching++
+    try {
+      if (this.ctx.setSinkId) await this.ctx.setSinkId(id)
+      else await this.sendToElement(id)
+      this.at = id
+    } finally {
+      this.switching--
+    }
   }
 
   private async sendToElement(id: string) {
@@ -422,10 +621,14 @@ export class Speaker {
       this.gain.connect(this.ctx.destination)
       return
     }
-    const s = (this.stream ??= { node: this.ctx.createMediaStreamDestination(), el: new Audio() })
-    s.el.srcObject = s.node.stream
-    await s.el.setSinkId(id)
-    await s.el.play()
+    let s = this.stream
+    if (!s) {
+      s = this.stream = { node: this.ctx.createMediaStreamDestination(), el: new Audio() }
+      s.el.srcObject = s.node.stream
+    }
+    // WebKit looks for the click at both calls. A device that comes back needs no new click: the element still has it.
+    const sent = s.el.sinkId === id ? undefined : s.el.setSinkId(id)
+    await Promise.all([sent, s.el.play()])
     if (this.closed) {
       s.el.pause()
       return
@@ -460,9 +663,10 @@ export function loadSoundPrefs(store: Storage = localStorage): SoundPrefs {
   }
 }
 
-export function saveSoundPrefs(p: SoundPrefs, store: Storage = localStorage) {
+/** Saves only the choices of change: another window can have saved the others. */
+export function saveSoundPrefs(change: Partial<SoundPrefs>, store: Storage = localStorage) {
   try {
-    store.setItem(KEY, JSON.stringify(p))
+    store.setItem(KEY, JSON.stringify({ ...loadSoundPrefs(store), ...change }))
   } catch {
     // Storage full or blocked: the choice lasts for this page only.
   }
