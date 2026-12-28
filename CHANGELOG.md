@@ -4,6 +4,8 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-29
+
 ### Before you update
 
 **Do other machines use your relay? Then set its address first.** A relay without an address (`--relay-listen`, `KNOLL_RELAY_LISTEN` or `relay_listen` in `config.json`) listens on `127.0.0.1:7780` after this update: only its own machine can connect. Its relay ports and its routes ports use the same host, so they close too. A proxy on the same machine that connects to `127.0.0.1` continues to work: then you need these steps only when other machines use the relay ports. A relay with an address does not change. The server image and the compose files set the address.
@@ -13,6 +15,55 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 3. Start Knoll again, and update.
 
 Do this before you update the relay from another machine (**Upgrade relay**, `knoll relay upgrade`). After the update, that machine cannot connect, so it cannot repair the address. A return to version 0.3.2 keeps the relay closed, because the address is saved. To open it, set the address on its own machine and start Knoll again.
+
+**On each machine:**
+
+1. Wait until no job runs: `knoll job ls` for each node. Do not start a den clone **into** a node while that node updates. Versions 0.3.1 and 0.3.2 do not wait for it, and the restart ends the clone.
+2. Do not cancel the update job after the updater started. Version 0.3.1 or 0.3.2 can then stay in the state `installing`, and the updater goes back to the old version.
+3. Make a backup: stop `knoll serve` or the app, and copy the Knoll folder (`~/.knoll`, or the folder in `KNOLL_HOME`). It does not have the files of the dens. To keep these files, run `knoll den export <den>`.
+4. Update the relay first, then the nodes, then each computer where you only use the CLI. The dens run on during the update.
+5. After the update, start the long-running commands again, for example `knoll mcp` and `knoll den forward`.
+
+**Do you use the Linux AppImage? Do not update it with Update now.** The update of the AppImage does not work: the old version comes back when you quit the app. Download `Knoll-0.3.3-linux-x86_64.AppImage` from this page, quit Knoll, and put the new file in place of the old one.
+
+When you come from version 0.3.1, also read the notes of [version 0.3.2](https://github.com/mburakdonmez/knoll/releases/tag/v0.3.2).
+
+### Security fixes: update now
+
+This version fixes two security problems of medium severity. All versions up to 0.3.2 have them.
+
+1. **A relay could be open to the network** ([GHSA-3v23-3p93-rxw4](https://github.com/mburakdonmez/knoll/security/advisories/GHSA-3v23-3p93-rxw4)). A relay without a listener address accepted connections on all network interfaces from its second start on. The documentation promised only the same machine. An attacker who could reach the machine could sign up on this relay. The server image and the compose files set the address, so they do not have this problem.
+2. **A person with read access to one den could block creates and deletes of dens on a node** ([GHSA-hcm6-6x5r-458w](https://github.com/mburakdonmez/knoll/security/advisories/GHSA-hcm6-6x5r-458w)). With some exports of an activity log at the same time, creates and deletes of dens on that node got no answer, for all teams. Dens that run continued to run. Update Knoll on each node: an update of the relay alone does not help.
+
+**After the update, look at `relay_listen` in `config.json`** on the machine of your relay. If it does not start with `127.0.0.1` and you did not choose it, your relay is still open. Knoll cannot know who chose the address, so it does not change it. Stop Knoll, set `"relay_listen": "127.0.0.1:7780"`, and start Knoll again. As the operator of the relay, also look for accounts that you do not know: run `knoll login --relay http://127.0.0.1:7780` on its machine, then `knoll admin users`.
+
+### Before you go back to version 0.3.2
+
+- CAUTION: Version 0.3.2 deletes a temporary den (`--rm`) whose restart did not finish and that does not run. Before you go back, wait until no den restarts, and select **Keep this den** for each temporary den that you need.
+- A den that you deleted while Knoll created it can come back in version 0.3.2. Delete it again there.
+- A relay without an address stays closed to other machines, because this version saved the address.
+- Version 0.3.1 also deletes the dens of a lost link. See the notes of version 0.3.2.
+
+### Check your scripts
+
+- `knoll den create` on a node that is in a team asks where to make the den, when it runs in a terminal. Add `--local`, `--team` or `--node` to a script that a person starts in a terminal. Without a terminal, it only writes a warning to stderr.
+- Ctrl-C at a question gives the exit code 130, and SIGTERM gives 143. Before, the exit code was 1 or 0.
+- `knoll den expose` without `--persist` ends with exit code 1 when its entrance is gone.
+- An export of an activity log that cannot be complete ends with an error and saves no file.
+
+### Main changes
+
+- **A runtime that does not answer** no longer blocks the node, and a delete in that time changes nothing.
+- **Stop and delete work during a start.** Before, they waited until the den was ready.
+- **Temporary dens are safer.** A failed restart deletes a den only when the runtime confirms that the den did not start. You can also keep a den in the state `error`.
+- **Updates go back more reliably** when a new version does not start, and only one updater runs at a time.
+- **The desktop app next to `knoll serve`**: **Pop out**, **Sync clipboard** and the file dialogs work.
+
+### Known limit on Windows
+
+`knoll root-helper setup` fails on Windows, as in version 0.3.2: the root helper refuses each user (#138). Updates of the Windows app and CLI do not need it. If the service `KnollRoot` stayed on your computer, remove it as an administrator with `knoll root-helper uninstall`.
+
+The den images did not change after 0.3.1.
 
 ### Added
 

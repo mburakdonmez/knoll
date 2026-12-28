@@ -163,4 +163,4 @@ Knoll comes with absolutely no warranty. [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LI
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. Report security problems as [SECURITY.md](SECURITY.md) tells you, not in a public issue. This project uses the [Contributor Covenant](CODE_OF_CONDUCT.md).
+Issues are welcome. We do not accept pull requests from outside yet. See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as [SECURITY.md](SECURITY.md) tells you, not in a public issue. This project uses the [Contributor Covenant](CODE_OF_CONDUCT.md).
