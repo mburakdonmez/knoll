@@ -1,0 +1,78 @@
+# Sound
+
+You hear the sound of a desktop den on the speaker or the headphones of your computer. This also works for a den on another node, through a relay. A den sends its sound to you. It does not hear your microphone.
+
+## Turn the sound on
+
+1. Open the den, and select the **Display** tab.
+2. Select **Sound** in the toolbar. In a narrow window, the button shows only its icon.
+3. Play something in the den, for example a video in Firefox.
+
+The arrow next to **Sound** opens the volume and the output device. The pop-out window has the same button. Knoll remembers the button, the volume and the device on this computer, for each address where you open the UI. At the first visit, the sound is off.
+
+- The sound goes on when you select another tab of the den, or when the window is in the background. It ends when you leave the page of the den.
+- **Click to hear:** the browser starts no sound before you click or press a key on the page.
+- **Reconnecting:** the connection ended. Knoll connects again by itself. A problem with the sound does not stop the display.
+- At most 8 connections can listen to one den at a time.
+
+## Who can hear a den
+
+Everybody with the permission `view` on the den, as for its live screen. The [activity log](activity.md) of the den shows who listened and when. One person who listens changes nothing for the others, and the volume is only for your computer.
+
+An older relay does not know the sound: the menu then shows **Needs Knoll v0.3.3 on the relay**. For an older node, it shows **Needs Knoll v0.3.3** with **Upgrade**.
+
+## Select the output device
+
+The list always starts with **System default**. Browsers show the names of the devices only on a page with HTTPS or on `localhost`. Most browsers also want the permission for the microphone first. **Show the devices** asks for it. Knoll then stops the microphone at once and sends nothing.
+
+| Where you open Knoll | Output devices |
+|---|---|
+| Chrome, Edge (110 or later), the app on Windows | A list, after **Show the devices** |
+| Firefox (116 or later) | **Select a device…** opens the list of Firefox. It needs no microphone permission. |
+| Safari (18.4 or later), the app on macOS (15.4 or later) | A list, after **Show the devices** |
+| The app on Linux | A list with WebKitGTK 2.52 or later |
+| Older browsers | The sound follows the output of the system |
+| A relay with plain HTTP | The sound works and uses the system default. There is no list. |
+
+If the device goes away, the sound uses the system default and the menu says so. When the device comes back, Knoll uses it again.
+
+**Bluetooth:** many headsets have a low sound quality while a program uses their microphone. This can occur for a moment when you select **Show the devices**.
+
+## A den from an older image
+
+A den keeps the image from its creation. A den from an image before v0.3.3 has no sound server, and the menu of the sound tells you so. You do not have to make the den again:
+
+1. Run this command in the terminal of the den:
+
+   ```sh
+   sudo apt-get update && sudo apt-get install -y --no-install-recommends pulseaudio
+   ```
+
+2. Select **Try again** in the menu of the sound.
+3. Close Firefox in the den and start it again. A program that started before the sound server has no sound.
+
+All files stay. The package stays after a stop and a start of the den. In such a den, Firefox can have short dropouts while the den uses all its CPU time. To prevent this, start Firefox from the terminal with `PULSE_LATENCY_MSEC=150 firefox`. New dens have this setting.
+
+A den from a custom image needs `pulseaudio`, `python3` and `libopus0`. Without `libopus0`, the sound needs more bandwidth.
+
+## Bandwidth and delay
+
+| | Bandwidth | When |
+|---|---|---|
+| Opus, 48 kHz stereo | About 100 kbit/s | The usual case |
+| PCM, 24 kHz stereo | About 770 kbit/s | A relay with plain HTTP, or a browser without WebCodecs (before Chrome 94, Firefox 130 or Safari 26) |
+
+While the den is silent, it sends only one small message each second.
+
+Knoll plays the sound 60 to 200 ms after it comes. The programs in the den add about 150 ms. On a slow line, Knoll drops old sound, so the delay does not grow.
+
+While somebody listens, the den uses about 20 % of one CPU with gVisor (about 4 % with `runc`) and about 45 MB of memory. When nobody listens, the sound server sleeps.
+
+## What it does not do
+
+- It does not send your microphone to the den.
+- Screen [recordings](recording.md) have no sound.
+- The CLI and the MCP tools have no command for the sound.
+- Shell dens have no sound.
+
+The protocol is in [Architecture](ARCHITECTURE.md#sound).

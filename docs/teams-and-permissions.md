@@ -141,7 +141,7 @@ In the UI, select the pencil button in the **Tags** column of the **Nodes** page
 
 ## View-only display
 
-A user with `view` but not `use` on a desktop den can watch its display but cannot control it. The relay enforces this: it drops the keyboard, mouse and clipboard messages of that user after the VNC handshake.
+A user with `view` but not `use` on a desktop den can watch its display and hear its [sound](audio.md) but cannot control it. The relay enforces this: it drops the keyboard, mouse and clipboard messages of that user after the VNC handshake.
 
 Any user can also select **View only** on the display toolbar, to watch without a risk of a stray click.
 

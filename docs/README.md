@@ -14,6 +14,7 @@ Knoll runs isolated Linux environments, called dens, on your machines, for peopl
 | Page | Content |
 |---|---|
 | [Desktop app](desktop-app.md) | The app for macOS, Windows and Linux, the notch view, the `knoll` command on the PATH |
+| [Sound](audio.md) | Hear a desktop den, select the output device, dens from older images |
 | [Updates](updates.md) | Auto, Ask or Off, channels, how each install updates, `knoll update`, signed releases |
 | [Runtimes](runtimes.md) | Docker or the built-in runtime, gVisor, advice for each OS |
 | [Agents and MCP](agents-mcp.md) | The MCP tools, client configuration, the CLI for agents |
