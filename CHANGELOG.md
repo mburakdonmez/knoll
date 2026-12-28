@@ -26,6 +26,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - **Update now** works for the Linux AppImage, also from 0.3.3 and older. Before, the updater started the new version when it checked it, and the old version came back after the next quit.
 - In mode **Auto**, the quit of a desktop app that runs a relay does not install a downloaded update. Only the relay operator updates a relay host. **Settings**, **Updates** now says so for Homebrew and the `.deb` too.
 - A second save of an open file in the file browser no longer says that the file changed in the den when nobody changed it. This occurred with the gVisor runtime in folders outside `/home/knoll`, when the den used many other files between the two saves. It also applies to a save through a link.
+- A command that waits for a runtime or for jobs, for example `knoll runtime install` or `knoll den create --prepare`, now sees Ctrl-C and SIGTERM from its start. Before, a Ctrl-C directly after its first line got lost, and it ignored SIGTERM. SIGTERM now ends it with exit code 143, and the work goes on in the background. After the answer yes to the question if Knoll cancels an install or a start, Ctrl-C and SIGTERM also end the command.
 
 ## [0.3.3] - 2026-12-29
 

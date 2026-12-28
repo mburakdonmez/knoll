@@ -844,8 +844,8 @@ func TestPrintedCommandsHavePlainIDs(t *testing.T) {
 	}
 	hub = imageHub(t)
 	hub.SetIDSuffix(";pwd")
-	fakeInterrupt(t)
-	if r := must(t, runTree(t, hub, imageCommand, "prepare", "desktop", "--yes", "--node", "n1")); !strings.Contains(r.stderr, "  knoll job cancel <job id> --node n1\n") {
+	interrupt := signalsAt(t, at{"Load Desktop image: queued", os.Interrupt})
+	if r := must(t, runTreeTo(t, hub, interrupt, imageCommand, "prepare", "desktop", "--yes", "--node", "n1", "--wait-timeout", "10s")); !strings.Contains(r.stderr, "  knoll job cancel <job id> --node n1\n") {
 		t.Errorf("prepare = %q", r.stderr)
 	}
 	for _, e := range []model.Engine{{ID: "--home=x"}, {ID: "docker"}} {

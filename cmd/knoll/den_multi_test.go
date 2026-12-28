@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -598,9 +600,14 @@ func waitingInput(t *testing.T) (in io.Reader, typed *io.PipeWriter, asked chan 
 // interruptSelf sends a real Ctrl-C signal to this process. The test keeps the signal from ending it.
 func interruptSelf(t *testing.T) {
 	t.Helper()
+	signalSelf(t, os.Interrupt)
+}
+
+func signalSelf(t *testing.T, s os.Signal) {
+	t.Helper()
 	p, err := os.FindProcess(os.Getpid())
 	if err == nil {
-		err = p.Signal(os.Interrupt)
+		err = p.Signal(s)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -611,6 +618,144 @@ func catchInterrupts(t *testing.T) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt)
 	t.Cleanup(func() { signal.Stop(ch) })
+}
+
+// at is a signal that comes directly after the command wrote text.
+type at struct {
+	text   string
+	signal os.Signal
+}
+
+// signalWriter sends its signals to this process, in their order. It returns to the command only when each watch for
+// signals that exists has the signal. So a watch that starts after the text does not get it. A command polls only one
+// time, so nothing but the signals ends its wait.
+type signalWriter struct {
+	bytes.Buffer
+	t    *testing.T
+	next []at
+	from int // where the text of the next signal can start
+	got  chan os.Signal
+}
+
+func signalsAt(t *testing.T, signals ...at) *signalWriter {
+	t.Helper()
+	oldPoll := pollInterval
+	t.Cleanup(func() { pollInterval = oldPoll })
+	pollInterval = time.Hour
+	w := &signalWriter{t: t, next: signals, got: make(chan os.Signal, 1)}
+	signal.Notify(w.got, os.Interrupt, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(w.got) })
+	return w
+}
+
+func (w *signalWriter) Write(p []byte) (int, error) {
+	n, err := w.Buffer.Write(p)
+	if len(w.next) == 0 || !strings.Contains(w.String()[w.from:], w.next[0].text) {
+		return n, err
+	}
+	s := w.next[0].signal
+	w.next, w.from = w.next[1:], w.Len()
+	signalSelf(w.t, s)
+	<-w.got
+	signal.Stop(make(chan os.Signal)) // it waits until the delivery to all watches ended
+	return n, err
+}
+
+// A signal counts from the first text on, one time, and ends the command. Only a Ctrl-C during an install asks first.
+func TestSignalWhileARuntimeInstalls(t *testing.T) {
+	onTerminal(t)
+	const goesOn, cancelGoesOn = "Runtime builtin is still installing in the background", "The cancel of runtime builtin can go on in the background"
+	const waitEnded = "(the wait ended, and the question comes)" // not a text of knoll
+	ask := askCancel
+	t.Cleanup(func() { askCancel = ask })
+	askCancel = func(ctx context.Context, cmd *cobra.Command, question string) (bool, error) {
+		say(cmd.ErrOrStderr(), "%s\n", waitEnded)
+		return ask(ctx, cmd, question)
+	}
+	ctrlC := at{"builtin: installing", os.Interrupt}
+	for name, tc := range map[string]struct {
+		signals []at
+		answer  string // "" when no answer comes
+		code    int
+		asks    bool
+		says    string
+	}{
+		"Ctrl-C before the wait":      {[]at{ctrlC}, "n\n", 0, true, goesOn},
+		"Ctrl-C during the wait":      {[]at{{"Downloading", os.Interrupt}}, "n\n", 0, true, goesOn},
+		"SIGTERM before the wait":     {[]at{{"builtin: installing", syscall.SIGTERM}}, "", 143, false, goesOn},
+		"SIGTERM during the wait":     {[]at{{"Downloading", syscall.SIGTERM}}, "", 143, false, goesOn},
+		"Ctrl-C before the question":  {[]at{ctrlC, {waitEnded, os.Interrupt}}, "", 130, true, goesOn},
+		"SIGTERM before the question": {[]at{ctrlC, {waitEnded, syscall.SIGTERM}}, "", 143, true, goesOn},
+		"Ctrl-C at the question":      {[]at{ctrlC, {"[y/N] ", os.Interrupt}}, "", 130, true, goesOn},
+		"SIGTERM at the question":     {[]at{ctrlC, {"[y/N] ", syscall.SIGTERM}}, "", 143, true, goesOn},
+		"Ctrl-C during the cancel":    {[]at{ctrlC, {"Canceling", os.Interrupt}}, "y\n", 130, true, cancelGoesOn},
+		"SIGTERM during the cancel":   {[]at{ctrlC, {"Canceling", syscall.SIGTERM}}, "y\n", 143, true, cancelGoesOn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := newHub(t)
+			hub.SetEngines("n1", []model.Engine{
+				{ID: model.EngineBuiltin, Name: "Built-in (gVisor)", Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionCancel}},
+			})
+			actions := []string{model.EngineActionInstall}
+			if tc.says == cancelGoesOn {
+				hub.KeepCancelsBusy()
+				actions = append(actions, model.EngineActionCancel)
+			}
+			in, typed, _ := waitingInput(t)
+			if tc.answer != "" {
+				in = strings.NewReader(tc.answer)
+			}
+			stderr := signalsAt(t, tc.signals...)
+			done := make(chan result, 1)
+			go func() {
+				done <- runRuntimeTo(t, context.Background(), hub, in, stderr, "install", "builtin", "--wait-timeout", "10s")
+			}()
+			r := endsAfter(t, done, typed)
+			code := 0
+			if ee, ok := errors.AsType[*exitError](r.err); ok {
+				code = ee.code
+			}
+			if (r.err != nil) != (tc.code != 0) || code != tc.code || strings.Count(r.stderr, "in the background") != 1 || !strings.Contains(r.stderr, tc.says) {
+				t.Errorf("exit code %d, want %d and one time %q: %+v", code, tc.code, tc.says, r)
+			}
+			if n := strings.Count(r.stderr, "[y/N] "); (n == 1) != tc.asks || n > 1 {
+				t.Errorf("%d questions: %q", n, r.stderr)
+			}
+			var got []string
+			for _, a := range hub.EngineActions() {
+				got = append(got, a.Action)
+			}
+			if !slices.Equal(got, actions) {
+				t.Errorf("actions %q, want %q", got, actions)
+			}
+		})
+	}
+}
+
+// Ctrl-C and SIGTERM end only the display of the jobs, also directly after its first lines.
+func TestSignalWhileJobsRun(t *testing.T) {
+	for name, tc := range map[string]struct {
+		at
+		code int
+	}{
+		"Ctrl-C before the wait":  {at{"Load Desktop image: queued", os.Interrupt}, 0},
+		"Ctrl-C during the wait":  {at{"Load Desktop image: running", os.Interrupt}, 0},
+		"SIGTERM before the wait": {at{"Load Desktop image: queued", syscall.SIGTERM}, 143},
+		"SIGTERM during the wait": {at{"Load Desktop image: running", syscall.SIGTERM}, 143},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := imageHub(t)
+			r := runTreeTo(t, hub, signalsAt(t, tc.at), imageCommand, "prepare", "desktop", "--yes", "--wait-timeout", "10s")
+			if (r.err != nil) != (tc.code != 0) || r.code != tc.code || strings.Count(r.stderr, "The jobs go on in the background") != 1 {
+				t.Errorf("exit code %d, want %d: %+v", r.code, tc.code, r)
+			}
+			for _, j := range hub.Jobs("n1") {
+				if j.State == model.JobCanceled {
+					t.Errorf("the signal canceled %+v", j)
+				}
+			}
+		})
+	}
 }
 
 // endsAfter waits for the end of a command; after 10 s it closes the input and fails.
@@ -653,8 +798,6 @@ func TestInterruptAtTheQuestion(t *testing.T) {
 func TestCancelQuestionWaitsAfterCtrlC(t *testing.T) {
 	onTerminal(t)
 	catchInterrupts(t)
-	oldInt := interrupts
-	t.Cleanup(func() { interrupts = oldInt })
 
 	// install starts an install that gets Ctrl-C at once, and waits until the question reads its answer.
 	install := func(t *testing.T) (*apiclienttest.Hub, *io.PipeWriter, <-chan result) {
@@ -663,17 +806,12 @@ func TestCancelQuestionWaitsAfterCtrlC(t *testing.T) {
 			{ID: model.EngineBuiltin, Name: "Built-in (gVisor)", Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionCancel}},
 		})
 		hub.KeepEnginesBusy()
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-		interrupts = func() (<-chan os.Signal, func()) {
-			cancel()
-			sig := make(chan os.Signal, 1)
-			sig <- os.Interrupt
-			return sig, func() {}
-		}
+		interrupt := signalsAt(t, at{"builtin: installing", os.Interrupt})
 		in, typed, asked := waitingInput(t)
 		done := make(chan result, 1)
-		go func() { done <- runRuntimeIn(t, ctx, hub, in, "install", "builtin") }()
+		go func() {
+			done <- runRuntimeTo(t, context.Background(), hub, in, interrupt, "install", "builtin", "--wait-timeout", "10s")
+		}()
 		select {
 		case <-asked:
 		case r := <-done:
@@ -736,7 +874,7 @@ func TestCancelQuestionWaitsAfterCtrlC(t *testing.T) {
 				cmd.SetContext(ctx)
 				cmd.SetIn(strings.NewReader("y\ny\n")) // one answer for each question
 				cmd.SetErr(io.Discard)
-				if yes, err := askCancel(cmd, "Cancel?"); !yes || err != nil {
+				if yes, err := askCancel(context.WithoutCancel(ctx), cmd, "Cancel?"); !yes || err != nil {
 					t.Fatalf("try %d: the answer y did not count: %v", i, err)
 				}
 				if err := confirm(cmd, false, "Continue?"); err != nil {

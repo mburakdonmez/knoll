@@ -19,15 +19,21 @@ import (
 // runTree executes a fresh command tree (imageCommand, nodeCommand, ...) against hub.
 func runTree(t *testing.T, hub *apiclienttest.Hub, tree func() *cobra.Command, args ...string) result {
 	t.Helper()
+	return runTreeTo(t, hub, &bytes.Buffer{}, tree, args...)
+}
+
+// runTreeTo is runTree with a writer for stderr.
+func runTreeTo(t *testing.T, hub *apiclienttest.Hub, errOut textWriter, tree func() *cobra.Command, args ...string) result {
+	t.Helper()
 	t.Setenv("KNOLL_HOME", tempDir(t))
 	t.Setenv("KNOLL_TOKEN", "")
 	cli = clientFlags{}
 	root := &cobra.Command{Use: "knoll", SilenceUsage: true, SilenceErrors: true}
 	sub := tree()
 	root.AddCommand(sub)
-	var out, errOut bytes.Buffer
+	var out bytes.Buffer
 	root.SetOut(&out)
-	root.SetErr(&errOut)
+	root.SetErr(errOut)
 	root.SetIn(strings.NewReader(""))
 	root.SetArgs(append([]string{sub.Name(), "--url", hub.URL(), "--token", hub.Token}, args...))
 	err := root.Execute()
@@ -36,17 +42,6 @@ func runTree(t *testing.T, hub *apiclienttest.Hub, tree func() *cobra.Command, a
 		res.code = ee.code
 	}
 	return res
-}
-
-// fakeInterrupt makes the next follow see Ctrl-C at once.
-func fakeInterrupt(t *testing.T) {
-	t.Helper()
-	sig := make(chan os.Signal, 1)
-	sig <- os.Interrupt
-	oldInt, oldPoll := interrupts, pollInterval
-	t.Cleanup(func() { interrupts, pollInterval = oldInt, oldPoll })
-	pollInterval = time.Second // Ctrl-C comes before the next poll
-	interrupts = func() (<-chan os.Signal, func()) { return sig, func() {} }
 }
 
 // answerDownload replaces the download question: it records the questions and answers with err.
@@ -227,8 +222,7 @@ func TestImagePrepareNoWait(t *testing.T) {
 
 func TestImagePrepareCtrlC(t *testing.T) {
 	hub := imageHub(t)
-	fakeInterrupt(t)
-	r := runTree(t, hub, imageCommand, "prepare", "desktop", "--yes")
+	r := runTreeTo(t, hub, signalsAt(t, at{"Load Desktop image: queued", os.Interrupt}), imageCommand, "prepare", "desktop", "--yes", "--wait-timeout", "10s")
 	if r.err != nil || !strings.Contains(r.stderr, "The jobs go on in the background") || !strings.Contains(r.stderr, "  knoll job cancel job0002\n") {
 		t.Fatalf("Ctrl-C detaches: %+v", r)
 	}
