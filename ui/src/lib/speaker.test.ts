@@ -257,7 +257,22 @@ describe('Speaker', () => {
     expect(state()).toEqual({ kind: 'reconnecting', attempt: 1 })
   })
 
+  it('waits at most as long as the display while the line is down', async () => {
+    await listen()
+    lastSocket().header()
+    lastSocket().end(1006)
+    for (let attempt = 2; attempt <= 9; attempt++) {
+      const n = FakeSocket.all.length
+      await vi.advanceTimersByTimeAsync(Math.min(1000 * 2 ** (attempt - 2), 30_000))
+      expect(FakeSocket.all).toHaveLength(n + 1)
+      await vi.advanceTimersByTimeAsync(21_000) // the time limit of TCP
+      lastSocket().end(1006)
+      expect(state()).toEqual({ kind: 'reconnecting', attempt })
+    }
+  })
+
   it('waits for minutes after a start without an answer, so an engine that hangs collects no helpers', async () => {
+    FakeSocket.opens = true
     const s = await listen()
     await vi.advanceTimersByTimeAsync(310_000)
     expect(state()).toEqual({ kind: 'no-answer' })
@@ -428,8 +443,25 @@ describe('Speaker', () => {
       await settle()
     }
     expect(ctx.resumes).toBeLessThanOrEqual(n + 1)
-    await vi.advanceTimersByTimeAsync(1000)
+    FakeAudioContext.mayResume = false
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(ctx.resumes).toBeLessThanOrEqual(n + 2)
     expect(state()).toEqual({ kind: 'blocked' })
+  })
+
+  it('starts the audio again after two stops in one second', async () => {
+    await listen()
+    lastSocket().header()
+    const ctx = lastContext()
+    ctx.setState('suspended')
+    await settle()
+    expect(ctx.state).toBe('running')
+    await vi.advanceTimersByTimeAsync(400)
+    ctx.setState('suspended')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(ctx.state).toBe('running')
+    expect(lastSocket().closed).toBe(false)
+    expect(states.map((x) => x.kind)).not.toContain('blocked')
   })
 
   it('uses the system default when the browser refuses the device, and plays on', async () => {

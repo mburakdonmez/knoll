@@ -83,8 +83,10 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
   const [state, setState] = useState<SpeakerState>({ kind: 'connecting' })
   const [output, setOutput] = useState<OutputState>('ok')
   const [outputError, setOutputError] = useState<string | null>(null)
-  /** The user turned the sound on in this view: a problem then opens the menu. */
+  /** The user turned the sound on in this view: the first problem after it opens the menu. */
   const [asked, setAsked] = useState(false)
+  /** How many times a problem opened the menu. */
+  const [opens, setOpens] = useState(0)
   const speaker = useRef<Speaker | null>(null)
   const latest = useRef(prefs)
   const wasBlocked = useRef(false)
@@ -120,6 +122,10 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
 
   const shown: Shown = active ? state.kind : 'off'
   const problem = shown === 'no-server' || shown === 'too-many' || shown === 'no-answer'
+  if (problem && asked) {
+    setAsked(false)
+    setOpens(opens + 1)
+  }
   const outputNote = prefs.device && outputText(output, prefs.device.label)
   const useDevice = prefs.device && output !== 'ok' && output !== 'gone' && (
     <button
@@ -166,7 +172,7 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
         <SoundIcon on={shown === 'on'} />
         {(!narrow || shown === 'blocked') && ` ${label}`}
       </button>
-      <Menu key={problem && asked ? 'problem' : 'menu'} defaultOpen={problem && asked} label="" ariaLabel="Sound settings" className="sound-menu">
+      <Menu key={opens} defaultOpen={opens > 0} label="" ariaLabel="Sound settings" className="sound-menu">
         {() => (
           <div className="sound-panel">
             {oldNode ? (

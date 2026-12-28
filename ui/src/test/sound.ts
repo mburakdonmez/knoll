@@ -122,15 +122,19 @@ export class FakeAudio {
 
 export class FakeSocket {
   static all: FakeSocket[] = []
+  /** The node takes each new connection. False: the line is down, or the test opens it. */
+  static opens = false
   binaryType = ''
   sent: number[][] = []
   closed = false
+  onopen: (() => void) | null = null
   onmessage: ((e: { data: string | ArrayBuffer }) => void) | null = null
   onclose: ((e: { code: number }) => void) | null = null
   readonly url: string
   constructor(url: string) {
     this.url = url
     FakeSocket.all.push(this)
+    if (FakeSocket.opens) void Promise.resolve().then(() => this.onopen?.())
   }
   send(data: ArrayBuffer) {
     this.sent.push([...new Uint8Array(data)])
@@ -163,6 +167,7 @@ export const lastContext = () => FakeAudioContext.all[FakeAudioContext.all.lengt
 /** Replaces WebSocket and AudioContext. jsdom has no AudioDecoder, so the codec is pcm. */
 export function stubSound(ctx: typeof FakeAudioContext = SinkAudioContext) {
   FakeSocket.all = []
+  FakeSocket.opens = false
   FakeAudioContext.all = []
   FakeAudioContext.start = 'running'
   FakeAudioContext.refuse = () => null

@@ -1,7 +1,7 @@
 import { reconnectDelay } from './displayPrefs'
 
 // The sound of a den: the speaker WebSocket of a node, the decoder and the playback (docs/ARCHITECTURE.md, Sound).
-// It has no React: components/SoundControl.tsx shows it.
+// It has no React: pages/den/SoundControl.tsx shows it.
 
 /** The playback rate. PCM comes with half of it. */
 export const RATE = 48_000
@@ -295,6 +295,16 @@ export type OutputState =
   /** It does not open. */
   | 'failed'
 
+/** The devices that Firefox gave to this page, and the ones that it was asked for by itself. Its permission also belongs
+ * to the page, and not to one Speaker. */
+const pages = new WeakMap<MediaDevices, { seen: Set<string>; asked: Set<string> }>()
+
+function firefoxPage() {
+  let page = pages.get(navigator.mediaDevices)
+  if (!page) pages.set(navigator.mediaDevices, (page = { seen: new Set(), asked: new Set() }))
+  return page
+}
+
 interface SpeakerOptions {
   url: (codec: Codec) => string
   volume: number
@@ -316,15 +326,11 @@ export class Speaker {
   private output: OutputState = 'ok'
   /** The id that the browser has now for the selected device. */
   private found = ''
-  /** The selected devices that this page could see. */
-  private readonly seen = new Set<string>()
   private routing: Promise<void> = Promise.resolve()
   /** The number of changes of the output device that run now. */
   private switching = 0
   /** use() runs. */
   private using = false
-  /** This page asked Firefox for the device after a click. */
-  private picked = false
   /** The id of the device that plays now; empty: the system default; null: it failed. */
   private at: string | null = ''
   private stream?: { node: MediaStreamAudioDestinationNode; el: HTMLAudioElement }
@@ -401,12 +407,12 @@ export class Speaker {
     const device = this.device
     if (!device || this.using || this.closed || this.output === 'ok' || this.output === 'gone') return
     const picker = hasOutputPicker()
-    // Another click on the page opens no microphone, and it can open the list of Firefox only one time.
-    if (!asked && (this.output !== 'click' || (picker && this.picked))) return
+    // Another click on the page opens no microphone, and it can open the list of Firefox only one time for each device.
+    if (!asked && (this.output !== 'click' || (picker && firefoxPage().asked.has(device.id)))) return
     this.using = true
     try {
       if (picker) {
-        this.picked = true
+        firefoxPage().asked.add(device.id)
         const d = await pickOutput(device)
         if (d && this.device === device && !this.closed) {
           this.device = d
@@ -445,12 +451,14 @@ export class Speaker {
     }
     // Chrome also suspends the audio while the output device changes, and after an error of the device. Then the program
     // may start it again, and the connection stays. One start each second: a device can fail again and again.
-    if (!this.switching && Date.now() - this.woke > BLOCKED_MS) {
+    const wake = !this.switching && Date.now() - this.woke >= BLOCKED_MS
+    if (wake) {
       this.woke = Date.now()
       this.resume()
     }
     this.blockedTimer = window.setTimeout(() => {
-      if (this.switching) return this.follow()
+      // Only a start that did not help says that the browser blocks the sound.
+      if (this.switching || !wake) return this.follow()
       this.blocked = true
       this.hangUp?.()
       window.clearTimeout(this.retry)
@@ -468,9 +476,10 @@ export class Speaker {
     let ws: WebSocket | undefined
     let decoder: Decoder | undefined
     let watch: number | undefined
+    /** The time when the node took the connection. Only then it starts a helper in the den. */
+    let opened = 0
     let started = 0
     let ended = false
-    const begun = Date.now()
     // Its own output and buffer: nothing of this connection plays after its end, and the next one starts new.
     const out = this.ctx.createGain()
     out.connect(this.gain)
@@ -482,7 +491,7 @@ export class Speaker {
       out.disconnect()
       decoder?.close()
       if (ws) {
-        ws.onmessage = ws.onclose = null
+        ws.onopen = ws.onmessage = ws.onclose = null
         ws.close()
       }
     }
@@ -494,7 +503,7 @@ export class Speaker {
         return
       }
       if (started) this.unanswered = 0
-      else if (Date.now() - begun > STEADY_MS) {
+      else if (opened && Date.now() - opened > STEADY_MS) {
         this.opts.onState({ kind: 'no-answer' })
         this.retry = window.setTimeout(() => this.start(), Math.min(NO_ANSWER_MS * 2 ** this.unanswered++, NO_ANSWER_MAX_MS))
         return
@@ -529,6 +538,7 @@ export class Speaker {
         // A suspended computer or a dead line: no close comes for minutes.
         if (Date.now() - heard > (started ? SILENT_MS : START_MS)) lost()
       }, 1000)
+      ws.onopen = () => (opened = Date.now())
       ws.onclose = (e) => lost(e.code)
       ws.onmessage = (e: MessageEvent<string | ArrayBuffer>) => {
         heard = Date.now()
@@ -582,15 +592,16 @@ export class Speaker {
       const { list, named } = await outputs()
       const found = findOutput(list, device)
       this.found = found?.id ?? device.id
-      if (found) this.seen.add(device.id)
+      const picker = hasOutputPicker()
+      if (found && picker) firefoxPage().seen.add(device.id)
       // Firefox gives only the devices that the user selected on this page.
-      const known = hasOutputPicker() ? this.seen.has(device.id) : named
+      const known = picker ? firefoxPage().seen.has(device.id) : named
       if (known && !found) output = 'gone'
       else if (failed) output = 'failed'
       else {
         await this.sendTo(this.found).catch((err: unknown) => {
-          const click = hasOutputPicker() || (err instanceof DOMException && err.name === 'NotAllowedError')
-          output = !known && !hasOutputPicker() ? 'hidden' : click ? 'click' : 'failed'
+          const click = picker || (err instanceof DOMException && err.name === 'NotAllowedError')
+          output = !known && !picker ? 'hidden' : click ? 'click' : 'failed'
         })
       }
     }

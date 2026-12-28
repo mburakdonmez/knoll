@@ -75,6 +75,36 @@ describe('SoundControl', () => {
     expect(screen.queryByLabelText('Command')).toBeNull()
   })
 
+  it('opens the menu one time for each click on Sound, and not after each automatic try', async () => {
+    vi.useFakeTimers()
+    try {
+      const after = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+      const { container } = renderControl()
+      const menu = () => container.querySelector<HTMLDetailsElement>('.sound-menu')!.open
+      FakeSocket.opens = true // the den never answers
+      await after(0)
+      fireEvent.click(button())
+      await after(45_000)
+      expect(screen.getByText(/The den gives no answer/)).toBeTruthy()
+      expect(menu()).toBe(true)
+      fireEvent.mouseDown(document.body)
+      expect(menu()).toBe(false)
+      const seen = new Set<boolean>()
+      for (let i = 0; i < 40; i++) {
+        await after(10_000)
+        seen.add(menu())
+      }
+      expect(FakeSocket.all.length).toBeGreaterThan(2)
+      expect([...seen]).toEqual([false])
+      fireEvent.click(button()) // off
+      fireEvent.click(button()) // on
+      await after(45_000)
+      expect(menu()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows a lost connection and connects again', async () => {
     renderControl()
     await turnOn()
@@ -287,6 +317,22 @@ describe('the output device', () => {
     expect(selectAudioOutput).toHaveBeenCalledTimes(1)
     fireEvent.click(useButton())
     await waitFor(() => expect(selectAudioOutput).toHaveBeenCalledTimes(2))
+  })
+
+  it('asks Firefox one time for the page, also when the user opens more dens', async () => {
+    saved()
+    stubElementSound()
+    FakeAudioContext.refuse = () => 'NotFoundError'
+    const selectAudioOutput = vi.fn(async () => Promise.reject(new DOMException('no', 'NotAllowedError')))
+    stubDevices([], { selectAudioOutput }).media.enumerateDevices.mockResolvedValue([])
+    for (let den = 0; den < 3; den++) {
+      const { unmount } = renderControl()
+      await waitFor(() => expect(useButton()).toBeTruthy())
+      fireEvent.keyDown(document.body, { key: 'a' })
+      await act(async () => {})
+      unmount()
+    }
+    expect(selectAudioOutput).toHaveBeenCalledTimes(1)
   })
 
   it('does not overwrite the device that another window saved', async () => {
