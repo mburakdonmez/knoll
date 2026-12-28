@@ -10,7 +10,7 @@ You hear the sound of a desktop den on the speaker or the headphones of your com
 
 The arrow next to **Sound** opens the volume and the output device. The pop-out window has the same button. Knoll remembers the button, the volume and the device on this computer, for each address where you open the UI. At the first visit, the sound is off.
 
-- The sound goes on when you select another tab of the den, or when the window is in the background. It ends when you leave the page of the den.
+- The sound goes on when you select another tab of the den, or when the window is in the background. It also goes on when you close the window of the desktop app on macOS and Windows, because the app stays in the tray. It ends when you leave the page of the den.
 - **Click to hear:** the browser starts no sound before you click or press a key on the page.
 - **Reconnecting:** the connection ended. Knoll connects again by itself. A problem with the sound does not stop the display.
 - **The den gives no answer:** the node is there, but the start of the sound in the den got no answer. Knoll tries again after 1 to 5 minutes, or when you select **Try again**.
@@ -50,7 +50,7 @@ If the device goes away, the sound uses the system default and the menu says so.
 
 ## Turn the microphone on
 
-**While the microphone is on, every person who may use this den and every program in it can record it.** Knoll sends it only to this den. The people who listen to the den do not hear it.
+**While the microphone is on, every person who may use this den and every program in it can record it.** Knoll sends it only to this den. The people who listen to the den do not hear it, unless a program in the den plays it, for example a microphone test. Then everybody with `view` can hear it.
 
 1. Open the den, and select the **Display** tab.
 2. Select the button with the microphone, next to **Sound**.
@@ -62,12 +62,13 @@ A sign at the bottom of the window shows **Microphone on**, the den, the device 
 
 The microphone starts only with your click, for one den and one window. It never starts or connects again by itself. Knoll remembers only the device. The microphone goes off, and the browser frees the device, when:
 
-- you select **Turn off**, turn on **View only**, or close the window or the page of the den
+- you select **Turn off**, turn on **View only**, or close the page of the den
+- you close the window. This includes a window of the desktop app that goes to the tray, and **Hide Knoll** on macOS. A minimized window does not stop the microphone.
 - you move the display to the pop-out window or back
 - the den stops or restarts, or the connection ends
 - the device goes away, or the system changes its default device while you use **System default**
 - your computer sleeps
-- you lose the permission `use` on the den
+- you lose the permission `use` or the access to the den, or your session ends. Knoll looks at this every few seconds while the microphone is on.
 
 The sign then says why, if you did not do it yourself.
 
@@ -128,7 +129,7 @@ When the clock of the den is a little too fast or too slow, the browser plays th
 
 While somebody listens, the den uses about 20 % of one CPU with gVisor (about 4 % with `runc`) and about 45 MB of memory. When nobody listens, the sound server sleeps.
 
-The den keeps 180 ms of the microphone, and up to 300 ms after holes. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has holes.
+The den keeps 180 ms of the microphone, and up to 300 ms after holes. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has many holes. Then stop other programs in the den, or give the den more CPUs.
 
 ## What it does not do
 
