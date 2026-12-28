@@ -515,7 +515,7 @@ func (b *Backend) Dial(ctx context.Context, id string, port int) (net.Conn, erro
 		}
 	}
 	if len(addrs) == 0 {
-		return nil, fmt.Errorf("container port %d is not reachable: no published port and no address", port)
+		return nil, fmt.Errorf("%w: port %d has no published port and no address", backend.ErrPortUnreachable, port)
 	}
 	var errs []error
 	for _, a := range addrs {
@@ -526,7 +526,7 @@ func (b *Backend) Dial(ctx context.Context, id string, port int) (net.Conn, erro
 		}
 		errs = append(errs, err)
 	}
-	return nil, fmt.Errorf("dial container port %d: %w", port, errors.Join(errs...))
+	return nil, fmt.Errorf("%w: port %d: %w", backend.ErrPortUnreachable, port, errors.Join(errs...))
 }
 
 func envList(m map[string]string) []string {

@@ -312,7 +312,7 @@ func (b *Backend) Listen(ctx context.Context, id string, spec backend.ListenSpec
 	addr := net.JoinHostPort(bind, strconv.Itoa(spec.Port)) + "/" + proto
 	cmd := []string{"/bin/sh", "-c", listenScript, "sh", bind, strconv.Itoa(spec.Port), proto,
 		"/run/knoll-lsn/" + spec.ID, listenPerl, listenPython}
-	c, status, err := b.execRelay(ctx, id, "listener "+addr, "den:"+addr, "knoll-lsn ", "0", cmd)
+	c, status, err := b.execRelay(ctx, id, "listener "+addr, "den:"+addr, "knoll-lsn ", cmd)
 	if err != nil {
 		return nil, err
 	}

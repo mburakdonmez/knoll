@@ -112,7 +112,7 @@ func (b *Backend) startRelay(ctx context.Context, id string, port int, cmd []str
 // startRelayTo is startRelay for any target. what names the target in
 // errors, remote is the RemoteAddr of the connection.
 func (b *Backend) startRelayTo(ctx context.Context, id, what, remote string, cmd []string, noRelay error) (*forwardConn, error) {
-	c, status, err := b.execRelay(ctx, id, what, remote, "knoll-fwd ", "0", cmd)
+	c, status, err := b.execRelay(ctx, id, what, remote, "knoll-fwd ", cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -131,30 +131,14 @@ func (b *Backend) startRelayTo(ctx context.Context, id, what, remote string, cmd
 	return nil, fmt.Errorf("%s relay: unexpected answer %q", what, status)
 }
 
-// Stream uses the exec stream of the port relays: see execRelay and forwardConn.
-func (b *Backend) Stream(ctx context.Context, id string, opts backend.StreamOptions) (backend.Conn, string, error) {
-	c, status, err := b.execRelay(ctx, id, opts.Name, "den:"+opts.Name, opts.Prefix, opts.User, opts.Cmd)
-	if err != nil {
-		return nil, "", err
-	}
-	rest, ok := strings.CutPrefix(status, "ok ")
-	if !ok {
-		c.hj.Close()
-		return nil, status, nil
-	}
-	pid, _, _ := strings.Cut(rest, " ")
-	c.pid, _ = strconv.Atoi(pid)
-	return c, status, nil
-}
-
-// execRelay starts a program in the container as user and reads its status
+// execRelay starts a program in the container as root and reads its status
 // line: the first stderr line that starts with prefix. It returns the line
 // without the prefix.
-func (b *Backend) execRelay(ctx context.Context, id, what, remote, prefix, user string, cmd []string) (*forwardConn, string, error) {
+func (b *Backend) execRelay(ctx context.Context, id, what, remote, prefix string, cmd []string) (*forwardConn, string, error) {
 	start, cancel := context.WithTimeoutCause(ctx, forwardHandshake, fmt.Errorf("%s relay: no answer in %s", what, forwardHandshake))
 	defer cancel()
 	cr, err := b.cli.ExecCreate(start, id, client.ExecCreateOptions{
-		User:         user,
+		User:         "0",
 		Cmd:          cmd,
 		AttachStdin:  true,
 		AttachStdout: true,
@@ -173,7 +157,7 @@ func (b *Backend) execRelay(ctx context.Context, id, what, remote, prefix, user 
 		}
 		return nil, "", mapErr(err)
 	}
-	c := &forwardConn{b: b, container: id, remote: remote, user: user, hj: att.HijackedResponse}
+	c := &forwardConn{b: b, container: id, remote: remote, hj: att.HijackedResponse}
 	c.dm.r = att.Reader
 	stop := context.AfterFunc(start, func() { _ = att.Conn.SetReadDeadline(time.Unix(1, 0)) })
 	status, err := c.dm.status(prefix)
@@ -194,7 +178,6 @@ type forwardConn struct {
 	b         *Backend
 	container string
 	remote    string // RemoteAddr
-	user      string // of the program, and of its kill: the container gives the pid
 	pid       int
 	hj        client.HijackedResponse
 	dm        demux
@@ -229,7 +212,7 @@ func (c *forwardConn) Close() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			_, _ = c.b.Exec(ctx, c.container, backend.ExecOptions{
-				Cmd: []string{"/bin/sh", "-c", forwardKill, "sh", strconv.Itoa(c.pid)}, User: c.user,
+				Cmd: []string{"/bin/sh", "-c", forwardKill, "sh", strconv.Itoa(c.pid)}, User: "0",
 			})
 		}()
 	})

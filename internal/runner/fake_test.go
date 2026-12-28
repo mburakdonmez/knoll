@@ -74,8 +74,8 @@ type fakeBackend struct {
 	// without perl and python3.
 	udpPorts   map[int]string
 	noUDPRelay bool
-	// streamHook answers Stream; nil: ErrNotFound.
-	streamHook func(opts backend.StreamOptions) (backend.Conn, string, error)
+	// dialHook answers Dial for each port but the one of VNC; nil: ErrPortUnreachable.
+	dialHook func(ctx context.Context, port int) (net.Conn, error)
 	// statsHook, when set, answers Stats of running containers. Without it
 	// Stats returns a sample of the time of the call and zero counters.
 	statsHook func(id string) (backend.ContainerStats, error)
@@ -707,13 +707,20 @@ func (f *fakeBackend) PTY(context.Context, string, backend.PTYOptions) (backend.
 }
 
 // Dial answers with an RFB banner, like Xvnc.
-func (f *fakeBackend) Dial(_ context.Context, id string, _ int) (net.Conn, error) {
+func (f *fakeBackend) Dial(ctx context.Context, id string, port int) (net.Conn, error) {
 	f.mu.Lock()
 	c, ok := f.conts[id]
 	running := ok && c.Running
+	hook := f.dialHook
 	f.mu.Unlock()
 	if !running {
 		return nil, backend.ErrNotRunning
+	}
+	if port != vncPort {
+		if hook == nil {
+			return nil, backend.ErrPortUnreachable
+		}
+		return hook(ctx, port)
 	}
 	a, b := net.Pipe()
 	go func() {
@@ -765,21 +772,6 @@ func (f *fakeBackend) ForwardUDP(ctx context.Context, id string, port int) (back
 		return nil, err
 	}
 	return fakeDatagram{conn}, nil
-}
-
-func (f *fakeBackend) Stream(_ context.Context, id string, opts backend.StreamOptions) (backend.Conn, string, error) {
-	f.mu.Lock()
-	c, ok := f.conts[id]
-	running := ok && c.Running
-	hook := f.streamHook
-	f.mu.Unlock()
-	if !running {
-		return nil, "", backend.ErrNotRunning
-	}
-	if hook == nil {
-		return nil, "", backend.ErrNotFound
-	}
-	return hook(opts)
 }
 
 type fakeDatagram struct{ net.Conn }

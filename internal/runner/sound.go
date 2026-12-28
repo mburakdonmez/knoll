@@ -1,26 +1,39 @@
 package runner
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mburakdonmez/knoll/images"
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// soundProgram is the sound helper of a desktop den. The node runs it once for each listener, so an old den needs only
-// the package pulseaudio, and a fix needs no new image.
-//
-//go:embed sound.py
-var soundProgram string
+// soundPortProgram listens on soundPort of a desktop den and runs soundProgram, the sound helper, for each listener. The
+// node starts it when a listener comes, so an old den needs only the package pulseaudio, and a fix needs no new image.
+var (
+	//go:embed soundport.py
+	soundPortProgram string
+	//go:embed sound.py
+	soundProgram string
+)
 
 const (
-	soundScript = `command -v python3 >/dev/null 2>&1 || { echo "knoll-snd none" >&2; exit 1; }; exec python3 -I -c "$0" "$@"`
-	soundPrefix = "knoll-snd "
+	soundScript = `command -v python3 >/dev/null 2>&1 || { echo none; exit 1; }; exec python3 -I -c "$0" "$@"`
+	// soundPort is below the ports that Linux and gVisor give to outgoing connections.
+	soundPort = 14713
 	// soundProto is the protocol of the sound connections in portConns: they have no port, and they close with the den.
 	soundProto = "speaker"
 	// MaxListeners is the number of open speaker connections of one den.
@@ -33,11 +46,27 @@ const (
 	CodecPCM  = "pcm"
 )
 
+// Time limits of a sound connection.
+const (
+	soundStart  = 30 * time.Second // the exec that starts the sound port
+	soundDial   = 5 * time.Second  // a connection to a new sound port, with its proof
+	soundRedial = time.Second      // the same for one that worked before and can be gone
+	soundStatus = 30 * time.Second // the status of the helper: the sound server can start first
+)
+
 // Errors of OpenSpeaker.
 var (
 	ErrNoSoundServer    = errors.New("no sound server in the den")
 	ErrTooManyListeners = errors.New("too many listeners")
+	ErrNoSoundPort      = errors.New("the node cannot reach the sound port of the den")
+	ErrSoundPortBusy    = errors.New("another program has the sound port of the den")
 )
+
+// soundServer is what the node knows about the sound port of a den. The key is only here and in the memory of the den.
+type soundServer struct {
+	starting chan struct{} // holds one value while the node starts a sound port
+	key      []byte        // of the sound port that answered last; under Runner.mu
+}
 
 // CheckSpeaker reports whether den id is a running desktop den that the caller sees.
 func (r *Runner) CheckSpeaker(ctx context.Context, id string) error {
@@ -57,30 +86,166 @@ func (r *Runner) OpenSpeaker(ctx context.Context, id, codec string) (PortConn, s
 		return nil, "", ErrTooManyListeners
 	}
 	user, _ := execDefaults(rec, "", "")
-	conn, status, err := be.Stream(ctx, rec.ContainerID, backend.StreamOptions{
-		Name: "sound helper", User: user, Prefix: soundPrefix,
-		Cmd: []string{"/bin/sh", "-c", soundScript, soundProgram, codec, images.SoundConfig},
-	})
-	if conn == nil {
+	conn, status, err := r.openSound(ctx, be, rec.ID, rec.ContainerID, user, codec)
+	if err != nil {
 		end()
-		if err != nil {
-			return nil, "", err
-		}
+		return nil, "", fmt.Errorf("sound of den %s: %w", rec.Name, err)
+	}
+	conn.end = end
+	got, ok := strings.CutPrefix(status, "ok ") // from the den
+	if !ok || got != CodecOpus && got != CodecPCM {
+		_ = conn.Close()
 		if status == "none" {
 			return nil, "", ErrNoSoundServer
 		}
-		return nil, "", fmt.Errorf("sound helper of den %s: %.200q", rec.Name, strings.TrimPrefix(status, "err "))
+		return nil, "", fmt.Errorf("sound helper of den %s: %.200q", rec.Name, status)
 	}
-	c := &portConn{Conn: soundConn{conn, end}, key: portKey{rec.ID, 0, soundProto}, kind: soundProto, owner: &r.portConns, done: make(chan struct{})}
+	c := &portConn{Conn: conn, key: portKey{rec.ID, 0, soundProto}, kind: soundProto, owner: &r.portConns, done: make(chan struct{})}
 	c.last.Store(r.now().UnixNano())
 	r.portConns.add(c)
 	r.touch(rec.ID)
-	f := strings.Fields(status) // ok <pid> <codec>, from the den
-	if len(f) != 3 || f[2] != CodecOpus && f[2] != CodecPCM {
-		_ = c.Close()
-		return nil, "", fmt.Errorf("sound helper of den %s: unexpected answer %.200q", rec.Name, status)
+	return c, got, nil
+}
+
+// openSound connects to the sound port of a den, and starts it first when it does not run. words are the arguments of the
+// helper. It returns the first line of the helper.
+func (r *Runner) openSound(ctx context.Context, be backend.Backend, id, container, user, words string) (*soundConn, string, error) {
+	conn, err := r.connectSound(ctx, be, id, container, user, words)
+	if err != nil {
+		return nil, "", err
 	}
-	return c, f[2], nil
+	ctx, cancel := context.WithTimeout(ctx, soundStatus)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	line, err := conn.r.ReadSlice('\n')
+	status := strings.TrimSpace(string(line))
+	if !stop() {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = conn.Conn.Close()
+		return nil, "", fmt.Errorf("the sound helper gave no status: %w", err)
+	}
+	return conn, status, nil
+}
+
+func (r *Runner) connectSound(ctx context.Context, be backend.Backend, id, container, user, words string) (*soundConn, error) {
+	r.mu.Lock()
+	s := r.sounds[id]
+	if s == nil {
+		s = &soundServer{starting: make(chan struct{}, 1)}
+		r.sounds[id] = s
+	}
+	key := s.key
+	r.mu.Unlock()
+	if key != nil {
+		if conn, err := dialSound(ctx, be, container, key, words, soundRedial); err == nil || ctx.Err() != nil {
+			return conn, err
+		}
+	}
+	select {
+	case s.starting <- struct{}{}:
+		defer func() { <-s.starting }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	r.mu.Lock()
+	now := s.key
+	r.mu.Unlock()
+	if !bytes.Equal(now, key) { // another call started a sound port in the meantime
+		if conn, err := dialSound(ctx, be, container, now, words, soundRedial); err == nil || ctx.Err() != nil {
+			return conn, err
+		}
+	}
+	key = make([]byte, 32)
+	_, _ = rand.Read(key)
+	if err := startSound(ctx, be, container, user, key); err != nil {
+		return nil, err
+	}
+	conn, err := dialSound(ctx, be, container, key, words, soundDial)
+	if errors.Is(err, backend.ErrPortUnreachable) && ctx.Err() == nil {
+		return nil, fmt.Errorf("%w: %w", ErrNoSoundPort, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	s.key = key
+	r.mu.Unlock()
+	return conn, nil
+}
+
+// startSound starts the sound port in the den, with a short exec. It replaces one that the node does not know. The key
+// goes over stdin: the arguments and the environment of a program are open to others.
+func startSound(ctx context.Context, be backend.Backend, container, user string, key []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, soundStart)
+	defer cancel()
+	out := capped{max: 4096}
+	_, err := be.Exec(ctx, container, backend.ExecOptions{
+		Cmd:  []string{"/bin/sh", "-c", soundScript, soundPortProgram, strconv.Itoa(soundPort), soundProgram, images.SoundConfig},
+		User: user, Stdin: bytes.NewReader(key), Stdout: &out,
+	})
+	if err != nil {
+		return fmt.Errorf("start the sound port: %w", err)
+	}
+	switch answer := strings.TrimSpace(out.String()); answer {
+	case "ok":
+		return nil
+	case "none":
+		return ErrNoSoundServer
+	case "busy":
+		return ErrSoundPortBusy
+	default:
+		return fmt.Errorf("start the sound port: %.200q", answer)
+	}
+}
+
+// dialSound connects to the sound port of a den and sends words to it. Each side proves that it has the key, and the key
+// stays secret: another program can have the port, and on some computers the address of the den leads to another one.
+func dialSound(ctx context.Context, be backend.Backend, container string, key []byte, words string, limit time.Duration) (*soundConn, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	conn, err := be.Dial(ctx, container, soundPort)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	err = proveSound(conn, key, words)
+	if !stop() {
+		err = ctx.Err()
+	}
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("sound port: %w", err)
+	}
+	return &soundConn{Conn: conn, r: bufio.NewReaderSize(conn, 4096)}, nil
+}
+
+func proveSound(conn net.Conn, key []byte, words string) error {
+	var both [64]byte // the random bytes of the den, then of the node
+	if _, err := io.ReadFull(conn, both[:32]); err != nil {
+		return err
+	}
+	_, _ = rand.Read(both[32:])
+	msg := append(both[32:64:64], soundProof(key, "node", both[:])...)
+	if _, err := conn.Write(append(msg, words+"\n"...)); err != nil {
+		return err
+	}
+	var theirs [sha256.Size]byte
+	if _, err := io.ReadFull(conn, theirs[:]); err != nil {
+		return err
+	}
+	if !hmac.Equal(theirs[:], soundProof(key, "den", both[:])) {
+		return errors.New("wrong proof")
+	}
+	return nil
+}
+
+func soundProof(key []byte, side string, both []byte) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(side))
+	h.Write(both)
+	return h.Sum(nil)
 }
 
 // Running reports whether the container of den id runs now. An error counts as running: it proves nothing.
@@ -110,13 +275,19 @@ func (r *Runner) addListener(id string) (end func(), ok bool) {
 	}, true
 }
 
-// soundConn ends the count of a listener. Its portConn closes it once.
+// soundConn is the connection to a sound helper, and ends the count of its listener. Its portConn closes it once.
 type soundConn struct {
-	backend.Conn
+	net.Conn
+	r   *bufio.Reader
 	end func()
 }
 
-func (c soundConn) Close() error {
+func (c *soundConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// CloseWrite is Close: the helper ends when its stdin ends.
+func (c *soundConn) CloseWrite() error { return c.Close() }
+
+func (c *soundConn) Close() error {
 	c.end()
 	return c.Conn.Close()
 }

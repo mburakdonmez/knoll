@@ -22,6 +22,8 @@ var (
 	ErrUnavailable = errors.New("engine unavailable")
 	// ErrRefused: nothing accepts connections on a container port.
 	ErrRefused = errors.New("connection refused")
+	// ErrPortUnreachable: Dial has no way to a container port, or nothing listens there.
+	ErrPortUnreachable = errors.New("container port not reachable")
 	// ErrNoRelay: the container image has no program to relay a port with.
 	ErrNoRelay = errors.New("no relay program in the image")
 	// ErrNoUDPRelay: the container image has no perl or python3 for UDP.
@@ -136,10 +138,6 @@ type Backend interface {
 	// ForwardUnix connects to a unix socket path inside a running container
 	// (the handoff socket of a Listener).
 	ForwardUnix(ctx context.Context, id, path string) (Conn, error)
-	// Stream starts a program in a running container and waits for its status line. It returns the line without
-	// the prefix. The program runs on only after a status "ok <pid> ...": then Conn is its stdin and stdout, and
-	// Close ends it. For every other status Conn is nil.
-	Stream(ctx context.Context, id string, opts StreamOptions) (Conn, string, error)
 	// Logs returns the last tail lines of the container output as plain text.
 	Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error)
 
@@ -326,14 +324,6 @@ type ExecOptions struct {
 type ExecResult struct {
 	ExitCode int
 	TimedOut bool
-}
-
-// StreamOptions runs a program for Backend.Stream.
-type StreamOptions struct {
-	Name   string // for errors, for example "sound helper"
-	Cmd    []string
-	User   string
-	Prefix string // the first line on stderr with this prefix is the status line
 }
 
 // PTYOptions starts an interactive process on a pseudo terminal.

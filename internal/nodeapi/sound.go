@@ -28,6 +28,8 @@ const (
 	closeSoundNone  websocket.StatusCode = 4010 // no sound server in the den
 	closeSoundMany  websocket.StatusCode = 4011 // too many listeners
 	closeSoundEnded websocket.StatusCode = 4012 // the sound server or its helper ended
+	closeSoundPort  websocket.StatusCode = 4013 // the node cannot reach the sound port of the den
+	closeSoundBusy  websocket.StatusCode = 4014 // another program has the sound port
 )
 
 // Message types of the den sound (docs/ARCHITECTURE.md, Sound).
@@ -134,11 +136,17 @@ func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
 			conn.Close()
 		}
 		return
-	case errors.Is(err, runner.ErrNoSoundServer):
-		c.Close(closeSoundNone, err.Error())
+	case errors.Is(err, runner.ErrNoSoundServer): // a close reason has at most 123 bytes, so it is not err
+		c.Close(closeSoundNone, runner.ErrNoSoundServer.Error())
 		return
 	case errors.Is(err, runner.ErrTooManyListeners):
-		c.Close(closeSoundMany, err.Error())
+		c.Close(closeSoundMany, runner.ErrTooManyListeners.Error())
+		return
+	case errors.Is(err, runner.ErrNoSoundPort):
+		c.Close(closeSoundPort, runner.ErrNoSoundPort.Error())
+		return
+	case errors.Is(err, runner.ErrSoundPortBusy):
+		c.Close(closeSoundBusy, runner.ErrSoundPortBusy.Error())
 		return
 	case err != nil:
 		s.log.Warn("den sound did not start", "den", id, "err", err)

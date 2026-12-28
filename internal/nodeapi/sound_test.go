@@ -356,7 +356,9 @@ func TestSpeakerCloseCodes(t *testing.T) {
 		err  error
 		code websocket.StatusCode
 	}{
-		"no sound server":    {runner.ErrNoSoundServer, closeSoundNone},
+		"no sound server":    {fmt.Errorf("den %s: %w", strings.Repeat("n", 200), runner.ErrNoSoundServer), closeSoundNone},
+		"no way to the port": {fmt.Errorf("den %s: %w", strings.Repeat("n", 200), runner.ErrNoSoundPort), closeSoundPort},
+		"busy port":          {fmt.Errorf("den %s: %w", strings.Repeat("n", 200), runner.ErrSoundPortBusy), closeSoundBusy},
 		"too many listeners": {runner.ErrTooManyListeners, closeSoundMany},
 		"helper error":       {fmt.Errorf("exec failed"), closeSoundEnded},
 	} {

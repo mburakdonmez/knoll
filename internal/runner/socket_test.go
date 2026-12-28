@@ -270,14 +270,6 @@ func (l *switchBackend) ForwardUnix(ctx context.Context, id, path string) (backe
 	return b.ForwardUnix(ctx, id, path)
 }
 
-func (l *switchBackend) Stream(ctx context.Context, id string, opts backend.StreamOptions) (backend.Conn, string, error) {
-	b, err := l.get()
-	if err != nil {
-		return nil, "", err
-	}
-	return b.Stream(ctx, id, opts)
-}
-
 func (l *switchBackend) Commit(ctx context.Context, containerID, ref string, changes []string, pause bool) (string, error) {
 	b, err := l.get()
 	if err != nil {

@@ -490,6 +490,10 @@ func testSpeaker(t *testing.T, c *client, base, id string) {
 			t.Fatal(err)
 		}
 	}
+	// The program of the sound port left the exec that started it.
+	if res := c.exec(id, model.ExecRequest{Shell: "ps -o ppid= -p $(cat /run/user/1000/knoll-sound.pid)"}); strings.TrimSpace(res.Stdout) != "1" {
+		t.Fatalf("the parent of the sound port is %q: %s", res.Stdout, res.Stderr)
+	}
 }
 
 func envOr(k, def string) string {

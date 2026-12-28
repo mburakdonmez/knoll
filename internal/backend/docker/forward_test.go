@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -13,11 +12,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/mburakdonmez/knoll/internal/backend"
 )
 
 // streamFrame is one frame of an exec stream: 1 is stdout, 2 is stderr.
@@ -28,10 +24,10 @@ func streamFrame(stream byte, data string) []byte {
 
 func TestStatusKeepsOnlySomeEarlyData(t *testing.T) {
 	early := streamFrame(1, strings.Repeat("x", 32<<10))
-	ok := streamFrame(2, "knoll-snd ok 7 opus\n")
+	ok := streamFrame(2, "knoll-fwd ok 7\n")
 
 	d := demux{r: bufio.NewReader(bytes.NewReader(bytes.Join([][]byte{early, early, ok}, nil)))}
-	if s, err := d.status("knoll-snd "); err != nil || s != "ok 7 opus" {
+	if s, err := d.status("knoll-fwd "); err != nil || s != "ok 7" {
 		t.Fatalf("status %q %v", s, err)
 	}
 	if got, _ := io.ReadAll(&d); len(got) != 64<<10 {
@@ -39,7 +35,7 @@ func TestStatusKeepsOnlySomeEarlyData(t *testing.T) {
 	}
 
 	d = demux{r: bufio.NewReader(bytes.NewReader(bytes.Repeat(early, 256)))}
-	if s, err := d.status("knoll-snd "); err == nil || !strings.Contains(err.Error(), "before its status") {
+	if s, err := d.status("knoll-fwd "); err == nil || !strings.Contains(err.Error(), "before its status") {
 		t.Fatalf("status %q %v", s, err)
 	}
 	if len(d.pending) > maxEarly {
@@ -51,7 +47,7 @@ func TestStatusKeepsOnlySomeEarlyData(t *testing.T) {
 func TestStatusErrorIsShort(t *testing.T) {
 	text := streamFrame(2, strings.Repeat("\x01", 4000))
 	d := demux{r: bufio.NewReader(bytes.NewReader(bytes.Join([][]byte{text, streamFrame(2, strings.Repeat("\x01", 32<<10))}, nil)))}
-	_, err := d.status("knoll-snd ")
+	_, err := d.status("knoll-fwd ")
 	if err == nil || !strings.Contains(err.Error(), "relay ended: \x01") || len(err.Error()) > 300 {
 		t.Fatalf("an error of %d bytes", len(fmt.Sprint(err)))
 	}
@@ -90,19 +86,14 @@ func TestStreamEndsAfterMuchStderr(t *testing.T) {
 	}
 }
 
-// execEngine is an engine with one container. users gets the user of each exec. stream answers the start of an exec.
-func execEngine(t *testing.T, stream func(n int32, c net.Conn)) (b *Backend, users chan string) {
+// execEngine is an engine with one container. stream answers the start of an exec.
+func execEngine(t *testing.T, stream func(c net.Conn)) *Backend {
 	t.Helper()
-	users = make(chan string, 8)
-	var starts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Api-Version", "1.48")
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/_ping"):
 		case strings.HasSuffix(req.URL.Path, "/containers/c1/exec"):
-			var body struct{ User string }
-			_ = json.NewDecoder(req.Body).Decode(&body)
-			users <- body.User
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"Id":"e1"}`)
@@ -114,7 +105,7 @@ func execEngine(t *testing.T, stream func(n int32, c net.Conn)) (b *Backend, use
 				return
 			}
 			defer c.Close()
-			stream(starts.Add(1), c)
+			stream(c)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -124,52 +115,26 @@ func execEngine(t *testing.T, stream func(n int32, c net.Conn)) (b *Backend, use
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b, users
+	return b
 }
 
 const upgraded = "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
 
-// The container gives the pid of the kill, so the kill has only the rights of the program.
-func TestStreamKillsAsItsUser(t *testing.T) {
-	b, users := execEngine(t, func(n int32, c net.Conn) {
-		_, _ = io.WriteString(c, upgraded)
-		if n == 1 {
-			_, _ = c.Write(streamFrame(2, "knoll-snd ok 42 opus\n"))
-			_, _ = io.Copy(io.Discard, c)
-		}
-	})
-	c, status, err := b.Stream(t.Context(), "c1", backend.StreamOptions{Name: "sound helper", Prefix: "knoll-snd ", User: "knoll", Cmd: []string{"x"}})
-	if err != nil || status != "ok 42 opus" {
-		t.Fatalf("%q %v", status, err)
-	}
-	_ = c.Close()
-	for _, what := range []string{"program", "kill"} {
-		select {
-		case u := <-users:
-			if u != "knoll" {
-				t.Fatalf("the %s runs as %q", what, u)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("no exec for the %s", what)
-		}
-	}
-}
-
 // An engine that hangs: the start gives up at the limit and closes its connection, so the exec has no stdin.
-func TestStreamGivesUp(t *testing.T) {
+func TestForwardGivesUp(t *testing.T) {
 	defer func(d time.Duration) { forwardHandshake = d }(forwardHandshake)
 	forwardHandshake = 100 * time.Millisecond
 	for name, first := range map[string]string{"before the start": "", "before the status": upgraded} {
 		t.Run(name, func(t *testing.T) {
 			closed := make(chan struct{})
-			b, _ := execEngine(t, func(_ int32, c net.Conn) {
+			b := execEngine(t, func(c net.Conn) {
 				_, _ = io.WriteString(c, first)
 				_, _ = io.Copy(io.Discard, c)
 				close(closed)
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			_, _, err := b.Stream(ctx, "c1", backend.StreamOptions{Name: "sound helper", Prefix: "knoll-snd ", Cmd: []string{"x"}})
+			_, err := b.Forward(ctx, "c1", 8080)
 			if err == nil || !strings.Contains(err.Error(), "no answer in 100ms") {
 				t.Fatalf("got %v", err)
 			}

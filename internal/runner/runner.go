@@ -111,9 +111,10 @@ type Runner struct {
 	gone      map[string]goneDen    // dens deleted when they stopped, for goneKeep (see deleteStopped)
 	late      chan struct{}         // wakes watchLate
 	now       func() time.Time
-	vnc       map[string]int // den -> open VNC connections (see openVNC)
-	listeners map[string]int // den -> open speaker connections (see addListener)
-	sessions  sessions       // open terminals and VNC connections of each den (see closeSessions)
+	vnc       map[string]int          // den -> open VNC connections (see openVNC)
+	listeners map[string]int          // den -> open speaker connections (see addListener)
+	sounds    map[string]*soundServer // by den (see connectSound)
+	sessions  sessions                // open terminals and VNC connections of each den (see closeSessions)
 	metrics   *metrics
 	act       *activity.Log
 
@@ -211,7 +212,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		jobs:    cfg.Jobs,
 		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, late: make(chan struct{}, 1), now: time.Now,
 		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{}, resumed: make(chan struct{}),
-		vnc: map[string]int{}, listeners: map[string]int{}, sessions: sessions{}, inputs: map[string]*inputLock{}, metrics: newMetrics(),
+		vnc: map[string]int{}, listeners: map[string]int{}, sounds: map[string]*soundServer{}, sessions: sessions{}, inputs: map[string]*inputLock{}, metrics: newMetrics(),
 	}
 	r.initEntrances()
 	if r.jobs == nil {

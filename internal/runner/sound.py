@@ -1,8 +1,9 @@
-# The sound helper: it runs in a desktop den for one listener and writes the sound of the den to stdout.
-# argv: the codec (opus or pcm) and the text of images/desktop/knoll.pa. The first line on stderr is the status:
-#   knoll-snd ok <pid> <codec>   frames follow (pcm also when the den has no libopus)
-#   knoll-snd none               the den has no sound server
-#   knoll-snd err <text>
+# The sound helper: it runs in a desktop den for one listener and writes the sound of the den to stdout. stdin and stdout
+# are the connection of the node to soundport.py.
+# argv: the codec (opus or pcm) and the text of images/desktop/knoll.pa. The first line on stdout is the status:
+#   ok <codec>   frames follow (pcm also when the den has no libopus)
+#   none         the den has no sound server
+#   err <text>
 # A frame is [u8 type][u16 body length][u32 time in ms][payload], big-endian: type 1 is 20 ms of sound, type 2 is a
 # heartbeat (each second, no payload). Silence has no frames. The program ends when its stdin ends.
 import ctypes as C, fcntl, os, re, struct, subprocess, sys, threading, time
@@ -11,8 +12,7 @@ codec, conf = sys.argv[1], sys.argv[2]
 
 
 def status(text):
-    sys.stderr.write("knoll-snd " + text + "\n")
-    sys.stderr.flush()
+    os.write(1, (text + "\n").encode("utf-8", "replace"))
 
 
 def end(text):
@@ -30,11 +30,6 @@ def watch():
 
 
 threading.Thread(target=watch, daemon=True).start()
-try:
-    os.setpgrp()
-except OSError:
-    pass  # runc: the exec process already leads its own session
-
 run = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
 os.environ["XDG_RUNTIME_DIR"] = run
 # With a server address, libpulse never starts a server by itself. The latency of the apps is not for this program.
@@ -141,8 +136,7 @@ if opus:
     opus.opus_encoder_ctl(C.c_void_p(encoder), 4002, C.c_int(96000))  # OPUS_SET_BITRATE
     opus.opus_encoder_ctl(C.c_void_p(encoder), 4010, C.c_int(5))  # OPUS_SET_COMPLEXITY
     packet = C.create_string_buffer(1276)
-status("ok %d %s" % (os.getpid(), codec))
-os.dup2(os.open("/dev/null", os.O_WRONLY), 2)
+status("ok " + codec)
 
 
 def out(kind, now, payload=b""):

@@ -1103,6 +1103,7 @@ func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Recor
 	r.entrancesDenDeleted(id)
 	r.mu.Lock()
 	delete(r.locks, id)
+	delete(r.sounds, id)
 	r.mu.Unlock()
 	r.forget(id)
 	r.act.MarkDeleted(id)

@@ -1,37 +1,108 @@
 package runner
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/mburakdonmez/knoll/images"
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
+	"github.com/mburakdonmez/knoll/internal/store"
 )
 
-// pipeConn is the stream of a sound helper.
-type pipeConn struct{ net.Conn }
+// soundDen is the sound port of the dens of a fake engine.
+type soundDen struct {
+	helpers chan net.Conn // the den side of each connection, after its status line
 
-func (pipeConn) CloseWrite() error { return nil }
+	mu     sync.Mutex
+	answer string // of a start; "" is ok
+	status string // of a helper; "" is ok with the codec that the node wants
+	deaf   bool   // no way to the port
+	key    []byte // of the running port; nil: none runs
+	starts int
+	execs  int // execs that run now
+}
 
-// soundFake is an engine whose dens have a sound server. The helper ends of the streams come on the channel.
-func soundFake() (*fakeBackend, chan net.Conn) {
+func soundFake() (*fakeBackend, *soundDen) {
 	f := seedImages(newFake())
-	helpers := make(chan net.Conn, 2*MaxListeners)
-	f.streamHook = func(opts backend.StreamOptions) (backend.Conn, string, error) {
-		a, b := net.Pipe()
-		helpers <- b
-		return pipeConn{a}, "ok 42 " + opts.Cmd[4], nil
+	d := &soundDen{helpers: make(chan net.Conn, 4*MaxListeners)}
+	f.execHook, f.dialHook = d.exec, d.dial
+	return f, d
+}
+
+func (d *soundDen) set(change func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	change()
+}
+
+func (d *soundDen) exec(_ context.Context, opts backend.ExecOptions) (backend.ExecResult, error) {
+	if !slices.Contains(opts.Cmd, soundPortProgram) {
+		return backend.ExecResult{}, nil
 	}
-	return f, helpers
+	d.set(func() { d.starts++; d.execs++ })
+	defer d.set(func() { d.execs-- })
+	time.Sleep(20 * time.Millisecond) // other listeners come in the meantime
+	key, err := io.ReadAll(opts.Stdin)
+	if err != nil || len(key) != 32 {
+		return backend.ExecResult{}, errors.New("no key on stdin")
+	}
+	for _, arg := range opts.Cmd {
+		if strings.Contains(arg, string(key)) {
+			return backend.ExecResult{}, errors.New("the key is an argument")
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.answer != "" {
+		_, _ = io.WriteString(opts.Stdout, d.answer+"\n")
+		return backend.ExecResult{}, nil
+	}
+	d.key = key
+	_, _ = io.WriteString(opts.Stdout, "ok\n")
+	return backend.ExecResult{}, nil
+}
+
+func (d *soundDen) dial(_ context.Context, port int) (net.Conn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.deaf || d.key == nil || port != soundPort {
+		return nil, backend.ErrPortUnreachable
+	}
+	key, status := d.key, d.status
+	node, den := net.Pipe()
+	go func() {
+		ours := bytes.Repeat([]byte{7}, 32)
+		_, _ = den.Write(ours)
+		r := bufio.NewReader(den)
+		msg := make([]byte, 64)
+		if _, err := io.ReadFull(r, msg); err != nil || !bytes.Equal(msg[32:], soundProof(key, "node", append(ours, msg[:32]...))) {
+			den.Close()
+			return
+		}
+		codec, _ := r.ReadString('\n')
+		_, _ = den.Write(soundProof(key, "den", append(ours, msg[:32]...)))
+		if status == "" {
+			status = "ok " + strings.TrimSpace(codec)
+		}
+		_, _ = io.WriteString(den, status+"\n")
+		d.helpers <- den
+	}()
+	return node, nil
 }
 
 func runningDesktop(t *testing.T, r *Runner) model.Den {
@@ -70,7 +141,7 @@ func TestSpeakerNeedsARunningVisibleDesktop(t *testing.T) {
 }
 
 func TestSpeakerStopsWithTheDen(t *testing.T) {
-	f, helpers := soundFake()
+	f, d := soundFake()
 	r := newTestRunner(t, tempHome(t), f, Config{})
 	ctx := context.Background()
 	desk := runningDesktop(t, r)
@@ -85,9 +156,9 @@ func TestSpeakerStopsWithTheDen(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitClosed(t, c, ReasonStopped)
-	helper := <-helpers
+	helper := <-d.helpers
 	_ = helper.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := helper.Read(make([]byte, 1)); err == nil || errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timeout") {
+	if _, err := helper.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("the helper stays after the stop of the den: %v", err)
 	}
 }
@@ -121,6 +192,141 @@ func TestSpeakerLimit(t *testing.T) {
 	}
 }
 
+// Listeners at the same moment need one start, no exec stays open, and the node starts the port again only after its end.
+func TestSpeakerStartsThePortOnce(t *testing.T) {
+	f, d := soundFake()
+	home := tempHome(t)
+	r := newTestRunner(t, home, f, Config{})
+	ctx := context.Background()
+	desk := runningDesktop(t, r)
+	listen := func(r *Runner, starts int) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range MaxListeners {
+			wg.Go(func() {
+				c, _, err := r.OpenSpeaker(ctx, desk.ID, CodecOpus)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer c.Close()
+				d.set(func() {
+					if d.execs != 0 {
+						t.Errorf("%d execs are open", d.execs)
+					}
+				})
+			})
+		}
+		wg.Wait()
+		d.set(func() {
+			if d.starts != starts {
+				t.Errorf("%d starts, want %d", d.starts, starts)
+			}
+		})
+	}
+	listen(r, 1)
+	listen(r, 1)
+	d.set(func() { d.key = nil }) // the port ended
+	listen(r, 2)
+	r.Close()
+	listen(newTestRunner(t, home, f, Config{}), 3) // a new node process has no key
+}
+
+func TestSpeakerProblemsOfThePort(t *testing.T) {
+	f, d := soundFake()
+	r := newTestRunner(t, tempHome(t), f, Config{})
+	desk := runningDesktop(t, r)
+	for name, tc := range map[string]struct {
+		change func()
+		want   error
+		text   string
+	}{
+		"no way to the port": {func() { d.deaf = true }, ErrNoSoundPort, ""},
+		"busy":               {func() { d.answer = "busy" }, ErrSoundPortBusy, ""},
+		"no python3":         {func() { d.answer = "none" }, ErrNoSoundServer, ""},
+		"error":              {func() { d.answer = "err no space" }, nil, "no space"},
+		"hostile answer":     {func() { d.answer = strings.Repeat("\x01", 1<<20) }, nil, `\x01`},
+		"no sound server":    {func() { d.status = "none" }, ErrNoSoundServer, ""},
+		"helper error":       {func() { d.status = "err no start" }, nil, "no start"},
+		"no codec":           {func() { d.status = "ok " }, nil, "ok"},
+		"another codec":      {func() { d.status = "ok mp3" }, nil, "mp3"},
+		"more words":         {func() { d.status = "ok opus pcm" }, nil, "opus pcm"},
+		"status without end": {func() { d.status = strings.Repeat("x", 1<<20) }, nil, "no status"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d.set(func() { d.answer, d.status, d.deaf, d.key = "", "", false, nil; tc.change() })
+			for range MaxListeners + 1 { // each one gives its place back
+				_, _, err := r.OpenSpeaker(t.Context(), desk.ID, CodecOpus)
+				if err == nil || tc.want != nil && !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.text) || len(err.Error()) > 1200 {
+					t.Fatalf("got %.300v", err)
+				}
+			}
+		})
+	}
+}
+
+// teeConn is a connection that reads from r.
+type teeConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c teeConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// Another program can have the port. It gets no key, and the node believes nothing that it says.
+func TestSoundPortOfAnotherProgram(t *testing.T) {
+	key := bytes.Repeat([]byte{1}, 32)
+	for name, program := range map[string]func(c net.Conn){
+		"gives the proof back": func(c net.Conn) {
+			_, _ = c.Write(make([]byte, 32))
+			msg := make([]byte, 64)
+			_, _ = io.ReadFull(c, msg)
+			_, _ = c.Write(msg[32:])
+		},
+		"makes a proof up": func(c net.Conn) {
+			_, _ = c.Write(make([]byte, 32))
+			_, _ = io.ReadFull(c, make([]byte, 64+5))
+			_, _ = c.Write(make([]byte, 32))
+		},
+		"says nothing": func(c net.Conn) { _, _ = io.Copy(io.Discard, c) },
+		"ends":         func(net.Conn) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			f.addContainer(backend.Container{ID: "c", Running: true})
+			var got bytes.Buffer
+			done := make(chan struct{})
+			f.dialHook = func(context.Context, int) (net.Conn, error) {
+				node, den := net.Pipe()
+				go func() {
+					defer close(done)
+					defer den.Close()
+					program(teeConn{den, io.TeeReader(den, &got)})
+				}()
+				return node, nil
+			}
+			c, err := dialSound(t.Context(), f, "c", key, "opus", 200*time.Millisecond)
+			if err == nil {
+				c.Close()
+				t.Fatal("the node takes the program for the sound port")
+			}
+			<-done
+			if bytes.Contains(got.Bytes(), key) {
+				t.Fatal("the program got the key")
+			}
+		})
+	}
+}
+
+// A clone keeps the files of its source, but its container has the ports of a new den.
+func TestCloneOfAnOldDenHasTheSoundPort(t *testing.T) {
+	r := newTestRunner(t, tempHome(t), newFake(), Config{})
+	spec := r.containerSpec(store.Record{Den: model.Den{ID: "b", Kind: model.KindDesktop, Display: &model.Display{}}, Managed: true, ContainerImage: "knoll/clone:b"})
+	if spec.Image != "knoll/clone:b" || !slices.Contains(spec.LoopbackPorts, soundPort) {
+		t.Fatalf("image %q, ports %v", spec.Image, spec.LoopbackPorts)
+	}
+}
+
 // soundDriver runs sound.py with libraries that open no sound, so it needs no sound server.
 const soundDriver = `import ctypes, sys
 class Lib:
@@ -147,7 +353,7 @@ func TestSoundHelperMakesTheRuntimeFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ := cmd.CombinedOutput()
-	if string(out) != "knoll-snd err no sound\n" {
+	if string(out) != "err no sound\n" {
 		t.Fatalf("status %q", out)
 	}
 	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
@@ -155,38 +361,225 @@ func TestSoundHelperMakesTheRuntimeFolder(t *testing.T) {
 	}
 }
 
-// A helper that does not start gives its place back. The status comes from the den, so any text can come.
-func TestSpeakerHelperAnswers(t *testing.T) {
-	f, _ := soundFake()
-	r := newTestRunner(t, tempHome(t), f, Config{})
-	ctx := context.Background()
-	desk := runningDesktop(t, r)
-	for _, tc := range []struct {
-		status string
-		ran    bool
-		none   bool
-	}{
-		{"none", false, true},
-		{"err the sound server did not start", false, false},
-		{"", false, false},
-		{"ok 42", true, false},
-		{"ok 42 mp3", true, false},
-		{"ok 42 opus pcm", true, false},
+// echoHelper is a sound helper that sends its arguments, then its stdin back.
+const echoHelper = `import os, sys
+os.write(1, ("ok " + sys.argv[1] + "\n").encode())
+while b := os.read(0, 100):
+    os.write(1, b)`
+
+// realPort runs soundport.py on this computer.
+type realPort struct {
+	*fakeBackend
+	t         *testing.T
+	port, dir string
+	program   string
+}
+
+func newRealPort(t *testing.T, times ...string) *realPort {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil || runtime.GOOS != "linux" {
+		t.Skip("needs Linux and python3")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	program := strings.NewReplacer(times...).Replace(soundPortProgram)
+	p := &realPort{fakeBackend: newFake(), t: t, port: port, dir: t.TempDir(), program: program}
+	t.Cleanup(func() {
+		if pid := p.pid(); pid > 1 {
+			if proc, err := os.FindProcess(pid); err == nil {
+				_ = proc.Kill()
+			}
+		}
+	})
+	return p
+}
+
+func (p *realPort) Exec(ctx context.Context, _ string, opts backend.ExecOptions) (backend.ExecResult, error) {
+	args := slices.Clone(opts.Cmd)
+	args[3], args[4], args[5] = p.program, p.port, echoHelper
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+p.dir)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = opts.Stdin, opts.Stdout, opts.Stdout
+	return backend.ExecResult{}, cmd.Run() // it waits until nobody has stdout and stderr
+}
+
+func (p *realPort) Dial(ctx context.Context, _ string, _ int) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", "127.0.0.1:"+p.port)
+}
+
+func (p *realPort) pid() int {
+	b, _ := os.ReadFile(filepath.Join(p.dir, "knoll-sound.pid"))
+	n, _ := strconv.Atoi(string(b))
+	return n
+}
+
+func (p *realPort) start(key []byte) {
+	p.t.Helper()
+	old := p.pid()
+	if err := startSound(p.t.Context(), p, "c", "", key); err != nil {
+		p.t.Fatal(err)
+	}
+	p.until("the server has no pid", func() bool { return p.pid() > 1 && p.pid() != old })
+}
+
+func (p *realPort) until(what string, ok func() bool) {
+	p.t.Helper()
+	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			p.t.Fatal(what)
+		}
+	}
+}
+
+// talk checks that the connection reaches a helper.
+func (p *realPort) talk(c *soundConn, text string) {
+	p.t.Helper()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(c, text); err != nil {
+		p.t.Fatal(err)
+	}
+	got := make([]byte, len(text))
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != text {
+		p.t.Fatalf("the helper sent %q, %v; want %q", got, err, text)
+	}
+}
+
+func (p *realPort) dial(key []byte) *soundConn {
+	p.t.Helper()
+	c, err := dialSound(p.t.Context(), p, "c", key, "opus", 10*time.Second)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.t.Cleanup(func() { c.Conn.Close() })
+	if line, err := c.r.ReadString('\n'); err != nil || line != "ok opus\n" {
+		p.t.Fatalf("status %q %v", line, err)
+	}
+	return c
+}
+
+func running(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	return err == nil && !strings.Contains(string(b), ") Z ")
+}
+
+func TestSoundPortLeavesTheExec(t *testing.T) {
+	p := newRealPort(t, "IDLE = 60", "IDLE = 1")
+	key := []byte("a key that no other text contains")[:32]
+	p.start(key)
+	pid := p.pid()
+	c := p.dial(key)
+	p.talk(c, "hello")
+
+	proc := "/proc/" + strconv.Itoa(pid)
+	for fd := range 3 {
+		if to, err := os.Readlink(proc + "/fd/" + strconv.Itoa(fd)); err != nil || to != "/dev/null" {
+			t.Errorf("file %d of the server is %q, %v", fd, to, err)
+		}
+	}
+	stat, _ := os.ReadFile(proc + "/stat")
+	if f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); f[3] != strconv.Itoa(pid) { // state, parent, group, session
+		t.Errorf("the server is in session %s, want its own one %d", f[3], pid)
+	}
+	for _, name := range []string{"/cmdline", "/environ"} {
+		if b, err := os.ReadFile(proc + name); err != nil || bytes.Contains(b, key) {
+			t.Errorf("%s has the key, or an error: %v", name, err)
+		}
+	}
+	files, _ := os.ReadDir(p.dir)
+	for _, f := range files {
+		if b, _ := os.ReadFile(filepath.Join(p.dir, f.Name())); bytes.Contains(b, key) {
+			t.Errorf("the file %s has the key", f.Name())
+		}
+	}
+
+	time.Sleep(2500 * time.Millisecond)
+	if !running(pid) {
+		t.Fatal("the server ended while a helper runs")
+	}
+	c.Conn.Close()
+	p.until("the server stays after its last helper", func() bool { return !running(pid) })
+}
+
+func TestSoundPortWantsAProof(t *testing.T) {
+	p := newRealPort(t, "WAIT = 5", "WAIT = 1")
+	key := bytes.Repeat([]byte{3}, 32)
+	p.start(key)
+	silent := make([]net.Conn, 40) // more than the server keeps
+	for i := range silent {
+		c, err := p.Dial(t.Context(), "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		silent[i] = c
+	}
+	p.talk(p.dial(key), "in between") // they take no place of the node
+
+	for name, send := range map[string]func(c net.Conn){
+		"missing": func(net.Conn) {},
+		"wrong":   func(c net.Conn) { _, _ = c.Write(make([]byte, 64)) },
+		"long":    func(c net.Conn) { _, _ = c.Write(make([]byte, 1<<20)) },
+		"short":   func(c net.Conn) { _, _ = c.Write(make([]byte, 63)) },
+		"slow": func(c net.Conn) {
+			for range 63 {
+				_, _ = c.Write([]byte{0})
+				time.Sleep(50 * time.Millisecond)
+			}
+		},
+		"the key itself": func(c net.Conn) { _, _ = c.Write(append(make([]byte, 32), key...)) },
 	} {
-		f.mu.Lock()
-		f.streamHook = func(backend.StreamOptions) (backend.Conn, string, error) {
-			if !tc.ran {
-				return nil, tc.status, nil
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, err := p.Dial(t.Context(), "", 0)
+			if err != nil {
+				t.Fatal(err)
 			}
-			a, _ := net.Pipe()
-			return pipeConn{a}, tc.status, nil
-		}
-		f.mu.Unlock()
-		for range MaxListeners + 1 {
-			_, _, err := r.OpenSpeaker(ctx, desk.ID, CodecOpus)
-			if err == nil || errors.Is(err, ErrNoSoundServer) != tc.none || errors.Is(err, ErrTooManyListeners) {
-				t.Fatalf("status %q: %v", tc.status, err)
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			begin := time.Now()
+			go send(c)
+			got, err := io.ReadAll(c)
+			var ne net.Error
+			if len(got) != 32 || errors.As(err, &ne) && ne.Timeout() {
+				t.Fatalf("got %d bytes, %v; want 32 random bytes and the end", len(got), err)
 			}
-		}
+			if d := time.Since(begin); d > 4*time.Second {
+				t.Fatalf("the end came after %s", d)
+			}
+		})
+	}
+}
+
+// A node that restarted has no key: its new server takes the port from the old one, and a helper that runs goes on.
+func TestSoundPortTakesOver(t *testing.T) {
+	p := newRealPort(t)
+	first, second := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	p.start(first)
+	old, c := p.pid(), p.dial(first)
+	p.start(second)
+	if running(old) {
+		t.Fatal("two servers run")
+	}
+	p.talk(p.dial(second), "new")
+	p.talk(c, "old")
+	if _, err := dialSound(t.Context(), p, "c", first, "opus", 2*time.Second); err == nil {
+		t.Fatal("the old key works")
+	}
+}
+
+func TestSoundPortBusy(t *testing.T) {
+	p := newRealPort(t)
+	l, err := net.Listen("tcp", ":"+p.port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := startSound(t.Context(), p, "c", "", make([]byte, 32)); !errors.Is(err, ErrSoundPortBusy) {
+		t.Fatalf("got %v", err)
 	}
 }
