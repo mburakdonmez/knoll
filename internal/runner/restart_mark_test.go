@@ -217,11 +217,25 @@ func TestRestartOfATemporaryDenThatDoesNotStart(t *testing.T) {
 	for name, fail := range map[string]func(e *stepEngine){
 		"the engine refuses the start": func(e *stepEngine) { e.refuses = errors.New("the port is in use") },
 		"the container ends":           func(e *stepEngine) { e.dies = true },
+		"the container ends before the injection": func(e *stepEngine) {
+			hook := func(_ context.Context, o backend.ExecOptions) (backend.ExecResult, error) {
+				if len(o.Cmd) < 3 || o.Cmd[2] != secretsSetup {
+					return backend.ExecResult{}, nil
+				}
+				e.set(func() {
+					for _, c := range e.conts {
+						c.Running = false
+					}
+				})
+				return backend.ExecResult{}, backend.ErrNotRunning
+			}
+			e.set(func() { e.execHook = hook })
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newStepEngine()
 			r := e.runner(t, tempHome(t))
-			b := e.stepDen(t, r, "restart", true, false)
+			b := e.stepDen(t, r, "restart", true, true)
 			e.smu.Lock()
 			fail(e)
 			e.smu.Unlock()

@@ -398,7 +398,10 @@ func (r *Runner) startAndInject(ctx context.Context, be backend.Backend, rec sto
 	}
 	inject, end := l.untilStop(ctx)
 	defer end()
-	r.sweepSecretFiles(inject, be, rec, false) // the stop deletes the files that are left
+	r.sweepSecretFiles(inject, be, rec, false)
+	if endedBy(inject) != nil {
+		r.sweepSecretsSoon(be, rec) // the stop deletes the files that are left, but it can fail or go away
+	}
 	if len(rec.Secrets) == 0 {
 		return nil
 	}
@@ -425,10 +428,11 @@ func (e *injectError) Error() string { return msgNotInjected + e.err.Error() }
 func (e *injectError) Unwrap() error { return e.err }
 
 // scheduleReinject puts the secrets of running dens back after a node or
-// engine restart emptied their tmpfs. A den that has them is left alone.
+// engine restart emptied their tmpfs. A den that has them is left alone. The container of a den in the state error can
+// also run, or start late (startContainer).
 func (r *Runner) scheduleReinject(be backend.Backend, recs []store.Record) {
 	for _, rec := range recs {
-		if rec.State == model.StateRunning {
+		if rec.State == model.StateRunning || rec.State == model.StateError {
 			r.reinjectSoon(be, rec)
 		}
 	}
@@ -520,23 +524,33 @@ func (r *Runner) reinjectOnce(be backend.Backend, id string, left *time.Duration
 		return true
 	}
 	r.log.Warn("secrets were not injected", "den", id, "err", err)
-	_ = r.store.SetRunningError(r.ctx, id, msgNotInjected+err.Error())
+	if !errors.Is(err, errNotSeen) { // else the secrets can be there
+		_ = r.store.SetRunningError(r.ctx, id, msgNotInjected+err.Error())
+	}
 	return false
 }
 
-var errNotRunning = errors.New("the container does not run")
+// errNotSeen: injectMissing does not see that the container runs, but it can run soon.
+var errNotSeen = errors.New("Knoll does not see that the container runs")
 
 // injectMissing puts the secrets of den id into its container when it runs without them.
 func (r *Runner) injectMissing(ctx context.Context, be backend.Backend, id string) error {
 	rec, err := r.store.Get(ctx, id)
-	if err != nil || rec.State == model.StateCreating || len(rec.Secrets) == 0 || rec.ContainerID == "" {
+	if err != nil || len(rec.Secrets) == 0 || rec.ContainerID == "" {
 		return endedBy(ctx)
 	}
-	c, err := inspect(ctx, be, rec.ContainerID)
-	if err == nil && !c.Running && rec.State == model.StateError && r.denLock(id).startOpen() == nil {
-		return errNotRunning // a start call without an answer can still start it, and no list tells it in this state
+	if rec.State == model.StateCreating {
+		return errNotSeen // the first start had no answer (firstStart), and the creation ends now
 	}
-	if err != nil || !c.Running {
+	c, err := inspect(ctx, be, rec.ContainerID)
+	switch {
+	case errors.Is(err, backend.ErrNotFound):
+		return endedBy(ctx)
+	case err != nil:
+		return fmt.Errorf("%w: %w", errNotSeen, err)
+	case !c.Running && rec.State == model.StateError && r.denLock(id).startOpen() == nil:
+		return errNotSeen // a start call without an answer can still start it, and no list tells it in this state
+	case !c.Running:
 		return endedBy(ctx)
 	}
 	if secretsInPlace(ctx, be, rec) {

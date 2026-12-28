@@ -250,7 +250,20 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 	}
 	v.rec.Engine, v.rec.HomeEngine = engine, homeNone
 	setLink(ctx, &v.rec)
+	pctx, cancel := context.WithCancel(r.ctx)
+	op := &createOp{cancel: cancel, done: make(chan struct{})}
+	ended := func() {
+		cancel()
+		r.mu.Lock()
+		delete(r.creating, v.rec.ID)
+		r.mu.Unlock()
+		close(op.done)
+	}
+	r.mu.Lock()
+	r.creating[v.rec.ID] = op // before the insert: each delete that sees the record ends the creation
+	r.mu.Unlock()
 	if err := r.cfg.LinkGate.Insert(v.rec.LinkID, func() error { return r.store.Insert(ctx, v.rec) }); err != nil {
+		ended()
 		if errors.Is(err, store.ErrNameTaken) {
 			return model.Den{}, conflict("a den named %q exists on this node", v.rec.Name)
 		}
@@ -261,20 +274,11 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 	}
 	v.rec.Activity = r.act.Mode(v.rec.ID)
 	r.touch(v.rec.ID)
-	pctx, cancel := context.WithCancel(r.ctx)
-	op := &createOp{cancel: cancel, done: make(chan struct{})}
-	r.mu.Lock()
-	r.creating[v.rec.ID] = op
-	r.mu.Unlock()
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		defer close(op.done)
-		defer cancel()
+		defer ended()
 		r.provision(pctx, be, v.rec)
-		r.mu.Lock()
-		delete(r.creating, v.rec.ID)
-		r.mu.Unlock()
 	}()
 	r.log.Info("creating den", "den", v.rec.ID, "name", v.rec.Name, "kind", v.rec.Kind, "engine", engine, "isolation", v.rec.Isolation, "image", v.rec.Image)
 	return v.rec.Den, nil
@@ -375,12 +379,17 @@ func (r *Runner) firstStart(ctx context.Context, be backend.Backend, rec store.R
 		return err
 	}
 	rec.Secrets, rec.SecretsGrant, rec.SecretsBy = now.Secrets, now.SecretsGrant, now.SecretsBy
-	return r.startWithSecrets(ctx, be, rec, func() error {
+	err = r.startWithSecrets(ctx, be, rec, func() error {
 		if err := be.Start(ctx, rec.ContainerID); err != nil {
 			return fmt.Errorf("start container: %w", err)
 		}
 		return nil
 	})
+	var ie *injectError
+	if errors.Is(err, backend.ErrUnavailable) || errors.As(err, &ie) && !didNotStart(err) {
+		r.reinjectSoon(be, rec) // no answer: the container can run without its secrets
+	}
+	return err
 }
 
 // hasKnollUser reports whether a custom image follows the image contract

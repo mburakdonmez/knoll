@@ -295,7 +295,8 @@ func (r *Runner) lockToStop(ctx context.Context, rec store.Record, by string, li
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
 	w := &stopWaiter{by: by, end: end, limit: limit, late: func(what string) error {
-		return conflict("The %s of den %s waits for a start or restart that %s now. The runtime did not end this step in %s, so the %s ended. Try again.",
+		return conflict("The %s of den %s waits for a start or restart that %s now. The runtime did not end this step in %s, so the %s ended. Try again. "+
+			"If this does not help, end the command or close the page that starts the den, then try again.",
 			by, rec.Name, what, limit, by)
 	}}
 	gone := l.stopComes(w)

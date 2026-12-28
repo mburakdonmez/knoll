@@ -207,10 +207,10 @@ func (s *Store) SetHomeEngine(ctx context.Context, id, identity string) error {
 	return err
 }
 
-// SetDeleteOnStop changes delete_on_stop of a den, and ends the mark of a restart (Record.RestartFrom). It needs no lock of
-// the den: each other write changes other columns.
+// SetDeleteOnStop changes delete_on_stop of a den, and ends the mark of a restart (Record.RestartFrom). A call that turns
+// on what is on keeps the mark. It needs no lock of the den: each other write changes other columns.
 func (s *Store) SetDeleteOnStop(ctx context.Context, id string, on bool) error {
-	return s.setOne(ctx, id, `UPDATE dens SET delete_on_stop=?, restart_from='' WHERE id=?`, on, id)
+	return s.setOne(ctx, id, `UPDATE dens SET restart_from=CASE WHEN ?1 AND delete_on_stop THEN restart_from ELSE '' END, delete_on_stop=?1 WHERE id=?2`, on, id)
 }
 
 // SetRestartFrom changes only Record.RestartFrom of a den.

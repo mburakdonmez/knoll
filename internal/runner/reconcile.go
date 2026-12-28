@@ -54,7 +54,8 @@ func syncPlan(recs []store.Record, conts []backend.Container, busy map[string]bo
 			} else {
 				next.State, next.Error = model.StateError, msgInterrupted
 			}
-		case !ok && rec.State != model.StateError:
+		// After a restart without an answer (markRestart), the saved text offers a start, and this cannot work any more.
+		case !ok && (rec.State != model.StateError || rec.RestartFrom != "" && !savedGone(rec)):
 			next.State, next.Error = model.StateError, msgContainerGone
 		case !ok:
 		// msgContainerGone was wrong when the container is there, for example after a look in another engine (0.3.1).
@@ -253,11 +254,6 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 		LinkID:      full.Labels[backend.LabelLink],
 		Managed:     knollKind(full.Image, kind) || full.Labels[labelImage] == string(kind),
 	}
-	if forgotten, err := r.store.Forgotten(ctx, id); err != nil {
-		return err
-	} else if forgotten {
-		rec.LinkID = ""
-	}
 	// The restart policy follows every change of delete_on_stop; the label
 	// only tells the value at create.
 	switch full.RestartPolicy {
@@ -265,6 +261,14 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 		rec.DeleteOnStop = full.Labels[backend.LabelDeleteOnStop] == "true"
 	case "no":
 		rec.DeleteOnStop = true
+	}
+	forgotten, err := r.store.Forgotten(ctx, id)
+	if err != nil {
+		return err
+	}
+	keep := forgotten && rec.DeleteOnStop // "Remove from Knoll only" deletes no files, also not later
+	if forgotten {
+		rec.LinkID, rec.DeleteOnStop = "", false
 	}
 	if rec.LinkID != "" {
 		if rec.Labels == nil {
@@ -287,6 +291,11 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 	}
 	if err := r.store.Adopt(ctx, rec); err != nil {
 		return err
+	}
+	if keep {
+		if _, err := ask(ctx, probeTimeout, func(ctx context.Context) (struct{}, error) { return struct{}{}, be.SetRestart(ctx, full.ID, true) }); err != nil {
+			r.log.Warn("set the restart policy of a den that came back", "den", id, "err", err)
+		}
 	}
 	r.registerLog(rec)
 	e := activity.NodeCaller().Event(id, model.ActivityGroupLifecycle, "den.adopt")

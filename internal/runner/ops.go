@@ -304,6 +304,11 @@ func (r *Runner) launch(ctx context.Context, be backend.Backend, rec *store.Reco
 	var ie *injectError
 	switch {
 	case errors.As(err, &ie):
+		proof := didNotStart(err)
+		if !proof && !isEnded(err) { // the container can have ended before the injection
+			c, ierr := inspect(ctx, be, rec.ContainerID)
+			proof = ierr == nil && !c.Running
+		}
 		if !ran {
 			r.stopWithoutSecrets(ctx, be, rec)
 		} else {
@@ -312,7 +317,7 @@ func (r *Runner) launch(ctx context.Context, be backend.Backend, rec *store.Reco
 		if isEnded(err) {
 			return ie.err
 		}
-		return &Error{Code: model.ErrUnavailable, Message: fmt.Sprintf("den %s: %v", rec.Name, err), proof: didNotStart(err)}
+		return &Error{Code: model.ErrUnavailable, Message: fmt.Sprintf("den %s: %v", rec.Name, err), proof: proof}
 	case errors.Is(err, backend.ErrNotFound):
 		if err := r.setGone(ctx, be, rec); err != nil {
 			return err
@@ -597,15 +602,25 @@ func (r *Runner) Restart(ctx context.Context, id string) (_ model.Den, err error
 	if !ok {
 		return rec.Den, errClosing
 	}
-	if err := r.markRestart(ctx, &rec, startOf(c)); err != nil {
-		done()
-		return rec.Den, err
-	}
+	mark := func() error { return r.markRestart(ctx, &rec, startOf(c)) }
 	state, msg := rec.State, rec.Error
-	if c.Running {
+	if !c.Running {
+		if err := mark(); err != nil {
+			done()
+			return rec.Den, err
+		}
+	} else {
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartStopLimit)
 		stopCtx, end := r.whileAnswers(stopCtx, be)
-		err := silentCause(stopCtx, r.stop(stopCtx, be, &rec, l.step))
+		// The mark comes directly before the call: a restart that a stop ends before that leaves none.
+		err := silentCause(stopCtx, r.stop(stopCtx, be, &rec, func(what string, call func() error) error {
+			return l.step(what, func() error {
+				if err := mark(); err != nil {
+					return err
+				}
+				return call()
+			})
+		}))
 		end()
 		cancel()
 		if err != nil {
@@ -627,6 +642,11 @@ func (r *Runner) Restart(ctx context.Context, id string) (_ model.Den, err error
 		keep, state, msg = rec.DeleteOnStop, model.StateError, msgNotRestarted+err.Error()
 		if keep && !proven {
 			msg += msgStays
+			if c.ID == "" {
+				msg += " Its container is gone. Delete the den and create it again."
+			} else {
+				msg += " Start it, keep it, or delete it."
+			}
 			err = errorf(model.ErrUnavailable, "den %s: %s", rec.Name, msg)
 		}
 	}
@@ -647,7 +667,7 @@ func (r *Runner) Restart(ctx context.Context, id string) (_ model.Den, err error
 
 const (
 	msgNotRestarted = "it did not start again: "
-	msgStays        = ". Knoll does not know if the den starts, so the den and its files stay. Start it, keep it, or delete it."
+	msgStays        = ". Knoll does not know if the den starts, so the den and its files stay."
 )
 
 // notRestarted ends a restart whose den does not run again because of err: a den with DeleteOnStop is
@@ -1018,7 +1038,6 @@ func (r *Runner) deleteDen(ctx context.Context, rec store.Record) (err error) {
 	if eerr != nil {
 		return r.forgetUnreachable(ctx, rec, eerr, false, acts || r.actsOn(rec.Engine))
 	}
-	_ = r.markRestart(ctx, &rec, "") // the user deletes the den now: the sweep ends a delete that fails
 	if err := r.remove(ctx, be, rec); isSilent(err) {
 		return deleteSilent(rec, "Knoll does not know if the runtime deleted the den, so the entry of the den stays.")
 	} else if err != nil {
@@ -1041,6 +1060,7 @@ func (r *Runner) remove(ctx context.Context, be backend.Backend, rec store.Recor
 			return err
 		}
 	}
+	_ = r.markRestart(ctx, &rec, "") // this engine has the den, and the delete starts: the sweep ends one that fails
 	// From here a canceled call does not leave half a den, and the call can log what it did.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeLimit)
 	defer cancel()

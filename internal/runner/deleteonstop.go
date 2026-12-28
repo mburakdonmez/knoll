@@ -71,8 +71,9 @@ func (r *Runner) markRestart(ctx context.Context, rec *store.Record, from string
 }
 
 // restartEnded reports whether container c of a den with a mark of markRestart started again since the mark. Then the mark
-// goes, and the rules for each den with DeleteOnStop count again. Callers hold the lock of the den.
-func (r *Runner) restartEnded(ctx context.Context, rec *store.Record, c backend.Container) bool {
+// goes, and the rules for each den with DeleteOnStop count again. The start had no answer, so the background injection
+// makes sure that the secrets are there. Callers hold the lock of the den.
+func (r *Runner) restartEnded(ctx context.Context, be backend.Backend, rec *store.Record, c backend.Container) bool {
 	switch rec.RestartFrom {
 	case startOf(c):
 		return false
@@ -88,6 +89,9 @@ func (r *Runner) restartEnded(ctx context.Context, rec *store.Record, c backend.
 	if rec.State == model.StateError && strings.HasPrefix(rec.Error, msgNotRestarted) { // it did
 		rec.State, rec.Error = model.StateRunning, ""
 		_ = r.store.SetState(ctx, rec.ID, rec.State, "")
+	}
+	if c.Running {
+		r.reinjectSoon(be, *rec)
 	}
 	return true
 }
@@ -244,7 +248,7 @@ func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id str
 	if rec.ContainerID != "" {
 		got, err := inspect(ctx, be, rec.ContainerID)
 		switch {
-		case err == nil && rec.RestartFrom != "" && !r.restartEnded(ctx, &rec, got):
+		case err == nil && rec.RestartFrom != "" && !r.restartEnded(ctx, be, &rec, got):
 			return false
 		case err == nil && got.Running:
 			return false
