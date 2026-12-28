@@ -86,11 +86,23 @@ func (p *knollProcess) kill(t *testing.T, r *Runner) (home string) {
 	return home
 }
 
-func shortRestart(t *testing.T, limit time.Duration) {
+// shortRestart makes the limit of the restart short for step. The stop has a limit, and the start with the injection has
+// one. The other one stays, and no limit changes for a step that has none ("relay", "ready"): else a slow computer ends
+// the restart before it comes to step.
+func shortRestart(t *testing.T, step string, limit time.Duration) {
 	t.Helper()
-	a, b := restartStopLimit, restartStartLimit
-	restartStopLimit, restartStartLimit = limit, limit
-	t.Cleanup(func() { restartStopLimit, restartStartLimit = a, b })
+	var p *time.Duration
+	switch step {
+	case "stop":
+		p = &restartStopLimit
+	case "start", "injection":
+		p = &restartStartLimit
+	default:
+		return
+	}
+	old := *p
+	*p = limit
+	t.Cleanup(func() { *p = old })
 }
 
 // wantStays checks that den id, its container and its files are there after some sweeps and lists, also in a new process of
@@ -139,7 +151,7 @@ func TestRestartOfATemporaryDenWhenKnollEnds(t *testing.T) {
 			for _, late := range []bool{false, true} { // the engine ends its call after the next start of Knoll
 				t.Run(fmt.Sprintf("%s at %s, a late engine %v", end, step, late), func(t *testing.T) {
 					if end != "kill" {
-						shortRestart(t, 200*time.Millisecond)
+						shortRestart(t, step, 200*time.Millisecond)
 					}
 					e := newStepEngine()
 					r, p := e.process(t, tempHome(t))
@@ -178,7 +190,7 @@ func TestRestartOfATemporaryDenWithoutAnAnswer(t *testing.T) {
 			t.Run(why+" at "+step, func(t *testing.T) {
 				switch why {
 				case "limit":
-					shortRestart(t, 100*time.Millisecond)
+					shortRestart(t, step, 100*time.Millisecond)
 				case "silent engine":
 					shortLimits(t, 200*time.Millisecond)
 				}
