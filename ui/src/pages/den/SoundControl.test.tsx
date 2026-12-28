@@ -105,6 +105,22 @@ describe('SoundControl', () => {
     }
   })
 
+  it('keeps the menu closed when the sound works again after a problem', async () => {
+    const { container } = renderControl()
+    const menu = () => container.querySelector<HTMLDetailsElement>('.sound-menu')!.open
+    await turnOn()
+    act(() => lastSocket().end(4010))
+    expect(menu()).toBe(true)
+    fireEvent.mouseDown(document.body)
+    fireEvent.click(button()) // off
+    fireEvent.click(button()) // on
+    expect(menu()).toBe(false)
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
+    act(() => lastSocket().header())
+    expect(screen.getByText('The sound is on.')).toBeTruthy()
+    expect(menu()).toBe(false)
+  })
+
   it('shows a lost connection and connects again', async () => {
     renderControl()
     await turnOn()
@@ -314,6 +330,30 @@ describe('the output device', () => {
     fireEvent.click(document.body)
     await waitFor(() => expect(useButton()).toBeUndefined())
     expect(selectAudioOutput.mock.calls).toEqual([[{ deviceId: 'headset' }]])
+    expect(outputNow()).toBe('headset')
+  })
+
+  it('uses the saved device at the first click in Firefox, also after a key that permits nothing', async () => {
+    saved()
+    stubElementSound()
+    let active = false
+    let granted = false
+    FakeAudioContext.refuse = () => (granted ? null : 'NotFoundError')
+    const selectAudioOutput = vi.fn(async () => {
+      if (!active) throw new DOMException('no user activation', 'InvalidStateError')
+      granted = true
+      return { deviceId: 'headset', label: 'The headset' }
+    })
+    stubDevices([], { selectAudioOutput }).media.enumerateDevices.mockResolvedValue([])
+    renderControl()
+    await waitFor(() => expect(useButton()).toBeTruthy())
+    fireEvent.keyDown(document.body, { key: 'Shift' })
+    await act(async () => {})
+    expect(selectAudioOutput).toHaveBeenCalledTimes(1)
+    active = true
+    fireEvent.click(document.body)
+    await waitFor(() => expect(useButton()).toBeUndefined())
+    expect(selectAudioOutput).toHaveBeenCalledTimes(2)
     expect(outputNow()).toBe('headset')
   })
 

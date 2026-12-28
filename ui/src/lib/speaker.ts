@@ -274,13 +274,14 @@ type OutputPicker = MediaDevices & { selectAudioOutput?: (o?: { deviceId: string
 export const hasOutputPicker = () => !!(navigator.mediaDevices as OutputPicker | undefined)?.selectAudioOutput
 
 /**
- * Opens the list of Firefox. Null when the user selects nothing. Firefox shows no list for a device that the user
+ * Opens the list of Firefox. Null when the user selects nothing. Undefined when Firefox did not ask, because no click
+ * came before: Shift, Escape and other keys do not count as one. Firefox shows no list for a device that the user
  * selected before on this address and that is connected.
  */
-export async function pickOutput(device?: OutputDevice): Promise<OutputDevice | null> {
+export async function pickOutput(device?: OutputDevice): Promise<OutputDevice | null | undefined> {
   return (navigator.mediaDevices as OutputPicker).selectAudioOutput!(device && { deviceId: device.id }).then(
     (d) => ({ id: d.deviceId, label: d.label }),
-    () => null,
+    (err: unknown) => (err instanceof DOMException && err.name === 'InvalidStateError' ? undefined : null),
   )
 }
 
@@ -424,6 +425,10 @@ export class Speaker {
       if (picker) {
         firefoxPage().asked.add(device.id)
         const d = await pickOutput(device)
+        if (d === undefined) {
+          firefoxPage().asked.delete(device.id)
+          return
+        }
         if (d && this.device === device && !this.closed) {
           this.device = d
           if (d.id !== device.id) this.opts.onDevice(d)

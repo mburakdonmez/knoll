@@ -116,6 +116,7 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
     return () => {
       speaker.current = null
       s.close()
+      setState({ kind: 'connecting' }) // an old problem must not open the menu at the next start
       setOutput('ok')
     }
   }, [active, url, change])
