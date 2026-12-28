@@ -266,9 +266,15 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 	if err != nil {
 		return err
 	}
-	keep := forgotten && rec.DeleteOnStop // "Remove from Knoll only" deletes no files, also not later
+	keep := false // "Remove from Knoll only" deletes no files, also not later
 	if forgotten {
-		rec.LinkID, rec.DeleteOnStop = "", false
+		rec.LinkID = ""
+		if rec.DeleteOnStop {
+			if keep, err = r.store.KeepsFiles(ctx, id); err != nil {
+				return err
+			}
+			rec.DeleteOnStop = !keep
+		}
 	}
 	if rec.LinkID != "" {
 		if rec.Labels == nil {

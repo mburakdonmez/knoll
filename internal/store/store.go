@@ -147,7 +147,7 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
-	return nil
+	return addDeleted(db)
 }
 
 // columns are the columns of a Record. link_removed is not here: only removedlinks.go writes it.

@@ -388,7 +388,7 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	}
 	be, err := r.engineBackendNow(ctx, rec.Engine)
 	if isSilent(err) {
-		return r.forgetRecord(ctx, rec) // nothing is known about its container: the user decides
+		return r.forgetRecord(ctx, rec, true) // nothing is known about its container: the user decides
 	}
 	if err != nil {
 		return r.forgetUnreachable(ctx, rec, err, true, false)
@@ -400,7 +400,7 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	if len(conts) > 0 || home || neverCreated(rec) {
 		return conflict("den %s is not in another engine: the runtime that Knoll uses now is its engine. Delete the den without forget (knoll den rm)", rec.Name)
 	}
-	if err := r.forgetRecord(ctx, rec); err != nil {
+	if err := r.forgetRecord(ctx, rec, true); err != nil {
 		return err
 	}
 	r.log.Info("removed a den of another engine from knoll only; its container stays there", "den", id, "name", rec.Name, "engine", rec.Engine)
@@ -433,15 +433,20 @@ func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err er
 		return err
 	}
 	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", awayProof(err))
-	return r.forgetRecord(ctx, rec)
+	return r.forgetRecord(ctx, rec, forced)
 }
 
 // forgetRecord deletes a den from knoll.db, with its ports and entrances, closes everything that is open to it, and
-// deletes nothing in an engine. When its engine answers again, the container comes back as a local den (adopt).
-func (r *Runner) forgetRecord(ctx context.Context, rec store.Record) error {
+// deletes nothing in an engine. When its engine answers again, the container comes back as a local den (adopt). forced: see
+// mayForget. Without it, the user deleted the den, so a temporary den goes when it comes back.
+func (r *Runner) forgetRecord(ctx context.Context, rec store.Record, forced bool) error {
 	id := rec.ID
 	r.stopRecordings(id, model.StopDenStopped)
-	if err := r.store.Forget(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+	forget := r.store.DeleteAway
+	if forced {
+		forget = r.store.Forget
+	}
+	if err := forget(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	r.closePortConns(id, 0, "", "", ReasonStopped)

@@ -2,6 +2,9 @@ package runner
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -27,36 +30,71 @@ func (e *stepEngine) stopLost(t *testing.T, r *Runner, id string) (open func()) 
 	return open
 }
 
-// "Remove from Knoll only" deletes no files. This stays true for a temporary den that does not run when it comes back.
-func TestForgottenTemporaryDenKeepsItsFiles(t *testing.T) {
+// The engine of a temporary den is away, and then it comes back. "Remove from Knoll only" deletes no files, also not later.
+// A delete is a delete: the den goes when Knoll finds it again. A row of Knoll 0.3.2 does not say which call made it, so the
+// files stay.
+func TestTemporaryDenRemovedWhileItsEngineIsAway(t *testing.T) {
 	noSweep(t)
-	for name, marked := range map[string]bool{"it runs": false, "after a restart without an answer": true} {
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			e := newStepEngine()
-			r := e.runner(t, tempHome(t))
-			b := e.stepDen(t, r, "restart", true, false)
-			if marked {
-				e.stopLost(t, r, b.ID)()
-				e.late.Wait()
-			}
-			if err := r.store.Forget(ctx, b.ID); err != nil {
-				t.Fatal(err)
-			}
-			e.exit(b.ID)
-			r.Close()
-			r = e.runner(t, r.cfg.Home)
-			waitFor(t, "the den", func() bool { _, err := r.Get(ctx, b.ID); return err == nil })
-			for range 3 {
-				r.sweepDeleteOnStop(ctx)
-			}
-			if rec, c := stored(t, r, b.ID), denContainer(e.fakeBackend, b.ID); rec.DeleteOnStop || !c.restart {
-				t.Errorf("delete_on_stop %v, the engine starts the container again: %v", rec.DeleteOnStop, c.restart)
-			}
-			if got := leftIn(e.fakeBackend); got != "1 containers, 1 volumes" {
-				t.Error(got)
-			}
-		})
+	for _, call := range []string{"forget", "delete", "0.3.2"} {
+		for _, marked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart without an answer %v", call, marked), func(t *testing.T) {
+				ctx := context.Background()
+				e := newStepEngine()
+				r := e.runner(t, tempHome(t))
+				b := e.stepDen(t, r, "restart", true, false)
+				if marked {
+					e.stopLost(t, r, b.ID)()
+					e.late.Wait()
+				}
+				e.exit(b.ID)
+				setDown(r, e.fakeBackend, true)
+				remove := r.Delete
+				if call == "forget" {
+					remove = r.Forget
+				}
+				if err := remove(ctx, b.ID); err != nil {
+					t.Fatal(err)
+				}
+				setDown(r, e.fakeBackend, false)
+				r.Close()
+				if call == "0.3.2" {
+					forgottenV032(t, r.cfg.Home, b.ID)
+				}
+				r = e.runner(t, r.cfg.Home)
+				if call == "delete" {
+					waitFor(t, "the delete of the files", func() bool {
+						_, err := r.List(ctx)
+						r.sweepDeleteOnStop(ctx)
+						return err == nil && isGone(r, b.ID) && leftIn(e.fakeBackend) == "0 containers, 0 volumes"
+					})
+					return
+				}
+				waitFor(t, "the den", func() bool { _, err := r.Get(ctx, b.ID); return err == nil })
+				for range 3 {
+					r.sweepDeleteOnStop(ctx)
+				}
+				if rec, c := stored(t, r, b.ID), denContainer(e.fakeBackend, b.ID); rec.DeleteOnStop || !c.restart {
+					t.Errorf("delete_on_stop %v, the engine starts the container again: %v", rec.DeleteOnStop, c.restart)
+				}
+				if got := leftIn(e.fakeBackend); got != "1 containers, 1 volumes" {
+					t.Error(got)
+				}
+			})
+		}
+	}
+}
+
+// forgottenV032 gives knoll.db the table forgotten_dens of Knoll 0.3.2, with a row for den id.
+func forgottenV032(t *testing.T, home, id string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(home, "knoll.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DROP TABLE forgotten_dens; CREATE TABLE forgotten_dens (id TEXT PRIMARY KEY, forgotten_at TEXT NOT NULL);
+		INSERT INTO forgotten_dens (id, forgotten_at) VALUES (?, '2026-12-26T00:00:00Z')`, id); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -136,6 +137,56 @@ func TestUpgradeAddsBothColumns(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A knoll.db of Knoll 0.3.2 opens, and 0.3.2 can still write to it after that. Its rows do not say which call made them: they
+// count as a forget, which deletes no files.
+func TestForgottenDensOfV032(t *testing.T) {
+	ctx := context.Background()
+	const row = `INSERT OR REPLACE INTO forgotten_dens (id, forgotten_at) VALUES (?, '2026-12-26T00:00:00Z')` // of 0.3.2
+	path := filepath.Join(t.TempDir(), "knoll.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(densV031 + `ALTER TABLE dens ADD COLUMN home_engine TEXT NOT NULL DEFAULT '';
+		ALTER TABLE dens ADD COLUMN link_removed INTEGER NOT NULL DEFAULT 0;
+		CREATE TABLE forgotten_dens (id TEXT PRIMARY KEY, forgotten_at TEXT NOT NULL);`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(row, "aaaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	want := func(when, id string, keeps bool) {
+		t.Helper()
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if got, err := s.KeepsFiles(ctx, id); err != nil || got != keeps {
+			t.Errorf("%s: keeps the files %v, %v", when, got, err)
+		}
+		if got, err := s.Forgotten(ctx, id); err != nil || !got {
+			t.Errorf("%s: forgotten %v, %v", when, got, err)
+		}
+	}
+	want("a row of 0.3.2", "aaaaaaaaaaaa", true)
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "bbbbbbbbbbbb"
+	if err := errors.Join(s.Insert(ctx, sample(id, "two")), s.DeleteAway(ctx, id), s.Close()); err != nil {
+		t.Fatal(err)
+	}
+	want("a delete", id, false)
+	if _, err := db.Exec(row, id); err != nil {
+		t.Fatal(err)
+	}
+	want("a later row of 0.3.2", id, true)
 }
 
 // A forgotten den leaves a row until it comes back.
