@@ -35,7 +35,7 @@ import { can, notAllowed } from '../../lib/allowed'
 import { hasFeature } from '../../lib/features'
 import { count } from '../../lib/format'
 import { openExternal } from '../../lib/openExternal'
-import { VNC_PORT, portKey, protocolOf, suggestions } from '../../lib/ports'
+import { isOwnPort, portKey, protocolOf, suggestions } from '../../lib/ports'
 import { AddEntranceDialog, type AddStart } from './ports/AddEntranceDialog'
 import { EditEntranceDialog } from './ports/EditEntranceDialog'
 import { EntranceRow } from './ports/EntranceRow'
@@ -586,7 +586,7 @@ function PortsPanel({ nodeId, den, active, mayUse, ctx }: PortsTabProps & { ctx:
         nodeId={nodeId}
         nodes={ctx.nodes.data ?? ([] as NodeSummary[])}
         start={adding ?? {}}
-        listening={(listening.data ?? []).filter((l) => !(den.kind === 'desktop' && l.port === VNC_PORT && protocolOf(l) === 'tcp'))}
+        listening={(listening.data ?? []).filter((l) => !isOwnPort(l, den.kind))}
         relay={relay}
         onCreated={onCreated}
         relayLink={mayUse && relayRoute}
