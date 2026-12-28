@@ -9,6 +9,8 @@ import type {
   CreateDenRequest,
   DesktopCLIStatus,
   DesktopLoginStatus,
+  HostTeam,
+  LinkList,
   LinkRequest,
   LostLink,
   LocalRecordingRequest,
@@ -412,6 +414,12 @@ export function knollMock(): Plugin {
     links.splice(links.indexOf(l), 1)
   }
 
+  /** The team of this machine on the relay in its process: with "relay_host" on, that is relay.example.org. */
+  const hostTeam = (): HostTeam | undefined => {
+    const team = settings.relay_host ? [...cloud.teams.values()].find((t) => t.nodes.has(LOCAL_NODE)) : undefined
+    return team && { relay_url: 'https://relay.example.org', team_id: team.id, team_name: team.name, node_id: LOCAL_NODE }
+  }
+
   /** Links that dens of this machine have and the link list does not have (?mock=lost-link). */
   const lostLinks = (): LostLink[] => {
     const dens: Record<string, string[]> = {}
@@ -702,7 +710,8 @@ export function knollMock(): Plugin {
     }
 
     // Links
-    if (p === '/api/v1/links' && method === 'GET') return send(200, links)
+    if (p === '/api/v1/links' && method === 'GET')
+      return send(200, url.searchParams.get('host') === 'true' ? ({ links, host: hostTeam() } satisfies LinkList) : links)
     if (p === '/api/v1/links' && method === 'POST') {
       const b = await json<LinkRequest>(req)
       let relay: MockRelay
@@ -903,16 +912,25 @@ export function knollMock(): Plugin {
               const relaysOnly = applyRelaysScenario(scenario, wsl, nodes)
               const withWsl = scenario === 'upgrade' || scenario.startsWith('upgrade-all')
               const readmeOnly = scenario === 'readme'
+              const relayHost = scenario === 'relay-host'
               profiles.splice(
                 0,
                 profiles.length,
-                ...(readmeOnly ? [readmeProfile] : relaysOnly ? wslProfiles : withWsl ? [...baseProfiles, wslProfiles[0]] : baseProfiles),
+                ...(readmeOnly
+                  ? [readmeProfile]
+                  : relaysOnly
+                    ? wslProfiles
+                    : relayHost
+                      ? baseProfiles.filter((x) => !x.relay.userOf(x.token))
+                      : withWsl
+                        ? [...baseProfiles, wslProfiles[0]]
+                        : baseProfiles),
               )
-              links.splice(0, links.length, ...(readmeOnly ? [] : baseLinks))
+              links.splice(0, links.length, ...(readmeOnly || relayHost ? [] : baseLinks))
               if (readmeOnly) seedReadmeStudio(nodes.get(LOCAL_NODE)!)
               allPace.nodeMs = scenario === 'upgrade-all' ? 40_000 : 9000
               upgradeAll.reset(scenario === 'upgrade-all-done' ? endedRun(upgradeAll.plan()) : undefined)
-              if (!profiles.some((x) => x.name === currentProfile)) currentProfile = profiles[0].name
+              currentProfile = profiles[0].name
               if (scenario === 'ports') seedPorts(nodes, entrances, profiles[0].name, cloud)
               else entrances.reset()
               if (scenario === 'recordings') seedRecordings(nodes, localRecordings, profiles[0].name)

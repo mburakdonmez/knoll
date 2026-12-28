@@ -615,6 +615,20 @@ export interface NodeLink {
   created_at: string
 }
 
+/** The team of this machine on the relay in the process of the hub. It is not a link. */
+export interface HostTeam {
+  relay_url: string
+  team_id: string
+  team_name: string
+  node_id: string
+}
+
+/** GET /api/v1/links?host=true. host is absent when the hub runs no relay or its node is in no team there. */
+export interface LinkList {
+  links: NodeLink[]
+  host?: HostTeam
+}
+
 /** A link id that dens of this machine have and config.json does not have. */
 export interface LostLink {
   id: string

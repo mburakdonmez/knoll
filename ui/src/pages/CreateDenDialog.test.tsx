@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ApiClient } from '../api/client'
-import type { ImageStatus, NodeInfo, NodeLink, NodeSummary } from '../api/types'
+import type { HostTeam, ImageStatus, NodeInfo, NodeLink, NodeSummary } from '../api/types'
 import { AppContext } from '../app-context'
 import { imageStatus, json, mockFetch, nodeEngine, type Routes } from '../test/helpers'
 import { CreateDenDialog } from './CreateDenDialog'
@@ -83,6 +83,15 @@ function renderDialog(routes: Routes = {}, mayManage = true, nodes?: NodeSummary
   )
   return calls
 }
+
+/** GET /api/v1/links as the hub answers it: with ?host=true, also the team of the node on the relay in its process. */
+const linksRoute = (links: Partial<NodeLink>[], host?: HostTeam): Routes => ({
+  'GET /api/v1/links': (_init, url) => json(200, url.searchParams.get('host') === 'true' ? { links, host } : links),
+})
+const link = { id: 'l1', team_id: 't1', team_name: 'Acme', relay_url: 'https://relay.example.com', node_id: 'n1', connected: true }
+/** This machine through its team Acme. */
+const inTeam = (over: Partial<NodeSummary> = {}) =>
+  summary({ ref: 'p:t1:n1', local: false, via: 'self', profile: 'p', team_id: 't1', team_name: 'Acme', allowed: ['view', 'create'], ...over })
 
 const cpus = () => screen.getByLabelText(/^CPUs/) as HTMLInputElement
 const memory = () => screen.getByLabelText(/^Memory \(GB\)/) as HTMLInputElement
@@ -481,6 +490,113 @@ describe('CreateDenDialog delete when stopped', () => {
   })
 })
 
+describe('CreateDenDialog note on a local den', () => {
+  const host: HostTeam = { relay_url: 'https://relay.example.com', team_id: 't1', team_name: 'Acme', node_id: 'n1' }
+  const gpu = inTeam({ id: 'g1', ref: 'p:t1:g1', name: 'gpu', via: 'relay' })
+  const pick = (ref: string) => fireEvent.change(screen.getByLabelText('Runner'), { target: { value: ref } })
+  const linksAnswered = async (calls: { path: string }[]) => {
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/v1/links')).toBe(true))
+    await act(async () => {})
+  }
+
+  it('shows in the create form of a linked node, until the user picks the node in its team', async () => {
+    renderDialog(linksRoute([link]), true, [summary(), inTeam()])
+    const note = await screen.findByTestId('local-den')
+    expect(note.textContent).toBe(
+      'This den is local: it is in no team, and team secrets cannot attach to it. To make it in a team, choose laptop under Acme · p in the Runner list.',
+    )
+    expect((screen.getByLabelText('Runner') as HTMLSelectElement).value).toBe('n1') // the default stays
+    pick('p:t1:n1')
+    expect(screen.queryByTestId('local-den')).toBeNull()
+  })
+
+  it('does not show for another runner', async () => {
+    const calls = renderDialog(linksRoute([link], host), true, [summary(), gpu], 'p:t1:g1')
+    expect(await screen.findByTestId('runner-facts')).toBeTruthy()
+    expect(screen.queryByTestId('local-den')).toBeNull()
+    expect(calls.some((c) => c.path === '/api/v1/links')).toBe(false)
+    pick('n1')
+    expect(await screen.findByTestId('local-den')).toBeTruthy()
+  })
+
+  it('does not show on a node in no team', async () => {
+    await linksAnswered(renderDialog(linksRoute([])))
+    expect(screen.queryByTestId('local-den')).toBeNull()
+  })
+
+  it('does not stop the form when the hub answers with an error', async () => {
+    const calls = renderDialog({ 'GET /api/v1/links': () => json(500, { error: { code: 'internal', message: 'no links' } }) })
+    await linksAnswered(calls)
+    expect(screen.queryByTestId('local-den')).toBeNull()
+    expect(screen.queryByText(/no links/)).toBeNull()
+    await createEnabled()
+  })
+
+  it('shows with an older hub, which answers only the links', async () => {
+    renderDialog({ 'GET /api/v1/links': () => json(200, [link]) })
+    expect((await screen.findByTestId('local-den')).textContent).toContain('To make it in Acme on relay.example.com, sign in')
+  })
+
+  it('shows the scheme of a relay with plain http, which the sign-in form needs', async () => {
+    renderDialog(linksRoute([], { ...host, relay_url: 'http://127.0.0.1:7780' }))
+    expect((await screen.findByTestId('local-den')).textContent).toContain('To make it in Acme on http://127.0.0.1:7780, sign in')
+  })
+
+  it('names the group of the runner as the Runner list shows it', async () => {
+    const other = { ...gpu, ref: 'q:t1:g1', profile: 'demo@other.example.com', team_name: 'Acme two' }
+    renderDialog(linksRoute([link], host), true, [summary(), other])
+    const note = await screen.findByTestId('local-den')
+    const [, group] = screen.getByLabelText('Runner').querySelectorAll('optgroup')
+    expect(group.label).toBe('Acme two · demo@other.example.com')
+    expect(note.textContent).toContain(`choose gpu under ${group.label} in the Runner list.`)
+  })
+
+  describe.each(['Empty den', 'Import an archive'])('on a relay host, form %s', (form) => {
+    const note = async (nodes: NodeSummary[], links: Partial<NodeLink>[] = []) => {
+      renderDialog(linksRoute(links, host), true, nodes)
+      fireEvent.click(screen.getByRole('radio', { name: form }))
+      return screen.findByTestId('local-den')
+    }
+
+    it('names the team of the own relay and the sign-in', async () => {
+      const n = await note([summary()])
+      expect(n.textContent).toContain('This den is local: it is in no team')
+      expect(n.textContent).toContain('To make it in Acme on relay.example.com, sign in to its relay in Profiles')
+    })
+
+    it('names the runner of that team', async () => {
+      expect((await note([summary(), inTeam()])).textContent).toContain('choose laptop under Acme · p in the Runner list.')
+      cleanup()
+      expect((await note([summary(), gpu])).textContent).toContain('choose gpu under Acme · p in the Runner list.')
+    })
+
+    it('names that team one time when a link is to the same team', async () => {
+      const n = await note([summary()], [link])
+      expect(n.textContent).toBe(
+        'This den is local: it is in no team, and team secrets cannot attach to it. To make it in Acme on relay.example.com, sign in to its relay in Profiles. If you are signed in, ask a team manager for the create permission.',
+      )
+    })
+
+    it('never sends the user to the links for that team', async () => {
+      for (const [nodes, links] of [
+        [[summary(), inTeam({ online: false })], []],
+        [[summary()], [{ ...link, connected: false }]],
+      ] as const) {
+        const n = await note([...nodes], [...links])
+        expect(n.textContent).not.toContain('offline')
+        expect(within(n).queryByRole('link', { name: 'Shared with' })).toBeNull()
+        cleanup()
+      }
+    })
+
+    it('tells a link without a connection apart from that team', async () => {
+      const n = await note([summary()], [{ ...link, id: 'l2', team_id: 't3', team_name: 'Ops', relay_url: 'https://ops.example.com', connected: false }])
+      expect(n.textContent).toContain('laptop is in Ops on ops.example.com, but it is offline there')
+      expect(n.textContent).toContain('To make it in Acme on relay.example.com, sign in')
+    })
+  })
+})
+
 class FakeXHR {
   static all: FakeXHR[] = []
   method = ''
@@ -525,7 +641,7 @@ describe('CreateDenDialog import', () => {
     vi.stubGlobal('XMLHttpRequest', FakeXHR)
     const calls = mockFetch({
       [`GET ${API}/node`]: () => json(200, node),
-      ...(links ? { 'GET /api/v1/links': () => json(200, links) } : {}),
+      ...(links && linksRoute(links)),
     })
     const onCreated = vi.fn()
     const onClose = vi.fn()
@@ -602,25 +718,21 @@ describe('CreateDenDialog import', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  const link = { id: 'l1', team_id: 't1', team_name: 'Acme', relay_url: 'https://relay.example.com', node_id: 'n1', connected: true }
-  const inTeam = (over: Partial<NodeSummary> = {}) =>
-    summary({ ref: 'p:t1:n1', local: false, via: 'self', profile: 'p', team_id: 't1', team_name: 'Acme', allowed: ['view', 'create'], ...over })
-
   it('says on a linked node that the den is local, until the user picks the node in its team', async () => {
     renderImport([summary(), inTeam()], [link])
-    const note = await screen.findByTestId('import-local')
+    const note = await screen.findByTestId('local-den')
     expect(note.textContent).toContain('This den is local')
     expect(note.textContent).toContain('team secrets cannot attach')
-    expect(note.textContent).toContain('choose laptop under Acme on relay.example.com')
+    expect(note.textContent).toContain('choose laptop under Acme · p')
     expect((screen.getByLabelText('Runner') as HTMLSelectElement).value).toBe('n1') // the default stays
     fireEvent.change(screen.getByLabelText('Runner'), { target: { value: 'p:t1:n1' } })
-    expect(screen.queryByTestId('import-local')).toBeNull()
+    expect(screen.queryByTestId('local-den')).toBeNull()
   })
 
   it('sends the user to the sign-in when no team of the linked node is in the list', async () => {
     const gpu = inTeam({ id: 'g1', ref: 'p:t2:g1', name: 'gpu', via: 'relay', team_id: 't2', team_name: 'Beta' })
     renderImport([summary(), gpu], [link])
-    const note = await screen.findByTestId('import-local')
+    const note = await screen.findByTestId('local-den')
     expect(note.textContent).toContain('To make it in Acme on relay.example.com, sign in to its relay in Profiles')
     expect(within(note).getByRole('link', { name: 'Profiles' }).getAttribute('href')).toBe('/profiles?add=1')
     expect(note.childNodes).toHaveLength(1) // a callout is a flex box: each child is a column
@@ -630,7 +742,7 @@ describe('CreateDenDialog import', () => {
 
   it('says that the node is offline when the link has no connection, also with no team node in the list', async () => {
     renderImport([summary()], [down])
-    const note = await screen.findByTestId('import-local')
+    const note = await screen.findByTestId('local-den')
     expect(note.textContent).toContain('laptop is in Ops on ops.example.com, but it is offline there')
     expect(note.textContent).not.toContain('sign in')
     expect(note.textContent).not.toContain('permission')
@@ -646,62 +758,62 @@ describe('CreateDenDialog import', () => {
       [[summary(), inTeam({ online: false }), gpu], link],
     ] as const) {
       renderImport([...nodes], [l])
-      const note = await screen.findByTestId('import-local')
-      expect(note.textContent).toContain('To make it in a team, choose gpu under Acme on relay.example.com in the Runner list.')
+      const note = await screen.findByTestId('local-den')
+      expect(note.textContent).toContain('To make it in a team, choose gpu under Acme · p in the Runner list.')
       expect(note.textContent).not.toContain('sign in')
       expect(note.textContent).not.toContain('offline')
       cleanup()
     }
   })
 
-  it('names one link of the team, the connected one first', async () => {
+  it('names the runner one time when two links are to its team', async () => {
     const old = { ...link, id: 'l5', relay_url: 'https://old.example.com', connected: false }
     for (const links of [[link, old], [old, link], [link, { ...old, connected: true }]]) {
       renderImport([summary(), inTeam()], links)
-      const note = await screen.findByTestId('import-local')
-      expect(note.textContent).toContain('choose laptop under Acme on relay.example.com in the Runner list.')
+      const note = await screen.findByTestId('local-den')
+      expect(note.textContent).toContain('choose laptop under Acme · p in the Runner list.')
       cleanup()
     }
   })
 
   it('hides the local note while an import runs', async () => {
     renderImport([summary()], [link])
-    await screen.findByTestId('import-local')
+    await screen.findByTestId('local-den')
     chooseFile()
     fireEvent.click(importButton())
     await waitFor(() => expect(FakeXHR.all).toHaveLength(1))
-    expect(screen.queryByTestId('import-local')).toBeNull()
+    expect(screen.queryByTestId('local-den')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel import' }))
-    expect(await screen.findByTestId('import-local')).toBeTruthy()
+    expect(await screen.findByTestId('local-den')).toBeTruthy()
   })
 
   it('names only the connected teams for the sign-in', async () => {
     renderImport([summary()], [link, down])
-    const note = await screen.findByTestId('import-local')
+    const note = await screen.findByTestId('local-den')
     expect(note.textContent).toContain('laptop is in Ops on ops.example.com, but it is offline there')
     expect(note.textContent).toContain('To make it in Acme on relay.example.com, sign in')
   })
 
   it('tells two teams of one name apart by their relay', async () => {
     renderImport([summary()], [link, { ...link, id: 'l4', team_id: 't4', relay_url: 'https://two.example.com' }])
-    const note = await screen.findByTestId('import-local')
+    const note = await screen.findByTestId('local-den')
     expect(note.textContent).toContain('Acme on relay.example.com or Acme on two.example.com')
   })
 
   it('ignores a link that has no team yet', async () => {
     const old = { ...link, id: 'l3', team_id: '', team_name: '' }
     renderImport([summary()], [old, link])
-    expect((await screen.findByTestId('import-local')).textContent).toContain('To make it in Acme on relay.example.com, sign in')
+    expect((await screen.findByTestId('local-den')).textContent).toContain('To make it in Acme on relay.example.com, sign in')
     cleanup()
     const { calls } = renderImport([summary()], [old])
     await waitFor(() => expect(calls.some((c) => c.path === '/api/v1/links')).toBe(true))
     await act(async () => {})
-    expect(screen.queryByTestId('import-local')).toBeNull()
+    expect(screen.queryByTestId('local-den')).toBeNull()
   })
 
   it('says that this node is offline in its team, not that the user must sign in', async () => {
     renderImport([summary(), inTeam({ online: false })], [link])
-    const note = await screen.findByTestId('import-local')
+    const note = await screen.findByTestId('local-den')
     expect(note.textContent).toContain('laptop is in Acme on relay.example.com, but it is offline there')
     expect(note.textContent).not.toContain('sign in')
     expect(note.textContent).not.toContain('permission')
@@ -712,7 +824,7 @@ describe('CreateDenDialog import', () => {
     const { calls } = renderImport([summary(), inTeam()], [])
     await waitFor(() => expect(calls.some((c) => c.path === '/api/v1/links')).toBe(true))
     await act(async () => {})
-    expect(screen.queryByTestId('import-local')).toBeNull()
+    expect(screen.queryByTestId('local-den')).toBeNull()
   })
 
   it('names the version on a node without den archives', async () => {

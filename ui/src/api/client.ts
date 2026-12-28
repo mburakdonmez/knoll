@@ -25,6 +25,7 @@ import type {
   InputRequest,
   InputResult,
   LatestReleases,
+  LinkList,
   LinkRequest,
   LostLink,
   Me,
@@ -311,6 +312,11 @@ export class ApiClient {
   }
   async links(signal?: AbortSignal) {
     return (await this.request<NodeLink[] | null>('GET', '/api/v1/links', { signal })) ?? []
+  }
+  /** The links, and the team of this machine on the relay in the process of the hub. An older hub answers only the links. */
+  async linkList(signal?: AbortSignal): Promise<LinkList> {
+    const r = await this.request<LinkList | NodeLink[]>('GET', '/api/v1/links?host=true', { signal })
+    return Array.isArray(r) ? { links: r } : r
   }
   createLink(req: LinkRequest) {
     return this.request<NodeLink>('POST', '/api/v1/links', { body: req, timeoutMs: 60_000 })
