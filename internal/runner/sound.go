@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -163,10 +164,12 @@ func (r *Runner) connectSound(ctx context.Context, be backend.Backend, id, conta
 		return nil, err
 	}
 	conn, err := dialSound(ctx, be, container, key, words, soundDial)
-	if errors.Is(err, backend.ErrPortUnreachable) && ctx.Err() == nil {
-		return nil, fmt.Errorf("%w: %w", ErrNoSoundPort, err)
-	}
 	if err != nil {
+		// The port is open, so there is no way to it. Another computer can answer at the address of the container. A den
+		// with a published port has a way, and there the next try can work.
+		if c, ierr := be.Inspect(ctx, container); ierr == nil && c.Running && !slices.Contains(c.Ports, soundPort) {
+			err = fmt.Errorf("%w: %w", ErrNoSoundPort, err)
+		}
 		return nil, err
 	}
 	r.mu.Lock()
@@ -180,15 +183,15 @@ func (r *Runner) connectSound(ctx context.Context, be backend.Backend, id, conta
 func startSound(ctx context.Context, be backend.Backend, container, user string, key []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, soundStart)
 	defer cancel()
-	out := capped{max: 4096}
+	out, noise := boundedBuffer{max: 4 << 10}, boundedBuffer{max: 64 << 10}
 	_, err := be.Exec(ctx, container, backend.ExecOptions{
 		Cmd:  []string{"/bin/sh", "-c", soundScript, soundPortProgram, strconv.Itoa(soundPort), soundProgram, images.SoundConfig},
-		User: user, Stdin: bytes.NewReader(key), Stdout: &out,
+		User: user, Stdin: bytes.NewReader(key), Stdout: &out, Stderr: &noise,
 	})
 	if err != nil {
 		return fmt.Errorf("start the sound port: %w", err)
 	}
-	switch answer := strings.TrimSpace(out.String()); answer {
+	switch answer := strings.TrimSpace(out.buf.String()); answer {
 	case "ok":
 		return nil
 	case "none":
@@ -198,6 +201,19 @@ func startSound(ctx context.Context, be backend.Backend, container, user string,
 	default:
 		return fmt.Errorf("start the sound port: %.200q", answer)
 	}
+}
+
+// boundedBuffer fails above max bytes. So an exec ends when its program writes without an end.
+type boundedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.max {
+		return 0, fmt.Errorf("the program wrote more than %d KiB", b.max>>10)
+	}
+	return b.buf.Write(p)
 }
 
 // dialSound connects to the sound port of a den and sends words to it. Each side proves that it has the key, and the key
@@ -222,29 +238,29 @@ func dialSound(ctx context.Context, be backend.Backend, container string, key []
 }
 
 func proveSound(conn net.Conn, key []byte, words string) error {
-	var both [64]byte // the random bytes of the den, then of the node
-	if _, err := io.ReadFull(conn, both[:32]); err != nil {
+	all := make([]byte, 64, 96) // the random bytes of the den, then of the node, and the words
+	if _, err := io.ReadFull(conn, all[:32]); err != nil {
 		return err
 	}
-	_, _ = rand.Read(both[32:])
-	msg := append(both[32:64:64], soundProof(key, "node", both[:])...)
-	if _, err := conn.Write(append(msg, words+"\n"...)); err != nil {
+	_, _ = rand.Read(all[32:])
+	all = fmt.Appendf(all, "%-32s", words)
+	if _, err := conn.Write(slices.Concat(all[32:], soundProof(key, "node", all))); err != nil {
 		return err
 	}
 	var theirs [sha256.Size]byte
 	if _, err := io.ReadFull(conn, theirs[:]); err != nil {
 		return err
 	}
-	if !hmac.Equal(theirs[:], soundProof(key, "den", both[:])) {
+	if !hmac.Equal(theirs[:], soundProof(key, "den", all)) {
 		return errors.New("wrong proof")
 	}
 	return nil
 }
 
-func soundProof(key []byte, side string, both []byte) []byte {
+func soundProof(key []byte, side string, all []byte) []byte {
 	h := hmac.New(sha256.New, key)
 	h.Write([]byte(side))
-	h.Write(both)
+	h.Write(all)
 	return h.Sum(nil)
 }
 

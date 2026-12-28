@@ -4,9 +4,10 @@
 #   ok           the port is open
 #   busy         another program has the port
 #   err <text>
-# A connection: the server sends 32 random bytes. The node answers with 32 random bytes of its own, the HMAC-SHA256 of
-# "node" and both, and one line with the codec. The server sends the HMAC of "den" and both, and then the socket is the
-# stdin and the stdout of sound.py. So the key never goes over the network, and each side knows the other one.
+# A connection: the server sends 32 random bytes. The node answers with 96 bytes: 32 random bytes of its own, the words for
+# sound.py (the codec, with spaces up to 32 bytes), and the HMAC-SHA256 of "node", the bytes of the server and these 64. The
+# server sends the HMAC of "den" and the same, and then the socket is the stdin and the stdout of sound.py. So the key never
+# goes over the network, each side knows the other one, and nobody on the way can change the words.
 import errno, fcntl, hashlib, hmac, os, selectors, signal, socket, sys, time
 
 IDLE = 60  # seconds without a helper before the end
@@ -21,8 +22,8 @@ def end(text):
     os._exit(0)
 
 
-def proof(side, theirs, ours):
-    return hmac.new(key, side + theirs + ours, hashlib.sha256).digest()
+def proof(side, ours, theirs):
+    return hmac.new(key, side + ours + theirs, hashlib.sha256).digest()
 
 
 def take(lock):
@@ -63,26 +64,19 @@ def listen():
         time.sleep(0.1)
 
 
-def serve(s):
-    """Runs sound.py with the socket s, in a child. The words of the line are its arguments."""
+def serve(s, words):
+    """Runs sound.py with the socket s, in a child. words are its arguments."""
     for other in (server, sel, *waiting):
         other.close()
     os.close(lock)
     s.setblocking(True)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    # A node that stopped for a moment gets no long queue of old sound, and a node that is gone ends the helper.
+    # Less old sound waits for a node that stopped for a moment. A node that is gone ends the helper.
     s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 64 << 10)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 30000)
     os.dup2(s.fileno(), 0)
     os.dup2(s.fileno(), 1)
     s.close()
-    line = b""
-    while not line.endswith(b"\n"):
-        c = os.read(0, 1)
-        if not c or len(line) > 64:
-            return
-        line += c
-    words = line.decode("ascii").split()
     sys.argv = ["sound.py", words[0], conf, *words[1:]]
     exec(program, {"__name__": "__main__"})
 
@@ -102,27 +96,32 @@ while len(key) < 32:
 run = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
 try:
     os.closerange(3, 256)
+    left, leave = os.pipe()
+    if os.fork():
+        os.close(leave)
+        os.read(left, 1)  # until the child left the exec, or ended
+        os._exit(0)
+    os.close(left)
+    os.setsid()
+    os.chdir("/")
+    null = os.open("/dev/null", os.O_RDWR)
     os.makedirs(run, 0o700, exist_ok=True)  # a custom image can have none
     lock = os.open(run + "/knoll-sound.pid", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     take(lock)
     os.ftruncate(lock, 0)
     server = listen()
-    if os.fork():
-        end("ok")
+    os.pwrite(lock, b"%d" % os.getpid(), 0)
+    program = compile(helper, "sound.py", "exec")
+    server.setblocking(False)
+    sel = selectors.DefaultSelector()
+    sel.register(server, selectors.EVENT_READ)
 except OSError as e:
     end("err " + str(e).replace("\n", " ")[:200])
-
-os.setsid()
-os.chdir("/")
-null = os.open("/dev/null", os.O_RDWR)
+os.write(1, b"ok\n")  # the last step that the node can see: nothing after it can fail
 for fd in range(3):
     os.dup2(null, fd)
 os.close(null)
-os.pwrite(lock, b"%d" % os.getpid(), 0)
-program = compile(helper, "sound.py", "exec")
-server.setblocking(False)
-sel = selectors.DefaultSelector()
-sel.register(server, selectors.EVENT_READ)
+os.close(leave)
 waiting = {}  # a connection without a proof -> [our random bytes, its bytes so far, its time limit]
 helpers, used = 0, time.monotonic()
 while True:
@@ -149,20 +148,24 @@ while True:
             if s not in waiting:
                 continue
             ours, got, _ = waiting[s]
-            part = s.recv(64 - len(got))  # nothing after the proof
+            part = s.recv(96 - len(got))  # nothing after the proof
             got += part
             waiting[s][1] = got
-            if part and len(got) < 64:
+            if part and len(got) < 96:
                 continue
-            if len(got) == 64 and hmac.compare_digest(proof(b"node", ours, got[:32]), got[32:]):
-                s.send(proof(b"den", ours, got[:32]))
-                if os.fork() == 0:
+            if len(got) == 96 and hmac.compare_digest(proof(b"node", ours, got[:64]), got[64:]):
+                s.send(proof(b"den", ours, got[:64]))
+                try:
+                    child = os.fork()
+                except OSError:  # too many processes in the den
+                    child = -1
+                if child == 0:
                     try:
                         waiting.pop(s)
-                        serve(s)
+                        serve(s, got[32:64].decode("ascii").split())
                     finally:
                         os._exit(1)
-                helpers += 1
+                helpers += child > 0
             drop(s)
         except BlockingIOError:
             pass

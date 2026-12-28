@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mburakdonmez/knoll/internal/backend"
 )
 
 // streamFrame is one frame of an exec stream: 1 is stdout, 2 is stderr.
@@ -119,6 +122,56 @@ func execEngine(t *testing.T, stream func(c net.Conn)) *Backend {
 }
 
 const upgraded = "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+
+// A program that writes without an end: the exec ends when its writer takes no more.
+func TestExecEndsWithItsWriter(t *testing.T) {
+	closed := make(chan struct{})
+	b := execEngine(t, func(c net.Conn) {
+		defer close(closed)
+		_, _ = io.WriteString(c, upgraded)
+		for msg := streamFrame(2, strings.Repeat("x", 32<<10)); ; {
+			if _, err := c.Write(msg); err != nil {
+				return
+			}
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err := b.Exec(ctx, "c1", backend.ExecOptions{Cmd: []string{"x"}, Stderr: fullWriter{}})
+	if err == nil || !strings.Contains(err.Error(), "full") {
+		t.Fatalf("got %v", err)
+	}
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("the connection to the engine stays open")
+	}
+}
+
+type fullWriter struct{}
+
+func (fullWriter) Write([]byte) (int, error) { return 0, errors.New("full") }
+
+func TestInspectGivesThePublishedPorts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Api-Version", "1.48")
+		if strings.HasSuffix(req.URL.Path, "/containers/c1/json") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"Id":"c1","State":{"Running":true},"HostConfig":{"PortBindings":{
+				"5900/tcp":[{"HostIp":"127.0.0.1","HostPort":""}],"14713/tcp":[{"HostIp":"127.0.0.1","HostPort":""}],"53/udp":[{"HostPort":"53"}]}}}`)
+		}
+	}))
+	defer srv.Close()
+	b, err := New(strings.Replace(srv.URL, "http://", "tcp://", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := b.Inspect(t.Context(), "c1")
+	slices.Sort(c.Ports)
+	if err != nil || !slices.Equal(c.Ports, []int{5900, 14713}) {
+		t.Fatalf("ports %v, %v", c.Ports, err)
+	}
+}
 
 // An engine that hangs: the start gives up at the limit and closes its connection, so the exec has no stdin.
 func TestForwardGivesUp(t *testing.T) {

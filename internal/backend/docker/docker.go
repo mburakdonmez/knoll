@@ -397,6 +397,11 @@ func (b *Backend) Inspect(ctx context.Context, id string) (backend.Container, er
 	if c.HostConfig != nil {
 		out.Runtime = c.HostConfig.Runtime
 		out.RestartPolicy = string(c.HostConfig.RestartPolicy.Name)
+		for p := range c.HostConfig.PortBindings {
+			if p.Proto() == network.TCP {
+				out.Ports = append(out.Ports, int(p.Num()))
+			}
+		}
 	}
 	if c.State != nil {
 		out.Running = c.State.Running
@@ -515,7 +520,7 @@ func (b *Backend) Dial(ctx context.Context, id string, port int) (net.Conn, erro
 		}
 	}
 	if len(addrs) == 0 {
-		return nil, fmt.Errorf("%w: port %d has no published port and no address", backend.ErrPortUnreachable, port)
+		return nil, fmt.Errorf("container port %d is not reachable: no published port and no address", port)
 	}
 	var errs []error
 	for _, a := range addrs {
@@ -526,7 +531,7 @@ func (b *Backend) Dial(ctx context.Context, id string, port int) (net.Conn, erro
 		}
 		errs = append(errs, err)
 	}
-	return nil, fmt.Errorf("%w: port %d: %w", backend.ErrPortUnreachable, port, errors.Join(errs...))
+	return nil, fmt.Errorf("dial container port %d: %w", port, errors.Join(errs...))
 }
 
 func envList(m map[string]string) []string {

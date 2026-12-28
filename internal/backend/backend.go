@@ -22,8 +22,6 @@ var (
 	ErrUnavailable = errors.New("engine unavailable")
 	// ErrRefused: nothing accepts connections on a container port.
 	ErrRefused = errors.New("connection refused")
-	// ErrPortUnreachable: Dial has no way to a container port, or nothing listens there.
-	ErrPortUnreachable = errors.New("container port not reachable")
 	// ErrNoRelay: the container image has no program to relay a port with.
 	ErrNoRelay = errors.New("no relay program in the image")
 	// ErrNoUDPRelay: the container image has no perl or python3 for UDP.
@@ -302,6 +300,7 @@ type Container struct {
 	CreatedAt time.Time
 	StartedAt time.Time // last start, on the engine clock; only filled by Inspect
 	Volumes   []string  // names of the mounted named volumes; only filled by Inspect
+	Ports     []int     // published TCP ports of the container (Spec.LoopbackPorts); only filled by Inspect
 	// RestartPolicy is the restart policy: "no", "unless-stopped", ... Only
 	// filled by Inspect; empty when the engine does not tell.
 	RestartPolicy string

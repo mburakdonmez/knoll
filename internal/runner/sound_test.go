@@ -29,10 +29,10 @@ type soundDen struct {
 	helpers chan net.Conn // the den side of each connection, after its status line
 
 	mu     sync.Mutex
-	answer string // of a start; "" is ok
-	status string // of a helper; "" is ok with the codec that the node wants
-	deaf   bool   // no way to the port
-	key    []byte // of the running port; nil: none runs
+	answer string                   // of a start; "" is ok
+	status string                   // of a helper; "" is ok with the codec that the node wants
+	other  func() (net.Conn, error) // what answers in place of the port
+	key    []byte                   // of the running port; nil: none runs
 	starts int
 	execs  int // execs that run now
 }
@@ -69,8 +69,8 @@ func (d *soundDen) exec(_ context.Context, opts backend.ExecOptions) (backend.Ex
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.answer != "" {
-		_, _ = io.WriteString(opts.Stdout, d.answer+"\n")
-		return backend.ExecResult{}, nil
+		_, err := io.WriteString(opts.Stdout, d.answer+"\n")
+		return backend.ExecResult{}, err
 	}
 	d.key = key
 	_, _ = io.WriteString(opts.Stdout, "ok\n")
@@ -80,8 +80,11 @@ func (d *soundDen) exec(_ context.Context, opts backend.ExecOptions) (backend.Ex
 func (d *soundDen) dial(_ context.Context, port int) (net.Conn, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.deaf || d.key == nil || port != soundPort {
-		return nil, backend.ErrPortUnreachable
+	if d.other != nil {
+		return d.other()
+	}
+	if d.key == nil || port != soundPort {
+		return nil, errors.New("connection refused")
 	}
 	key, status := d.key, d.status
 	node, den := net.Pipe()
@@ -89,15 +92,14 @@ func (d *soundDen) dial(_ context.Context, port int) (net.Conn, error) {
 		ours := bytes.Repeat([]byte{7}, 32)
 		_, _ = den.Write(ours)
 		r := bufio.NewReader(den)
-		msg := make([]byte, 64)
-		if _, err := io.ReadFull(r, msg); err != nil || !bytes.Equal(msg[32:], soundProof(key, "node", append(ours, msg[:32]...))) {
+		msg := make([]byte, 96)
+		if _, err := io.ReadFull(r, msg); err != nil || !bytes.Equal(msg[64:], soundProof(key, "node", append(ours, msg[:64]...))) {
 			den.Close()
 			return
 		}
-		codec, _ := r.ReadString('\n')
-		_, _ = den.Write(soundProof(key, "den", append(ours, msg[:32]...)))
+		_, _ = den.Write(soundProof(key, "den", append(ours, msg[:64]...)))
 		if status == "" {
-			status = "ok " + strings.TrimSpace(codec)
+			status = "ok " + strings.TrimSpace(string(msg[32:64]))
 		}
 		_, _ = io.WriteString(den, status+"\n")
 		d.helpers <- den
@@ -241,11 +243,11 @@ func TestSpeakerProblemsOfThePort(t *testing.T) {
 		want   error
 		text   string
 	}{
-		"no way to the port": {func() { d.deaf = true }, ErrNoSoundPort, ""},
 		"busy":               {func() { d.answer = "busy" }, ErrSoundPortBusy, ""},
 		"no python3":         {func() { d.answer = "none" }, ErrNoSoundServer, ""},
 		"error":              {func() { d.answer = "err no space" }, nil, "no space"},
-		"hostile answer":     {func() { d.answer = strings.Repeat("\x01", 1<<20) }, nil, `\x01`},
+		"hostile answer":     {func() { d.answer = strings.Repeat("\x01", 2000) }, nil, `\x01`},
+		"endless answer":     {func() { d.answer = strings.Repeat("\x01", 1<<20) }, nil, "more than 4 KiB"},
 		"no sound server":    {func() { d.status = "none" }, ErrNoSoundServer, ""},
 		"helper error":       {func() { d.status = "err no start" }, nil, "no start"},
 		"no codec":           {func() { d.status = "ok " }, nil, "ok"},
@@ -254,12 +256,84 @@ func TestSpeakerProblemsOfThePort(t *testing.T) {
 		"status without end": {func() { d.status = strings.Repeat("x", 1<<20) }, nil, "no status"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d.set(func() { d.answer, d.status, d.deaf, d.key = "", "", false, nil; tc.change() })
+			d.set(func() { d.answer, d.status, d.key = "", "", nil; tc.change() })
 			for range MaxListeners + 1 { // each one gives its place back
 				_, _, err := r.OpenSpeaker(t.Context(), desk.ID, CodecOpus)
 				if err == nil || tc.want != nil && !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.text) || len(err.Error()) > 1200 {
 					t.Fatalf("got %.300v", err)
 				}
+			}
+		})
+	}
+}
+
+// After "ok" the port is open. So in a den without a published port, each failed connection means that the node has no way,
+// also when another computer answers at the address of the container. A new den has a way, so its client tries again.
+func TestSpeakerWithoutAWayToThePort(t *testing.T) {
+	answer := func(b []byte) func() (net.Conn, error) {
+		return func() (net.Conn, error) {
+			node, other := net.Pipe()
+			go func() {
+				defer other.Close()
+				_, _ = other.Write(b)
+				_ = other.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+				_, _ = io.Copy(io.Discard, other)
+				_ = other.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+				_, _ = other.Write(b)
+			}()
+			return node, nil
+		}
+	}
+	for name, other := range map[string]func() (net.Conn, error){
+		"no answer":        func() (net.Conn, error) { return nil, errors.New("i/o timeout") },
+		"ends at once":     answer(nil),
+		"another protocol": answer([]byte("HTTP/1.1 400 Bad Request\r\n\r\n....")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, d := soundFake()
+			r := newTestRunner(t, tempHome(t), f, Config{})
+			desk := runningDesktop(t, r)
+			d.set(func() { d.other = other })
+			if _, _, err := r.OpenSpeaker(t.Context(), desk.ID, CodecOpus); err == nil || errors.Is(err, ErrNoSoundPort) {
+				t.Errorf("a new den: %v", err)
+			}
+			f.mu.Lock()
+			for _, c := range f.conts {
+				c.spec.LoopbackPorts = []int{vncPort}
+			}
+			f.mu.Unlock()
+			if _, _, err := r.OpenSpeaker(t.Context(), desk.ID, CodecOpus); !errors.Is(err, ErrNoSoundPort) {
+				t.Errorf("an old den: %v", err)
+			}
+		})
+	}
+}
+
+// The start reads some KiB of the den, and then the exec ends.
+func TestSoundStartReadsALimit(t *testing.T) {
+	for _, stream := range []string{"stdout", "stderr"} {
+		t.Run(stream, func(t *testing.T) {
+			f := newFake()
+			f.addContainer(backend.Container{ID: "c", Running: true})
+			f.execHook = func(_ context.Context, opts backend.ExecOptions) (backend.ExecResult, error) {
+				w := opts.Stdout
+				if stream == "stderr" {
+					w = opts.Stderr
+				}
+				if w == nil {
+					t.Error("the engine discards it without a limit")
+					return backend.ExecResult{}, nil
+				}
+				for n := 0; n < 1<<20; n += 1024 {
+					if _, err := w.Write(make([]byte, 1024)); err != nil {
+						return backend.ExecResult{}, err
+					}
+				}
+				t.Error("the node reads more than 1 MiB")
+				return backend.ExecResult{}, nil
+			}
+			if err := startSound(t.Context(), f, "c", "", make([]byte, 32)); err == nil {
+				t.Error("no error")
 			}
 		})
 	}
@@ -279,13 +353,13 @@ func TestSoundPortOfAnotherProgram(t *testing.T) {
 	for name, program := range map[string]func(c net.Conn){
 		"gives the proof back": func(c net.Conn) {
 			_, _ = c.Write(make([]byte, 32))
-			msg := make([]byte, 64)
+			msg := make([]byte, 96)
 			_, _ = io.ReadFull(c, msg)
-			_, _ = c.Write(msg[32:])
+			_, _ = c.Write(msg[64:])
 		},
 		"makes a proof up": func(c net.Conn) {
 			_, _ = c.Write(make([]byte, 32))
-			_, _ = io.ReadFull(c, make([]byte, 64+5))
+			_, _ = io.ReadFull(c, make([]byte, 96))
 			_, _ = c.Write(make([]byte, 32))
 		},
 		"says nothing": func(c net.Conn) { _, _ = io.Copy(io.Discard, c) },
@@ -373,6 +447,7 @@ type realPort struct {
 	t         *testing.T
 	port, dir string
 	program   string
+	way       func(c net.Conn) net.Conn // what is between the node and the port
 }
 
 func newRealPort(t *testing.T, times ...string) *realPort {
@@ -409,7 +484,11 @@ func (p *realPort) Exec(ctx context.Context, _ string, opts backend.ExecOptions)
 
 func (p *realPort) Dial(ctx context.Context, _ string, _ int) (net.Conn, error) {
 	var d net.Dialer
-	return d.DialContext(ctx, "tcp", "127.0.0.1:"+p.port)
+	c, err := d.DialContext(ctx, "tcp", "127.0.0.1:"+p.port)
+	if err == nil && p.way != nil {
+		c = p.way(c)
+	}
+	return c, err
 }
 
 func (p *realPort) pid() int {
@@ -522,16 +601,16 @@ func TestSoundPortWantsAProof(t *testing.T) {
 
 	for name, send := range map[string]func(c net.Conn){
 		"missing": func(net.Conn) {},
-		"wrong":   func(c net.Conn) { _, _ = c.Write(make([]byte, 64)) },
+		"wrong":   func(c net.Conn) { _, _ = c.Write(make([]byte, 96)) },
 		"long":    func(c net.Conn) { _, _ = c.Write(make([]byte, 1<<20)) },
-		"short":   func(c net.Conn) { _, _ = c.Write(make([]byte, 63)) },
+		"short":   func(c net.Conn) { _, _ = c.Write(make([]byte, 95)) },
 		"slow": func(c net.Conn) {
-			for range 63 {
+			for range 95 {
 				_, _ = c.Write([]byte{0})
 				time.Sleep(50 * time.Millisecond)
 			}
 		},
-		"the key itself": func(c net.Conn) { _, _ = c.Write(append(make([]byte, 32), key...)) },
+		"the key itself": func(c net.Conn) { _, _ = c.Write(append(make([]byte, 64), key...)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -553,6 +632,42 @@ func TestSoundPortWantsAProof(t *testing.T) {
 			}
 		})
 	}
+}
+
+// changedConn changes the word opus on the way to the den.
+type changedConn struct{ net.Conn }
+
+func (c changedConn) Write(p []byte) (int, error) {
+	return c.Conn.Write(bytes.ReplaceAll(p, []byte("opus"), []byte("evil")))
+}
+
+func TestSoundPortRefusesChangedWords(t *testing.T) {
+	p := newRealPort(t)
+	key := bytes.Repeat([]byte{4}, 32)
+	p.start(key)
+	p.way = func(c net.Conn) net.Conn { return changedConn{c} }
+	if c, err := dialSound(t.Context(), p, "c", key, "opus", 10*time.Second); err == nil {
+		c.Conn.Close()
+		t.Fatal("the port takes words that the node did not send")
+	}
+	p.way = nil
+	p.talk(p.dial(key), "good words")
+}
+
+// "ok" is a promise: a program that cannot write its number, for example on a full disk, says so and does not run.
+func TestSoundPortSaysOkLast(t *testing.T) {
+	p := newRealPort(t, "os.pwrite(lock,", "os.pwrite(9999,")
+	if err := startSound(t.Context(), p, "c", "", make([]byte, 32)); err == nil || !strings.Contains(err.Error(), "Bad file descriptor") {
+		t.Fatalf("got %v", err)
+	}
+	if c, err := p.Dial(t.Context(), "", 0); err == nil {
+		c.Close()
+		t.Fatal("the port is open after the error")
+	}
+	p.program = soundPortProgram
+	key := bytes.Repeat([]byte{5}, 32)
+	p.start(key)
+	p.talk(p.dial(key), "space again")
 }
 
 // A node that restarted has no key: its new server takes the port from the old one, and a helper that runs goes on.
