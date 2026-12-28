@@ -184,6 +184,7 @@ func TestRestartOfATemporaryDenWithoutAnAnswer(t *testing.T) {
 				}
 				e := newStepEngine()
 				r := e.runner(t, tempHome(t))
+				waitEngine(t, r, "")
 				b := e.stepDen(t, r, "restart", true, true)
 				in, open := e.pause(step)
 				defer open()

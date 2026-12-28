@@ -158,6 +158,7 @@ func TestStopDuringALoadInASilentEngine(t *testing.T) {
 	h.mu.Lock()
 	h.images = map[string]bool{}
 	h.mu.Unlock()
+	waitEngine(t, r, model.EngineDocker)
 	if _, err := r.enqueue(jobs.Spec{Kind: model.JobImageLoad, Title: "load", Engine: model.EngineDocker, Run: r.jobRun(func(ctx context.Context, rep func(*model.Progress)) error {
 		return r.img.runLoad(ctx, model.EngineDocker, model.KindShell, im, rep)
 	})}); err != nil {

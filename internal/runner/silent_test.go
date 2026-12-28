@@ -192,10 +192,18 @@ func wantSilent(t *testing.T, what string, err error) {
 	}
 }
 
-// denIn makes a den in an engine that answers. Its first look can need more time than the short limits of a test.
-func denIn(t *testing.T, r *Runner, name, engine string) model.Den {
+// waitEngine waits until Knoll knows an engine that answers. Its first look can need more time than the short limits of
+// a test, and a call that comes before its end fails. An empty name is the first engine that answers: name it when the
+// test has two.
+func waitEngine(t *testing.T, r *Runner, engine string) {
 	t.Helper()
 	waitFor(t, "the first look at the engine", func() bool { _, err := r.readyEngine(context.Background(), engine); return err == nil })
+}
+
+// denIn makes a den in an engine that answers.
+func denIn(t *testing.T, r *Runner, name, engine string) model.Den {
+	t.Helper()
+	waitEngine(t, r, engine)
 	b, err := r.Create(context.Background(), model.CreateDenRequest{Kind: model.KindShell, Name: name, Engine: engine, Env: map[string]string{"KEY": "value"}})
 	if err != nil {
 		t.Fatal(err)
@@ -408,6 +416,7 @@ func TestHalfAnAnswer(t *testing.T) {
 		return docker.New("tcp://" + strings.TrimPrefix(srv.URL, "http://"))
 	}
 	r := newEngineTestRunner(t, tempHome(t), d, Config{NodeID: "n1"})
+	waitEngine(t, r, "")
 	const id = "aaaaaaaaaaaa"
 	if b := getDen(t, r, id); b.State != model.StateRunning {
 		t.Fatalf("den %+v", b)
@@ -437,6 +446,7 @@ func TestImageJobInAQuietEngine(t *testing.T) {
 	h.imageBlock, h.imageWaiting = make(chan struct{}), make(chan string, 1)
 	r := newEngineTestRunner(t, tempHome(t), hangDeps(h, secondEngine()), Config{})
 	t.Cleanup(h.answer)
+	waitEngine(t, r, model.EngineDocker)
 	st, err := r.ImageAction(ctx, model.KindShell, model.ImageActionRequest{Engine: model.EngineDocker, Action: model.ImageActionPrepare, Source: model.ImageSourceBuild})
 	if err != nil {
 		t.Fatal(err)
@@ -569,6 +579,7 @@ func TestCreateWhoseAnswerIsLost(t *testing.T) {
 	h, other := newHang(), secondEngine()
 	r := newEngineTestRunner(t, tempHome(t), hangDeps(h, other), Config{})
 	t.Cleanup(h.answer)
+	waitEngine(t, r, model.EngineDocker)
 	h.hmu.Lock()
 	h.lost = true
 	h.hmu.Unlock()
@@ -702,15 +713,17 @@ func TestWhichEngineWhenOneIsSilent(t *testing.T) {
 			hs, d := hangEndpoints(hostA, hostB)
 			t.Cleanup(hs[hostA].answer)
 			r := newEngineTestRunner(t, tempHome(t), d, Config{})
+			look := func() string {
+				mustInTime(t, "the engine list", func(ctx context.Context) error { _, err := r.Engines(ctx); return err })
+				return dockerHost(r)
+			}
+			// When the first answer of a is late, Knoll goes to b. It comes back, because b has no dens.
+			waitFor(t, "the engine a", func() bool { return look() == hostA })
 			if dens {
 				denIn(t, r, "dev", "")
 			}
 			hs[hostA].hang()
 			expireInfo(r)
-			look := func() string {
-				mustInTime(t, "the engine list", func(ctx context.Context) error { _, err := r.Engines(ctx); return err })
-				return dockerHost(r)
-			}
 			if !dens {
 				waitFor(t, "the other engine", func() bool { return look() == hostB })
 				hs[hostA].answer()
@@ -782,6 +795,7 @@ func TestCloseDuringASilence(t *testing.T) {
 		deleteOnStopPoll = 10 * time.Millisecond // the sweep deletes the den, and Close waits for it
 		t.Cleanup(func() { deleteOnStopPoll = poll })
 		h, r := setup(t)
+		waitEngine(t, r, model.EngineDocker)
 		tmp := createEphemeral(t, r, "tmp")
 		h.hang("remove")
 		h.exit(tmp.ID)
@@ -792,6 +806,7 @@ func TestCloseDuringASilence(t *testing.T) {
 	t.Run("a creation", func(t *testing.T) {
 		shortLimits(t, time.Minute)
 		h, r := setup(t)
+		waitEngine(t, r, model.EngineDocker)
 		h.hang("create")
 		if _, err := r.Create(ctx, model.CreateDenRequest{Kind: model.KindShell, Engine: model.EngineDocker}); err != nil {
 			t.Fatal(err)

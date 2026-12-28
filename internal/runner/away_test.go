@@ -310,6 +310,7 @@ func TestErrorsOfAnEngineWithoutDens(t *testing.T) {
 	if _, err := r.EngineAction(ctx, model.EngineDocker, model.EngineActionRequest{Action: model.EngineActionRefresh, Endpoint: chosenHost}); err != nil {
 		t.Fatal(err)
 	}
+	waitEngine(t, r, model.EngineDocker)
 	if !listed(t, r, b.ID).EngineOther {
 		t.Fatal("the den is not in another engine")
 	}
