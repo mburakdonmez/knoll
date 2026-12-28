@@ -13,10 +13,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # keeps the copyright files and the changelogs. This one comes after it, so it
 # also drops the changelogs and the info pages, for apt-get in a den too.
 # find removes the docs that the base image ships outside of dpkg's filter.
+# iso-codes comes with PulseAudio (through GStreamer): no program here reads its lists.
 #
 # Firefox ESR comes from Mozilla's apt repository (the Ubuntu package is a snap
 # shim that does not work in containers).
 RUN printf '%s\n' 'path-exclude=/usr/share/doc/*' 'path-include=/usr/share/doc/*/copyright' 'path-exclude=/usr/share/info/*' \
+      'path-exclude=/usr/share/iso-codes/*' 'path-exclude=/usr/share/xml/iso-codes/*' \
       > /etc/dpkg/dpkg.cfg.d/knoll-docs \
  && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
@@ -31,9 +33,10 @@ RUN printf '%s\n' 'path-exclude=/usr/share/doc/*' 'path-include=/usr/share/doc/*
       tigervnc-standalone-server tigervnc-tools x11-xserver-utils xauth \
       xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfce4-terminal xfconf thunar \
       xfce4-notifyd exo-utils elementary-xfce-icon-theme gnome-themes-extra \
-      xdotool scrot xclip xsel ffmpeg \
+      xdotool scrot xclip xsel ffmpeg pulseaudio \
       fonts-dejavu-core fonts-liberation fonts-noto-color-emoji \
       firefox-esr \
+ && rm -f /etc/xdg/autostart/pulseaudio.desktop \
  && apt-get purge -y gnupg \
  && apt-get autoremove -y \
  && find /usr/share/doc -mindepth 2 ! -type d ! -name copyright -delete \
@@ -50,6 +53,8 @@ RUN userdel -r ubuntu 2>/dev/null || true \
 
 COPY skel/ /home/knoll/
 COPY knoll-desktop-init /usr/local/bin/knoll-desktop-init
+# The sound devices. knoll-desktop-init runs the sound server, so the session does not start one (no autostart file).
+COPY knoll.pa /etc/pulse/knoll.pa
 COPY firefox-policies.json /etc/firefox/policies/policies.json
 # The firefox-esr package of Mozilla has no copyright file.
 COPY firefox-copyright /usr/share/doc/firefox-esr/copyright
@@ -71,7 +76,14 @@ RUN chmod 0755 /usr/local/bin/knoll-desktop-init /usr/local/sbin/knoll-sources \
 # - runc: seccomp-bpf and TSYNC work. The default Docker seccomp profile
 #   blocks unshare(CLONE_NEWUSER), so Firefox runs without the namespace
 #   layer and shows no warning. Do not loosen the container for it.
+#
+# Sound: PULSE_SERVER is the server of knoll-desktop-init, also for the programs of "knoll den exec", which have no
+# XDG_RUNTIME_DIR. PULSE_LATENCY_MSEC is the buffer of each program that plays sound. By default, Firefox takes 30 to
+# 125 ms, but a den at its CPU limit stops for up to 100 ms. Measured with runsc, 2 CPUs and a busy den: up to 277
+# dropouts in one play without it, and 2 in 12 plays with 150 ms. The sound is about 100 ms later.
 ENV DISPLAY=:1 \
+    PULSE_SERVER=unix:/run/user/1000/pulse/native \
+    PULSE_LATENCY_MSEC=150 \
     KNOLL_DISPLAY=1280x800 \
     NO_AT_BRIDGE=0 \
     GTK_MODULES=gail:atk-bridge \

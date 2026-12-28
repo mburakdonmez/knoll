@@ -21,6 +21,11 @@ import (
 //go:embed all:desktop all:shell
 var files embed.FS
 
+// SoundConfig is the PulseAudio script with the sound devices of a desktop den.
+//
+//go:embed desktop/knoll.pa
+var SoundConfig string
+
 // Repository is the image repository prefix of the den images.
 const Repository = "knoll/"
 
