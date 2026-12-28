@@ -805,7 +805,7 @@ The sound of a desktop den goes to the browser of the listener. The [microphone]
 program in the den → PulseAudio sink "knoll" → sound helper → sound port (TCP) → node → WebSocket (hub, relay) → browser
 ```
 
-- **Sound port:** `soundport.py` listens on TCP 14713 in the den and runs one helper for each connection. The node starts it at the first listener, with one exec that ends in less than a second, as `knoll` (custom images: the user of the image). The program leaves the exec: it has its own session and no file of the exec. It ends 60 s after its last helper, and with the den. So no exec stays open for the sound, because some engines block other programs then. There is no other way for the sound.
+- **Sound port:** `soundport.py` listens on TCP 14713 in the den and runs one helper for each connection. The node starts it at the first listener or microphone, with one exec that ends in less than a second, as `knoll` (custom images: the user of the image). The program leaves the exec: it has its own session and no file of the exec. It ends 60 s after its last helper, and with the den. So no exec stays open for the sound, because some engines block other programs then. There is no other way for the sound.
 - **The way to the port** is the one of VNC: the port that the engine published on `127.0.0.1`, else the address of the container. A den from before this port has no published one, and a container keeps its ports. So the node reaches it only where it reaches the address of the container:
 
   | Engine | New dens, and clones | Dens from before |
@@ -846,25 +846,25 @@ Messages of the WebSocket (binary, big-endian):
 ### Microphone
 
 ```
-browser → WebSocket (hub, relay) → node → exec stream → sound helper → PulseAudio sink "knoll_mic" → source "knoll_microphone" → program in the den
+browser → WebSocket (hub, relay) → node → sound port (TCP) → sound helper → PulseAudio sink "knoll_mic" → source "knoll_microphone" → program in the den
 ```
 
 Code: the parts above, and `ui/src/lib/microphone.ts`, `microphone.worklet.js` and `ui/src/pages/den/MicrophoneControl.tsx`.
 
 - **Devices** (`images/desktop/knoll.pa`): the null sink `knoll_mic` and a remap source of its monitor, `knoll_microphone` ("Microphone"). It is the default source, and programs see it from the start of the den. Many programs do not offer a monitor as a microphone, so the monitor alone is not enough. The sink of the speaker does not get the microphone. When the helper adds the devices to a server that runs, PulseAudio moves the streams of the old default source to the new one. The helper moves the listeners of `knoll.monitor` back before any microphone starts.
-- **Helper:** `sound.py` with the mode `microphone`, one exec for each connection. The frames on stdin have the format of the frames on stdout, and stdout has only heartbeats. A sink that slept takes up to 2 s for its first sound, so the helper plays silence before it reports `ok`.
+- **Helper:** `sound.py` with the mode `microphone`, behind the same [sound port](#sound) as the speaker. The frames on its stdin have the format of the speaker, but with the number of the frame in place of the time. Its stdout has only heartbeats and acks (type 3, with the number of the newest frame that it got). A sink that slept takes up to 2 s for its first sound, so the helper plays silence before it reports `ok`.
 - **Buffer:** 100 ms in PulseAudio, and 80 ms in the helper, up to 200 ms after holes. The helper drops sound above that plus 100 ms, and at most 1 s waits. When nothing comes, it plays silence. The speed follows the level of the buffer with the rules of the player of the speaker, with the resampler of `libspeexdsp`, which PulseAudio also uses.
 
 | Direction | Message | Meaning |
 |---|---|---|
 | to the client | text `{codec, rate, channels, frame_ms}` | The first message, as for the speaker, with 1 channel. The client sends nothing before it. |
 | to the node | `[1][u32 seq][u32 time ms][frame]` | 20 ms of sound: Opus mono with about 40 kbit/s, or PCM mono 24 kHz. Both numbers go forward. A jump of both is sound that the client dropped. |
-| to the client | `[3][u32 seq]` | The den has the frame `seq` |
+| to the client | `[3][u32 seq]` | The helper in the den has the frame `seq` and the frames before it |
 | to the client | `[2][u32 time ms]` | Heartbeat of the helper, each second |
 
 - **The client is not trusted.** The node checks each message: the type, Opus 1 to 1276 bytes and exactly 20 ms, PCM exactly 960 bytes, numbers that go forward, and at most 55 messages each second with 250 at once after a pause. Another message closes the connection with 1008, and a larger one with 1009. The node keeps one message and writes it to the den before it reads the next one.
-- **Flow control:** the client keeps at most 25 frames (500 ms) without an ack, and drops the sound after that.
-- **Ends:** 4003, 4010, 4011 (more than 4 microphones of the den) and 4012, as for the speaker. The node ends a client that sends nothing for 15 s, a helper that sends nothing for 10 s, and a den that takes nothing for 10 s. The client ends after 5 s without a message.
+- **Flow control:** the acks come from the helper, so they measure the whole way: the client, the relay, the node, the buffers of TCP and the den. The client keeps at most 25 frames (500 ms) without an ack, and drops the sound after that. The node has the same limit between itself and the helper, for a client that does not wait. So a den that stops to read gets at most 500 ms of old sound, and then the newest one. The loop that plays the sound also sends the acks: when PulseAudio hangs, no ack and no heartbeat comes. An ack of a frame that the helper did not get ends the connection.
+- **Ends:** 4003, 4010, 4011 (more than 4 microphones of the den), 4012, 4013 and 4014, as for the speaker. The node ends a client that sends nothing for 15 s, a helper that sends nothing for 10 s, and a den that takes nothing for 10 s. The client ends after 5 s without a message.
 - **The client starts only with a click and never connects again.** A `Microphone` object starts in its constructor and ends one time. Only the button in the menu makes one. It belongs to the page of the den (`MicrophoneProvider`), not to the display, so the reason of the end stays visible after a stop of the den. While it is on, the page asks for the den every 5 s also when it is hidden, and 401, 403 and 404 end it. The sound of the capture is the clock for this question and for the time limits, because Chrome slows the timers of a hidden page to one each minute. The desktop app sends the event `knoll:window-closed` to the page before it hides a window. Each end stops the tracks of the device. Only the device is saved (`knoll.microphone`).
 - **Device:** the client opens the selected device with an exact id, and checks the id of the track. When the browser gives no names before its permission, it asks first and then looks for the id. The name never selects a device: two microphones can have the same one. For the system default, it opens the real device behind the id `default` of Chrome, because Chrome changes the device behind that id by itself. A new default or a device that is gone ends the microphone.
 - **Capture:** an `AudioContext` with the rate of the system, because Firefox connects a microphone to no other rate, and an `AudioWorklet` in its own file, because the CSP permits only scripts of `'self'`. The client changes the rate and encodes with WebCodecs, else PCM.
