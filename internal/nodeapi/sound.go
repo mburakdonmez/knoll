@@ -26,7 +26,7 @@ import (
 // an open one. closePortStopped is also used.
 const (
 	closeSoundNone  websocket.StatusCode = 4010 // no sound server in the den
-	closeSoundMany  websocket.StatusCode = 4011 // too many listeners
+	closeSoundMany  websocket.StatusCode = 4011 // too many listeners or microphones
 	closeSoundEnded websocket.StatusCode = 4012 // the sound server or its helper ended
 	closeSoundPort  websocket.StatusCode = 4013 // the node cannot reach the sound port of the den
 	closeSoundBusy  websocket.StatusCode = 4014 // another program has the sound port
@@ -44,25 +44,32 @@ const (
 	soundInFlight = 500 / soundFrameMS // frames without an ack
 	maxOpusFrame  = 1276
 	pcmFrame      = 1920 // 20 ms at 24 kHz, stereo, 16 bit
+	pcmVoice      = 960  // the same in mono, from a microphone
+	audioHead     = 9    // before the frame of a sound message
 	ackSize       = 5
 
 	// The helper sends 50 frames and one heartbeat each second. More comes only after the engine or the computer
 	// stopped for some time.
 	soundRate  = 100  // messages per second
 	soundBurst = 1000 // messages at once
+
+	// A microphone sends 50 frames each second. The clock of its computer can be a little fast, and a browser that
+	// stopped for some time sends the frames of that time at once.
+	voiceRate  = 55
+	voiceBurst = 250
 )
 
-// soundTimes are the time limits of a speaker connection.
+// soundTimes are the time limits of a sound connection.
 type soundTimes struct {
 	den   time.Duration // no frame from the helper, which sends a heartbeat each second
-	ack   time.Duration // no ack from the client, which answers each heartbeat
+	ack   time.Duration // no ack from a listener, which answers each heartbeat, or no sound from a microphone
 	write time.Duration // one message to the client
 	beat  time.Duration // the least time between two heartbeats to the client
 }
 
 var defaultSoundTimes = soundTimes{den: 10 * time.Second, ack: 15 * time.Second, write: 10 * time.Second, beat: 500 * time.Millisecond}
 
-// soundHeader is the first message of a speaker connection.
+// soundHeader is the first message of a sound connection.
 type soundHeader struct {
 	Codec    string `json:"codec"`
 	Rate     int    `json:"rate"`
@@ -70,42 +77,91 @@ type soundHeader struct {
 	FrameMS  int    `json:"frame_ms"`
 }
 
-// soundRunner is what the speaker endpoint needs from the runner.
+// soundRunner is what the sound endpoints need from the runner.
 type soundRunner interface {
-	CheckSpeaker(ctx context.Context, id string) error
+	CheckSound(ctx context.Context, id string) error
 	OpenSpeaker(ctx context.Context, id, codec string) (runner.PortConn, string, error)
+	OpenMicrophone(ctx context.Context, id, codec string) (runner.PortConn, string, error)
 	Running(ctx context.Context, id string) bool
 }
 
 type sound struct {
 	r     soundRunner
 	fail  func(w http.ResponseWriter, req *http.Request, err error)
-	open  func(id string, c activity.Caller, codec string) func(bytes int64) // the activity log
 	log   *slog.Logger
 	times soundTimes
+
+	// The activity log.
+	openSpeaker    func(id string, c activity.Caller, codec string) func(bytes int64)
+	openMicrophone func(id string, c activity.Caller, codec string) func(bytes int64)
 }
 
-// speaker sends the sound of a desktop den to one listener. The den gets nothing from the listener: the node reads only
-// acks and drops the sound that the listener is too slow for.
-func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
-	id, codec := req.PathValue("id"), req.URL.Query().Get("codec")
+// accept opens the WebSocket of a sound call. c is nil after a refusal.
+func (s *sound) accept(w http.ResponseWriter, req *http.Request) (c *websocket.Conn, id, codec string) {
+	id, codec = req.PathValue("id"), req.URL.Query().Get("codec")
 	switch codec {
 	case "":
 		codec = runner.CodecOpus
 	case runner.CodecOpus, runner.CodecPCM:
 	default:
 		s.fail(w, req, &runner.Error{Code: model.ErrBadRequest, Message: "codec must be opus or pcm"})
-		return
+		return nil, "", ""
 	}
-	if err := s.r.CheckSpeaker(req.Context(), id); err != nil {
+	if err := s.r.CheckSound(req.Context(), id); err != nil {
 		s.fail(w, req, err)
-		return
+		return nil, "", ""
 	}
 	// No Origin check: the local server or the relay checked the token of the caller before this handler, and a browser
 	// never sends that token by itself (it is not a cookie). A call through a relay has no Origin here, because the
 	// relay removes it, so a check would say nothing about it.
 	c, err := websocket.Accept(w, req, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
+		return nil, "", ""
+	}
+	return c, id, codec
+}
+
+// opened reports whether the helper of c runs. If not, it closes c with the reason.
+func (s *sound) opened(ctx context.Context, c *websocket.Conn, id string, conn runner.PortConn, err error) bool {
+	switch {
+	case ctx.Err() != nil:
+		if err == nil {
+			conn.Close()
+		}
+	case errors.Is(err, runner.ErrNoSoundServer): // a close reason has at most 123 bytes, so it is not err
+		c.Close(closeSoundNone, runner.ErrNoSoundServer.Error())
+	case errors.Is(err, runner.ErrTooManyListeners):
+		c.Close(closeSoundMany, runner.ErrTooManyListeners.Error())
+	case errors.Is(err, runner.ErrTooManyMicrophones):
+		c.Close(closeSoundMany, runner.ErrTooManyMicrophones.Error())
+	case errors.Is(err, runner.ErrNoSoundPort):
+		c.Close(closeSoundPort, runner.ErrNoSoundPort.Error())
+	case errors.Is(err, runner.ErrSoundPortBusy):
+		c.Close(closeSoundBusy, runner.ErrSoundPortBusy.Error())
+	case err != nil:
+		s.log.Warn("den sound did not start", "den", id, "err", err)
+		s.ended(ctx, c, id, "")
+	default:
+		return true
+	}
+	return false
+}
+
+// header sends the first message.
+func (s *sound) header(ctx context.Context, c *websocket.Conn, codec string, channels int) error {
+	h := soundHeader{Codec: codec, Rate: 48000, Channels: channels, FrameMS: soundFrameMS}
+	if codec == runner.CodecPCM {
+		h.Rate = 24000
+	}
+	head, _ := json.Marshal(h)
+	return s.write(ctx, c, websocket.MessageText, head)
+}
+
+// speaker sends the sound of a desktop den to one listener. The den gets nothing from the listener: the node reads only
+// acks and drops the sound that the listener is too slow for.
+func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
+	c, id, codec := s.accept(w, req)
+	if c == nil {
 		return
 	}
 	defer c.CloseNow()
@@ -130,40 +186,15 @@ func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
 	}()
 
 	conn, codec, err := s.r.OpenSpeaker(ctx, id, codec)
-	switch {
-	case ctx.Err() != nil:
-		if err == nil {
-			conn.Close()
-		}
-		return
-	case errors.Is(err, runner.ErrNoSoundServer): // a close reason has at most 123 bytes, so it is not err
-		c.Close(closeSoundNone, runner.ErrNoSoundServer.Error())
-		return
-	case errors.Is(err, runner.ErrTooManyListeners):
-		c.Close(closeSoundMany, runner.ErrTooManyListeners.Error())
-		return
-	case errors.Is(err, runner.ErrNoSoundPort):
-		c.Close(closeSoundPort, runner.ErrNoSoundPort.Error())
-		return
-	case errors.Is(err, runner.ErrSoundPortBusy):
-		c.Close(closeSoundBusy, runner.ErrSoundPortBusy.Error())
-		return
-	case err != nil:
-		s.log.Warn("den sound did not start", "den", id, "err", err)
-		s.ended(ctx, c, id, "")
+	if !s.opened(ctx, c, id, conn, err) {
 		return
 	}
 	defer conn.Close()
-	h := soundHeader{Codec: codec, Rate: 48000, Channels: 2, FrameMS: soundFrameMS}
-	if codec == runner.CodecPCM {
-		h.Rate = 24000
-	}
-	head, _ := json.Marshal(h)
-	if err := s.write(ctx, c, websocket.MessageText, head); err != nil {
+	if err := s.header(ctx, c, codec, 2); err != nil {
 		return
 	}
 	var sent int64
-	end := s.open(id, activity.CallerFrom(req.Context()), codec)
+	end := s.openSpeaker(id, activity.CallerFrom(req.Context()), codec)
 	defer func() { end(sent) }()
 	lastAck.Store(time.Now().UnixNano())
 
@@ -194,6 +225,148 @@ func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+// microphone plays the sound of one client on the microphone of a desktop den. The client is not trusted: the node checks
+// each message, and keeps only one. While the den is slow, the client gets no ack and drops its sound.
+func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
+	c, id, codec := s.accept(w, req)
+	if c == nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(audioHead + maxOpusFrame)
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	started, frames := make(chan string, 1), make(chan []byte)
+	go func() {
+		defer cancel()
+		in := voice{pace: soundPace{rate: voiceRate, burst: voiceBurst}}
+		for {
+			typ, msg, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			if in.codec == "" {
+				select {
+				case in.codec = <-started:
+				default:
+				}
+			}
+			if typ != websocket.MessageBinary || !in.check(msg, time.Now()) {
+				c.Close(websocket.StatusPolicyViolation, "this connection takes only the sound of a microphone, in real time")
+				return
+			}
+			select {
+			case frames <- msg:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	conn, codec, err := s.r.OpenMicrophone(ctx, id, codec)
+	if !s.opened(ctx, c, id, conn, err) {
+		return
+	}
+	defer conn.Close()
+	started <- codec
+	if err := s.header(ctx, c, codec, 1); err != nil {
+		return
+	}
+	var got int64
+	end := s.openMicrophone(id, activity.CallerFrom(req.Context()), codec)
+	defer func() { end(got) }()
+	heard := time.Now()
+
+	beats := make(chan []byte, 2)
+	den := make(chan error, 1)
+	go func() { den <- s.read(conn, "", nil, beats) }() // no codec: the helper sends only heartbeats
+	stop := func(err error) {
+		if conn.Reason() == "" && ctx.Err() == nil && !errors.Is(err, io.EOF) {
+			s.log.Warn("den microphone ended", "den", id, "err", err)
+		}
+		s.ended(ctx, c, id, conn.Reason())
+	}
+	for {
+		select {
+		case msg := <-frames:
+			heard = time.Now()
+			got += int64(len(msg))
+			ack := [ackSize]byte{soundAck, msg[1], msg[2], msg[3], msg[4]}
+			// The frame of the helper has a type and a length where the message has the sequence number.
+			frame := msg[2:]
+			frame[0] = soundAudio
+			binary.BigEndian.PutUint16(frame[1:], uint16(len(frame)-3))
+			_ = conn.SetWriteDeadline(heard.Add(s.times.write))
+			if _, err := conn.Write(frame); err != nil {
+				stop(err)
+				return
+			}
+			if err := s.write(ctx, c, websocket.MessageBinary, ack[:]); err != nil {
+				return
+			}
+		case msg := <-beats:
+			if time.Since(heard) > s.times.ack {
+				return // the client is gone, for example a suspended laptop
+			}
+			if err := s.write(ctx, c, websocket.MessageBinary, msg); err != nil {
+				return
+			}
+		case err := <-den:
+			stop(err)
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// voice checks the messages of a microphone.
+type voice struct {
+	codec   string // empty before the helper runs: no message is right then
+	pace    soundPace
+	begun   bool
+	seq, ms uint32 // of the last message
+}
+
+func (v *voice) check(msg []byte, now time.Time) bool {
+	if len(msg) <= audioHead || msg[0] != soundAudio || !v.pace.take(now) {
+		return false
+	}
+	switch frame := msg[audioHead:]; v.codec {
+	case runner.CodecOpus:
+		if len(frame) > maxOpusFrame || !opus20ms(frame) {
+			return false
+		}
+	case runner.CodecPCM:
+		if len(frame) != pcmVoice {
+			return false
+		}
+	default:
+		return false
+	}
+	seq, ms := binary.BigEndian.Uint32(msg[1:]), binary.BigEndian.Uint32(msg[5:])
+	if v.begun && (int32(seq-v.seq) < 1 || int32(ms-v.ms) < soundFrameMS) {
+		return false
+	}
+	v.begun, v.seq, v.ms = true, seq, ms
+	return true
+}
+
+// soundPace permits rate messages each second, and burst at once after a pause.
+type soundPace struct {
+	rate, burst int
+	paid        time.Time // the messages so far are real time up to here
+}
+
+func (p *soundPace) take(now time.Time) bool {
+	one := time.Second / time.Duration(p.rate)
+	if from := now.Add(-time.Duration(p.burst) * one); p.paid.Before(from) {
+		p.paid = from
+	}
+	p.paid = p.paid.Add(one)
+	return !p.paid.After(now)
+}
+
 func (s *sound) write(ctx context.Context, c *websocket.Conn, typ websocket.MessageType, msg []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, s.times.write)
 	defer cancel()
@@ -215,18 +388,16 @@ func (s *sound) ended(ctx context.Context, c *websocket.Conn, id, reason string)
 func (s *sound) read(conn runner.PortConn, codec string, win *soundWindow, queue chan<- []byte) error {
 	r := bufio.NewReaderSize(conn, 4096)
 	var head [3]byte
-	var beat, paid time.Time // paid: the messages so far are real time up to here
-	var last uint32          // the time of the last sound
+	pace := soundPace{rate: soundRate, burst: soundBurst}
+	var beat time.Time
+	var last uint32 // the time of the last sound
 	for seq := uint32(1); ; {
 		_ = conn.SetReadDeadline(time.Now().Add(s.times.den))
 		if _, err := io.ReadFull(r, head[:]); err != nil {
 			return err
 		}
 		now := time.Now()
-		if from := now.Add(-soundBurst * time.Second / soundRate); paid.Before(from) {
-			paid = from
-		}
-		if paid = paid.Add(time.Second / soundRate); paid.After(now) {
+		if !pace.take(now) {
 			return errors.New("the sound helper sent much more than real time")
 		}
 		typ, n := head[0], int(binary.BigEndian.Uint16(head[1:]))

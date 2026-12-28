@@ -199,6 +199,10 @@ func denRoute(method string, sub []string) (Route, bool) {
 		// Listening is as watching the live screen. The node reads only acks from the listener.
 		return Route{Action: model.ActionView}, true
 	}
+	if len(sub) == 2 && sub[0] == "audio" && sub[1] == "microphone" && method == http.MethodGet {
+		// The microphone is input, as the keyboard and the mouse.
+		return Route{Action: model.ActionUse}, true
+	}
 	if len(sub) != 1 {
 		return Route{}, false
 	}

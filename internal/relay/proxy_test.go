@@ -716,6 +716,67 @@ func TestSpeakerNeedsView(t *testing.T) {
 	}
 }
 
+// The microphone needs use on the den, as the keyboard and the mouse. Who may only watch and listen gets 403.
+func TestMicrophoneNeedsUse(t *testing.T) {
+	p := newPermTeam(t, Config{})
+	speak := func(den, token string) int {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		c, resp, err := websocket.Dial(ctx, p.tr.srv.URL+"/api/v1/nodes/n1/api/v1/dens/"+den+"/audio/microphone?codec=pcm&token="+token, nil)
+		if err != nil {
+			if resp == nil {
+				t.Fatal(err)
+			}
+			return resp.StatusCode
+		}
+		defer c.CloseNow()
+		if _, msg, err := c.Read(ctx); err != nil || string(msg) != `{"codec":"pcm"}` {
+			t.Fatalf("header %q %v", msg, err)
+		}
+		if err := c.Write(ctx, websocket.MessageBinary, []byte("sound")); err != nil {
+			t.Fatal(err)
+		}
+		if _, msg, err := c.Read(ctx); err != nil || string(msg) != "\x03sound" {
+			t.Fatalf("the node got %q %v", msg, err)
+		}
+		if _, _, err := c.Read(ctx); websocket.CloseStatus(err) != 4003 {
+			t.Fatalf("close: %v", err)
+		}
+		return http.StatusOK
+	}
+	token := func(user string) string {
+		t.Helper()
+		var tok model.APIToken
+		if code := p.tr.call("POST", "/api/v1/tokens", user, model.APITokenRequest{Name: "speak", TeamID: p.team.ID}, &tok); code != 201 && code != 200 {
+			t.Fatalf("token = %d", code)
+		}
+		return tok.Token
+	}
+	stranger := p.tr.signup("stranger@example.com")
+	mine := p.create(p.mem, 201)
+	for name, tc := range map[string]struct {
+		den, token string
+		want       int
+	}{
+		"owner":                       {p.ownerDen, p.owner.Token, 200},
+		"member":                      {mine, p.mem.Token, 200},
+		"token of the member":         {mine, token(p.mem.Token), 200},
+		"member on another den":       {p.ownerDen, p.mem.Token, 403},
+		"viewer":                      {p.ownerDen, p.viewer.Token, 403},
+		"token of the viewer":         {p.ownerDen, token(p.viewer.Token), 403},
+		"contractor without use here": {p.secretDen, p.cont.Token, 403},
+		"no token":                    {p.ownerDen, "", 401},
+	} {
+		if got := speak(tc.den, tc.token); got != tc.want {
+			t.Errorf("%s: %d, want %d", name, got, tc.want)
+		}
+	}
+	if got := speak(p.ownerDen, stranger.Token); got != 403 && got != 404 {
+		t.Errorf("stranger: %d", got)
+	}
+}
+
 func TestFilterClientMessagesLengths(t *testing.T) {
 	var in bytes.Buffer
 	in.Write([]byte{0})

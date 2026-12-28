@@ -22,8 +22,8 @@ import (
 	"github.com/mburakdonmez/knoll/internal/model"
 )
 
-// soundPortProgram listens on soundPort of a desktop den and runs soundProgram, the sound helper, for each listener. The
-// node starts it when a listener comes, so an old den needs only the package pulseaudio, and a fix needs no new image.
+// soundPortProgram listens on soundPort of a desktop den and runs soundProgram, the sound helper, for each connection. The
+// node starts it when one comes, so an old den needs only the package pulseaudio, and a fix needs no new image.
 var (
 	//go:embed soundport.py
 	soundPortProgram string
@@ -35,13 +35,17 @@ const (
 	soundScript = `command -v python3 >/dev/null 2>&1 || { echo none; exit 1; }; exec python3 -I -c "$0" "$@"`
 	// soundPort is below the ports that Linux and gVisor give to outgoing connections.
 	soundPort = 14713
-	// soundProto is the protocol of the sound connections in portConns: they have no port, and they close with the den.
-	soundProto = "speaker"
-	// MaxListeners is the number of open speaker connections of one den.
-	MaxListeners = 8
+	// The modes of the helper, and the protocols of the sound connections in portConns: they have no port, and they
+	// close with the den.
+	soundSpeaker    = "speaker"
+	soundMicrophone = "microphone"
+	// MaxListeners is the number of open speaker connections of one den, MaxMicrophones the one of its microphones.
+	MaxListeners   = 8
+	MaxMicrophones = 4
 )
 
-// Codecs of the den sound: 20 ms frames of stereo Opus at 48 kHz, or of 16 bit PCM at 24 kHz.
+// Codecs of the den sound: 20 ms frames of Opus at 48 kHz, or of 16 bit PCM at 24 kHz. The speaker is stereo, the
+// microphone mono.
 const (
 	CodecOpus = "opus"
 	CodecPCM  = "pcm"
@@ -57,12 +61,13 @@ const (
 	soundStatus = 30 * time.Second // the status of the helper: the sound server can start first
 )
 
-// Errors of OpenSpeaker.
+// Errors of OpenSpeaker and OpenMicrophone.
 var (
-	ErrNoSoundServer    = errors.New("no sound server in the den")
-	ErrTooManyListeners = errors.New("too many listeners")
-	ErrNoSoundPort      = errors.New("the node cannot reach the sound port of the den")
-	ErrSoundPortBusy    = errors.New("another program has the sound port of the den")
+	ErrNoSoundServer      = errors.New("no sound server in the den")
+	ErrTooManyListeners   = errors.New("too many listeners")
+	ErrTooManyMicrophones = errors.New("too many microphones")
+	ErrNoSoundPort        = errors.New("the node cannot reach the sound port of the den")
+	ErrSoundPortBusy      = errors.New("another program has the sound port of the den")
 )
 
 // soundServer is what the node knows about the sound port of a den. The key is only here and in the memory of the den.
@@ -71,8 +76,8 @@ type soundServer struct {
 	key      []byte        // of the sound port that answered last; under Runner.mu
 }
 
-// CheckSpeaker reports whether den id is a running desktop den that the caller sees.
-func (r *Runner) CheckSpeaker(ctx context.Context, id string) error {
+// CheckSound reports whether den id is a running desktop den that the caller sees.
+func (r *Runner) CheckSound(ctx context.Context, id string) error {
 	_, _, err := r.desktop(ctx, id)
 	return err
 }
@@ -80,21 +85,32 @@ func (r *Runner) CheckSpeaker(ctx context.Context, id string) error {
 // OpenSpeaker starts the sound helper in a running desktop den. It returns the frames of sound.py and their codec: pcm
 // also when the den cannot do codec. The connection closes with the den (ReasonStopped).
 func (r *Runner) OpenSpeaker(ctx context.Context, id, codec string) (PortConn, string, error) {
+	return r.openHelper(ctx, id, codec, soundSpeaker, MaxListeners, ErrTooManyListeners)
+}
+
+// OpenMicrophone is OpenSpeaker for the other direction: the helper plays the frames of the caller on the microphone of
+// the den.
+func (r *Runner) OpenMicrophone(ctx context.Context, id, codec string) (PortConn, string, error) {
+	return r.openHelper(ctx, id, codec, soundMicrophone, MaxMicrophones, ErrTooManyMicrophones)
+}
+
+func (r *Runner) openHelper(ctx context.Context, id, codec, mode string, most int, tooMany error) (PortConn, string, error) {
 	rec, be, err := r.desktop(ctx, id)
 	if err != nil {
 		return nil, "", err
 	}
-	end, ok := r.addListener(rec.ID)
+	key := portKey{rec.ID, 0, mode}
+	end, ok := r.addSound(key, most)
 	if !ok {
-		return nil, "", ErrTooManyListeners
+		return nil, "", tooMany
 	}
 	user, _ := execDefaults(rec, "", "")
-	conn, status, err := r.openSound(ctx, be, rec.ID, rec.ContainerID, user, codec)
+	conn, status, err := r.openSound(ctx, be, rec.ID, rec.ContainerID, user, codec+" "+mode)
 	if err != nil {
 		end()
 		return nil, "", fmt.Errorf("sound of den %s: %w", rec.Name, err)
 	}
-	conn.end = end
+	conn.end, conn.touch = end, func() { r.touch(rec.ID) }
 	got, ok := strings.CutPrefix(status, "ok ") // from the den
 	if !ok || got != CodecOpus && got != CodecPCM {
 		_ = conn.Close()
@@ -103,7 +119,7 @@ func (r *Runner) OpenSpeaker(ctx context.Context, id, codec string) (PortConn, s
 		}
 		return nil, "", fmt.Errorf("sound helper of den %s: %.200q", rec.Name, status)
 	}
-	c := &portConn{Conn: conn, key: portKey{rec.ID, 0, soundProto}, kind: soundProto, owner: &r.portConns, done: make(chan struct{})}
+	c := &portConn{Conn: conn, key: key, kind: mode, owner: &r.portConns, done: make(chan struct{})}
 	c.last.Store(r.now().UnixNano())
 	r.portConns.add(c)
 	r.touch(rec.ID)
@@ -280,31 +296,37 @@ func (r *Runner) Running(ctx context.Context, id string) bool {
 	return err != nil && !errors.Is(err, backend.ErrNotFound) || c.Running
 }
 
-// addListener counts one more listener of den id until end runs, unless the den has MaxListeners.
-func (r *Runner) addListener(id string) (end func(), ok bool) {
+// addSound counts one more sound connection of key until end runs, unless there are most.
+func (r *Runner) addSound(key portKey, most int) (end func(), ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.listeners[id] >= MaxListeners {
+	if r.soundUse[key] >= most {
 		return nil, false
 	}
-	r.listeners[id]++
+	r.soundUse[key]++
 	return func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.listeners[id]--; r.listeners[id] <= 0 {
-			delete(r.listeners, id)
+		if r.soundUse[key]--; r.soundUse[key] <= 0 {
+			delete(r.soundUse, key)
 		}
 	}, true
 }
 
-// soundConn is the connection to a sound helper, and ends the count of its listener. Its portConn closes it once.
+// soundConn is the connection to a sound helper, and ends its count. Its portConn closes it once.
+// Each write is the sound of a microphone, which is a use of the den.
 type soundConn struct {
 	net.Conn
-	r   *bufio.Reader
-	end func()
+	r          *bufio.Reader
+	end, touch func()
 }
 
 func (c *soundConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func (c *soundConn) Write(p []byte) (int, error) {
+	c.touch()
+	return c.Conn.Write(p)
+}
 
 // CloseWrite is Close: the helper ends when its stdin ends.
 func (c *soundConn) CloseWrite() error { return c.Close() }

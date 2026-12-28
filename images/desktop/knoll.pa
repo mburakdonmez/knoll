@@ -3,5 +3,10 @@
 # No network module: only the programs of the den reach the server.
 load-module module-native-protocol-unix
 load-module module-null-sink sink_name=knoll rate=48000 channels=2 sink_properties=device.description="Speaker"
+# The microphone of a user plays into the sink knoll_mic, and the programs record the source "Microphone" behind it. The
+# monitor of the sink alone is not enough: many programs offer no monitor as a microphone. The speaker does not play it.
+load-module module-null-sink sink_name=knoll_mic rate=48000 channels=1 sink_properties=device.description="Microphone-Input"
+load-module module-remap-source source_name=knoll_microphone master=knoll_mic.monitor source_properties=device.description="Microphone"
 load-module module-suspend-on-idle
 set-default-sink knoll
+set-default-source knoll_microphone

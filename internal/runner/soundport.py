@@ -5,9 +5,9 @@
 #   busy         another program has the port
 #   err <text>
 # A connection: the server sends 32 random bytes. The node answers with 96 bytes: 32 random bytes of its own, the words for
-# sound.py (the codec, with spaces up to 32 bytes), and the HMAC-SHA256 of "node", the bytes of the server and these 64. The
-# server sends the HMAC of "den" and the same, and then the socket is the stdin and the stdout of sound.py. So the key never
-# goes over the network, each side knows the other one, and nobody on the way can change the words.
+# sound.py (the codec and the mode, with spaces up to 32 bytes), and the HMAC-SHA256 of "node", the bytes of the server and
+# these 64. The server sends the HMAC of "den" and the same, and then the socket is the stdin and the stdout of sound.py. So
+# the key never goes over the network, each side knows the other one, and nobody on the way can change the words.
 import errno, fcntl, hashlib, hmac, os, selectors, signal, socket, sys, time
 
 IDLE = 60  # seconds without a helper before the end
