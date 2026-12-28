@@ -236,6 +236,7 @@ export class MockRelay {
       email_login: this.opts.emailLogin,
       device_login: true,
       api_features: [
+        'audio',
         'clone',
         'connect',
         'entrance_dial',
