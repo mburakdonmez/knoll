@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -219,37 +220,48 @@ func (s *syncBuffer) String() string {
 }
 
 func TestSendEOFWaitsForQuietOutput(t *testing.T) {
-	out := &activityWriter{w: io.Discard}
-	out.touch()
-	var sent syncBuffer
-	done := make(chan struct{})
-	finished := make(chan struct{})
-	go func() {
-		sendEOFWhenIdle(&sent, out, done)
-		close(finished)
-	}()
+	// The clock of the bubble moves only when each goroutine waits, so a slow computer makes no pause in the output.
+	synctest.Test(t, func(t *testing.T) {
+		out := &activityWriter{w: io.Discard}
+		out.touch()
+		var sent syncBuffer
+		session, end := context.WithCancel(t.Context())
+		defer end()
+		finished := make(chan struct{})
+		go func() {
+			sendEOFWhenIdle(&sent, out, session.Done())
+			close(finished)
+		}()
+		// after checks what the shell got when d is over, and one moment before that.
+		after := func(d time.Duration, before, then, when string) {
+			t.Helper()
+			time.Sleep(d - time.Nanosecond)
+			synctest.Wait()
+			if got := sent.String(); got != before {
+				t.Fatalf("before %s: got %q, want %q", when, got, before)
+			}
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			if got := sent.String(); got != then {
+				t.Fatalf("after %s: got %q, want %q", when, got, then)
+			}
+		}
 
-	busyUntil := time.Now().Add(time.Second)
-	for time.Now().Before(busyUntil) {
+		for range 20 {
+			_, _ = out.Write([]byte("x"))
+			after(50*time.Millisecond, "", "", "the next output")
+		}
 		_, _ = out.Write([]byte("x"))
-		time.Sleep(50 * time.Millisecond)
-	}
-	if sent.String() != "" {
-		t.Fatal("Ctrl-D sent while the shell was still printing")
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for sent.String() == "" && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if sent.String() != "\x04" {
-		t.Fatalf("after quiet output want one Ctrl-D, got %q", sent.String())
-	}
-	close(done)
-	select {
-	case <-finished:
-	case <-time.After(time.Second):
-		t.Fatal("sendEOFWhenIdle must stop when the session ends")
-	}
+		after(500*time.Millisecond, "", "\x04", "500 ms without output")
+		after(2*time.Second, "\x04", "\x04\x04", "2 s without an answer")
+		end()
+		synctest.Wait()
+		select {
+		case <-finished:
+		default:
+			t.Fatal("sendEOFWhenIdle must stop when the session ends")
+		}
+	})
 }
 
 func TestNoRuntimeHint(t *testing.T) {
