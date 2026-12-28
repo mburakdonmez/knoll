@@ -25,6 +25,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - **Update to vX…** and **Share this machine with a team…** in the tray menu open their section of the Settings page. Before, the page opened at its top.
 - **Update now** works for the Linux AppImage, also from 0.3.3 and older. Before, the updater started the new version when it checked it, and the old version came back after the next quit.
 - In mode **Auto**, the quit of a desktop app that runs a relay does not install a downloaded update. Only the relay operator updates a relay host. **Settings**, **Updates** now says so for Homebrew and the `.deb` too.
+- A second save of an open file in the file browser no longer says that the file changed in the den when nobody changed it. This occurred with the gVisor runtime in folders outside `/home/knoll`, when the den used many other files between the two saves. It also applies to a save through a link.
 
 ## [0.3.3] - 2026-12-29
 
