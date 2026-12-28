@@ -37,6 +37,7 @@ WARNING: Do not give Knoll the Docker socket of a host that you cannot lose. Acc
 - Each desktop den has its own random VNC password. The runner publishes the VNC port on `127.0.0.1` only.
 - Browsers reach the display through the Knoll API, which needs a token. The MCP tools never show the VNC password.
 - A user with `view` can also hear the den ([Sound](audio.md)). The node takes only acks from a listener, and nothing of them goes to the den. The node checks each sound frame from the den before it sends it. The sound server of the den listens only on a unix socket in the den.
+- The node gets the sound over TCP port 14713 of the den, which the runner publishes on `127.0.0.1` only. Other dens on the same Docker network and programs on the computer of the node can connect to it, as to the VNC port. They get nothing without a key of 32 random bytes. Each start of the program has a new key, which stays in memory and never goes over the network. The connection has no encryption, as for VNC.
 - A user with `view` but not `use` gets a view-only display. The relay drops the keyboard, mouse and clipboard messages of that user after the VNC handshake.
 
 ## Local hub

@@ -63,6 +63,14 @@ A den keeps the image from its creation. A den from an image before v0.3.3 has n
 
 All files stay. The package stays after a stop and a start of the den. In such a den, Firefox can have short dropouts while the den uses all its CPU time. To prevent this, start Firefox from the terminal with `PULSE_LATENCY_MSEC=150 firefox`. New dens have this setting.
 
+**Knoll cannot reach the sound of this den:** the container of such a den has no port for the sound. With Docker on Linux or in WSL, OrbStack and the built-in runtime on Linux, Knoll reaches it without the port. With Docker Desktop and with the built-in runtime on macOS and Windows, make a clone. The clone has the port and all files:
+
+1. Select **Clone…** on the page of the den, or run `knoll den clone <den>`.
+2. Open the clone and select **Sound**.
+3. If the menu says that the clone has no sound server, run the command above in the clone.
+
+**Another program in the den uses the TCP port 14713:** Knoll needs this port in the den for the sound. Stop the program, then select **Try again**.
+
 A den from a custom image needs `pulseaudio`, `python3` and `libopus0`. Without `libopus0`, the sound needs more bandwidth. The sound server uses the folder `/run/user/<uid>`, or `XDG_RUNTIME_DIR` of the image. Set `XDG_RUNTIME_DIR` to that folder for the programs of the den, so that they find the sound server.
 
 ## Bandwidth and delay
