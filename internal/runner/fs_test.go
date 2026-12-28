@@ -366,6 +366,11 @@ func TestRunnerFiles(t *testing.T) {
 	r, l, id := fsRunner(t)
 	ctx := context.Background()
 	l.write(t, "/home/knoll/b.txt", "hello world")
+	// Set the time of the file. gVisor can show another time for a new file some moments later, with no write in between.
+	written := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(filepath.Join(l.root, "home/knoll/b.txt"), written, written); err != nil {
+		t.Fatal(err)
+	}
 	l.write(t, "/home/knoll/.secret", "s")
 	l.write(t, "/home/knoll/Docs/x", "x")
 
