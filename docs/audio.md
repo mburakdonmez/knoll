@@ -13,7 +13,7 @@ The arrow next to **Sound** opens the volume and the output device. The pop-out 
 - The sound goes on when you select another tab of the den, or when the window is in the background. It ends when you leave the page of the den.
 - **Click to hear:** the browser starts no sound before you click or press a key on the page.
 - **Reconnecting:** the connection ended. Knoll connects again by itself. A problem with the sound does not stop the display.
-- **The den gives no answer:** the start of the sound got no answer. Knoll tries again after 1 to 5 minutes, or when you select **Try again**.
+- **The den gives no answer:** the node is there, but the start of the sound in the den got no answer. Knoll tries again after 1 to 5 minutes, or when you select **Try again**.
 - At most 8 connections can listen to one den at a time.
 
 ## Who can hear a den
@@ -41,7 +41,7 @@ If the device goes away, the sound uses the system default and the menu says so.
 | Where you open Knoll | What you do |
 |---|---|
 | Chrome, Edge, the app on Windows | Nothing, when the browser keeps the permission for the microphone. After a permission for one visit, select **Use** with the name of the device. |
-| Firefox | Click one time anywhere on the page. If the device is not connected, Firefox opens its list then. |
+| Firefox | Click one time anywhere on the page. If the device is not connected, Firefox opens its list then, one time for each page load. |
 | Safari, the app on macOS | Select **Use** with the name of the device, next to **Sound**. Some versions need one more click on the page. |
 
 **Use** opens the microphone for a moment when the browser wants that. Knoll sends nothing from it. Knoll never opens the microphone without a click on **Use** or **Show the devices**.
