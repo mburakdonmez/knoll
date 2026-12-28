@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,6 +44,49 @@ func TestStatusKeepsOnlySomeEarlyData(t *testing.T) {
 	}
 	if len(d.pending) > maxEarly {
 		t.Fatalf("kept %d bytes", len(d.pending))
+	}
+}
+
+// A program that ends without a status gives its last words, but not a log of its own.
+func TestStatusErrorIsShort(t *testing.T) {
+	text := streamFrame(2, strings.Repeat("\x01", 4000))
+	d := demux{r: bufio.NewReader(bytes.NewReader(bytes.Join([][]byte{text, streamFrame(2, strings.Repeat("\x01", 32<<10))}, nil)))}
+	_, err := d.status("knoll-snd ")
+	if err == nil || !strings.Contains(err.Error(), "relay ended: \x01") || len(err.Error()) > 300 {
+		t.Fatalf("an error of %d bytes", len(fmt.Sprint(err)))
+	}
+}
+
+// The programs of Knoll write only some lines to stderr. More ends the stream, in frames of each size.
+func TestStreamEndsAfterMuchStderr(t *testing.T) {
+	ok := streamFrame(2, "knoll-fwd ok 7\n")
+	for _, size := range []int{1, 64, 65, 32 << 10} {
+		noise := streamFrame(2, strings.Repeat("e", size))
+		many := bytes.Repeat(noise, 2*maxNoise/len(noise)+2)
+
+		d := demux{r: bufio.NewReader(bytes.NewReader(slices.Concat(ok, many, streamFrame(1, "late"))))}
+		if _, err := d.status("knoll-fwd "); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(&d); err == nil || !strings.Contains(err.Error(), "stderr") || len(got) != 0 {
+			t.Errorf("frames of %d bytes after the status: %q %v", size, got, err)
+		}
+
+		lines := bytes.Repeat(streamFrame(2, strings.Repeat("e", size-1)+"\n"), 2*maxNoise/len(noise)+2)
+		d = demux{r: bufio.NewReader(bytes.NewReader(slices.Concat(lines, ok)))}
+		if s, err := d.status("knoll-fwd "); err == nil || !strings.Contains(err.Error(), "stderr") {
+			t.Errorf("lines of %d bytes before the status: %q %v", size, s, err)
+		}
+	}
+
+	// A traceback and the end mark of a relay are no noise.
+	d := demux{r: bufio.NewReader(bytes.NewReader(slices.Concat(ok, streamFrame(2, strings.Repeat("e", 4000)),
+		streamFrame(1, "data"), streamFrame(2, "knoll-fwd eof 4\n"))))}
+	if _, err := d.status("knoll-fwd "); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(&d); string(got) != "data" || err != nil {
+		t.Fatalf("%q %v", got, err)
 	}
 }
 
