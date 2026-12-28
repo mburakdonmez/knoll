@@ -99,6 +99,10 @@ type pageStatus struct {
 const removeCLIFlag = "--remove-cli"
 
 func run() int {
+	if len(os.Args) == 2 && os.Args[1] == "--version" { // the updater asks a new AppImage
+		fmt.Println(buildinfo.VersionLine())
+		return 0
+	}
 	if len(os.Args) == 2 && os.Args[1] == removeCLIFlag {
 		return removeCLI()
 	}
