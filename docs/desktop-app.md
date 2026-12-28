@@ -50,7 +50,7 @@ The **Settings** page of the app controls the local node and the app.
 
 ## Sound devices
 
-The [sound](audio.md) of a den plays on the output device that you select in the menu next to **Sound**. The names of the devices need the permission for the microphone. The app asks for nothing before you select **Show the devices** or **Use** with the name of your device, and it does not record.
+The [sound](audio.md) of a den plays on the output device that you select in the menu next to **Sound**. The names of the devices need the permission for the microphone. The app asks for nothing before you select **Show the devices**, **Use** with the name of your device, or **Turn on the microphone**. It records only while the sign **Microphone on** shows. See [Turn the microphone on](audio.md#turn-the-microphone-on).
 
 | OS | What asks |
 |---|---|

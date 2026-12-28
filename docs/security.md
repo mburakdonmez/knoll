@@ -37,14 +37,15 @@ WARNING: Do not give Knoll the Docker socket of a host that you cannot lose. Acc
 - Each desktop den has its own random VNC password. The runner publishes the VNC port on `127.0.0.1` only.
 - Browsers reach the display through the Knoll API, which needs a token. The MCP tools never show the VNC password.
 - A user with `view` can also hear the den ([Sound](audio.md)). The node takes only acks from a listener, and nothing of them goes to the den. The node checks each sound frame from the den before it sends it. The sound server of the den listens only on a unix socket in the den.
-- The node gets the sound over TCP port 14713 of the den, which the runner publishes on `127.0.0.1` only. Other dens on the same Docker network and programs on the computer of the node can connect to it, as to the VNC port. They get nothing without a key of 32 random bytes. Each start of the program has a new key, which stays in memory and never goes over the network. The connection has no encryption, as for VNC.
+- The node gets the sound, and sends the microphone, over TCP port 14713 of the den, which the runner publishes on `127.0.0.1` only. Other dens on the same Docker network and programs on the computer of the node can connect to it, as to the VNC port. They get nothing without a key of 32 random bytes. Each start of the program has a new key, which stays in memory and never goes over the network. The connection has no encryption, as for VNC.
+- A user with `use` can turn on the own microphone for a den. Then every person who may use this den and every program in it can record it. The microphone starts only with a click of the user in that window. The node, another user or a program in the den cannot start it. It never starts again by itself. The people who only listen do not hear it. The node checks the type, the size and the rate of each message of a microphone before the den gets it.
 - A user with `view` but not `use` gets a view-only display. The relay drops the keyboard, mouse and clipboard messages of that user after the VNC handshake.
 
 ## Local hub
 
 - The local listener is `127.0.0.1:7777` by default.
 - When the desktop app uses a `knoll serve` that already runs, the app opens a second listener for its window: `127.0.0.1` with the port of the server + 1, or a free port. Its own endpoints (windows, dialogs, clipboard) need the local token in the `Authorization` header. It passes all other requests to the server, which checks the token. It never adds a token. It refuses each request whose `Host` is not its own address.
-- In the windows of the desktop app, only the pages of the local hub get the microphone, which gives the names of the [sound devices](desktop-app.md#sound-devices). On Windows, WebView2 asks the user. No page gets the camera.
+- In the windows of the desktop app, only the pages of the local hub get the microphone. It also gives the names of the [sound devices](desktop-app.md#sound-devices). On Windows, WebView2 asks the user. No page gets the camera.
 - Every API call needs the local token: 32 random bytes in `~/.knoll/local-token` (mode 0600).
 - The UI reads the token one time from the URL fragment (`#token=`), which the browser does not send to the server. Then the UI keeps it in session storage.
 - The API accepts `?token=` only on WebSocket upgrades, because a browser cannot set headers on a WebSocket.

@@ -263,6 +263,7 @@ Served by `nodeapi.New(...)`. Paths are relative to the node root. All bodies ar
 | GET | `/api/v1/dens/{id}/terminal?cols=&rows=` | WebSocket | binary frames: PTY bytes both ways. Text frame `{"type":"resize","cols":N,"rows":N}` resizes. Shell: `/bin/bash -l` as user `knoll`. |
 | GET | `/api/v1/dens/{id}/vnc` | WebSocket | binary frames: raw RFB to the den's VNC server (for noVNC). Desktop only. |
 | GET | `/api/v1/dens/{id}/audio/speaker?codec=opus\|pcm` | WebSocket | Node feature `audio`. The sound of a desktop den, see [Sound](#sound). 400 for another codec, 409 for a `shell` den and for a den that does not run. |
+| GET | `/api/v1/dens/{id}/audio/microphone?codec=opus\|pcm` | WebSocket | Node feature `microphone`. The microphone of the caller, for the programs of a desktop den, see [Sound](#sound). The same errors. |
 | GET | `/api/v1/dens/{id}/logs?tail=200` | | `text/plain` |
 | GET | `/api/v1/dens/{id}/ports` | | `[]model.Port` `{port, protocol, name, http, enabled, connections, created_by, created_at}`: TCP ports, then UDP ports, each ascending. `connections` of a UDP port counts flows ([ports](#ports)) |
 | PUT | `/api/v1/dens/{id}/ports/{port}?protocol=` | `model.PortRequest` `{name?, http?, enabled?}` | `model.Port`. A new port starts enabled. Disabling closes its connections at once. `protocol` is `tcp` (default) or `udp` (node feature `udp`). `http: true` on UDP: 400. |
@@ -496,6 +497,7 @@ Plans: a client shows plan, seat, limit and billing text only when `RelayInfo.pl
 - **Relay feature `relay_identity` and hub feature `link_url`** (0.3.2): `POST /api/v1/relay/identity` of a relay, and `PATCH /api/v1/links/{id}` of a local hub. A node refuses to move a link to a relay without `relay_identity`, and never sends the node token instead.
 - **Hub feature `lost_links`** (0.3.2): `/api/v1/lost-links`. With an older hub, `knoll link ls` shows no lost links, and `knoll link rm` answers "no link" for one.
 - **Node feature `audio` and relay feature `audio`** (0.3.4): `GET /api/v1/dens/{id}/audio/speaker`. An older relay does not know the route, so it wants `manage` on the node. The UI does not call the route without both features, and shows the version that is necessary.
+- **Node feature `microphone` and relay feature `microphone`** (0.3.4): `GET /api/v1/dens/{id}/audio/microphone`, with the same rule.
 - **Clients never call an endpoint that the node lacks.** The UI hides the control and shows a chip `Needs Knoll vX` with **Upgrade** (when the node has `upgrade` and the caller has the action), or the advice to update on that machine. The Go client (CLI, MCP) turns a 404 `no such endpoint` of a gated path into a `needs_upgrade` error that names the needed version and `knoll node upgrade <node>` or `knoll update`.
 - **Restart after an upgrade:** `knoll serve` in a terminal starts the new binary in the same process (exec). Under systemd, when the unit has `Restart=always` or `Restart=on-failure`, it exits with code 75 and systemd starts the new binary. Under launchd it runs `launchctl kickstart -k`. A service without such a policy stays on the old version: `update.command` names the restart. The desktop app relaunches, also a Homebrew cask (Knoll 0.2.24 and newer). A Homebrew formula restarts into the `opt` link of the new formula, a `.deb` into the same path. A `.deb` that needs a password and container installations answer `manual_update` with the command.
 - **Release files from the hub:** a node that cannot read the releases (no GitHub token for the GitHub limit or a private fork, no network access to GitHub) upgrades with the files of the hub. On `POST /api/v1/nodes/{ref}/api/v1/upgrade` of a relay node, the local hub reads `GET /api/v1/node` of the node. When the node has no `update.latest` or an `update.error`, the hub picks the newest version of the node's channel (`Releases.Latest`), reads and checks its signed `SHA256SUMS` (`Releases.Files`), and sends `{version, from_hub: true}`. The node runs its own check first (`update.Manager.UpgradeFrom`). Only when it fails does the node use a `update.FilesRelease` whose `Source.Files` reads from the hub's `PUT /api/v1/upgrade/files/{name}`. The hub downloads the file with its own token into `$KNOLL_HOME/release-files/<version>/`, checks the checksum and sends the files in the background through the relay. The node checks the signature and the checksums with its built-in key, so trust never depends on the hub, and the hub's token never leaves the hub. Cost: relay bandwidth for each upgrade, and the hub must stay online until the job has the files. A Homebrew node always downloads itself (it needs its own token: `PUT /api/v1/upgrade/token`). Nodes of 0.2.4 and older ignore the new fields.
@@ -517,6 +519,7 @@ Plans: a client shows plan, seat, limit and billing text only when `RelayInfo.pl
 | `GET /dens/{id}/export` | `manage` on the den |
 | `GET /dens/{id}`, `/screenshot`, `/logs`, `/ports`, `/listening` | `view` on the den |
 | `GET /dens/{id}/audio/speaker` | `view` on the den, as for the live screen. The node reads only acks from the listener, so the relay filters nothing. |
+| `GET /dens/{id}/audio/microphone` | `use` on the den, as for the keyboard and the mouse |
 | `POST /dens/{id}/screenshot`, every `/dens/{id}/recordings...` and `/dens/{id}/record/...` call | `use` on the den |
 | `GET /dens/{id}/activity`, `/activity/status`, `/activity/verify`, `/activity/export` | `view` on the den; with any `detailed` query parameter `manage` |
 | `PUT /dens/{id}/activity/settings`, `POST /dens/{id}/activity/delete` | `manage` on the den |
@@ -796,7 +799,7 @@ Built-in engine work: downloads run three at a time, resume from `.part` files w
 
 ## Sound
 
-The sound of a desktop den goes to the browser of the listener. User guide: [audio](audio.md). Code: `internal/runner/sound.go`, `soundport.py` and `sound.py`, `internal/nodeapi/sound.go`, `ui/src/lib/speaker.ts`, `ui/src/pages/den/SoundControl.tsx`.
+The sound of a desktop den goes to the browser of the listener. The [microphone](#microphone) goes the other way. User guide: [audio](audio.md). Code: `internal/runner/sound.go`, `soundport.py` and `sound.py`, `internal/nodeapi/sound.go`, `ui/src/lib/speaker.ts`, `ui/src/pages/den/SoundControl.tsx`.
 
 ```
 program in the den → PulseAudio sink "knoll" → sound helper → sound port (TCP) → node → WebSocket (hub, relay) → browser
@@ -840,6 +843,33 @@ Messages of the WebSocket (binary, big-endian):
 - **Output device:** `AudioContext.setSinkId`, else an audio element with `setSinkId`. A change or an error of the device can suspend the `AudioContext`. The client then starts it again and keeps the connection. Only an `AudioContext` that does not run for 1 s counts as blocked by the browser. After a click or a key on the page, it is 4 s, because Firefox can need 2 s to start. After a page load, Firefox and WebKit want a click for the device: the client tries again at a click, and calls `setSinkId` in the handler of the click. In WebKit, the page also has to open the microphone first. Only a control that says so does that.
 - **Permissions of the windows** (`desktop/permissions.go`): the webviews give the output devices only to a page that may use the microphone. On macOS and Linux, only a page of the hub gets it, and the webview does not ask: `desktop/internal/hubmic` answers for each request, and compares the address of the page with the address of the hub. The permission of Wails is for a window and not for a page, so it denies the microphone. If `hubmic` cannot answer, for example after a change in Wails, the microphone stays denied. On Windows, WebView2 asks one time for each address and remembers the answer. The camera is denied, because Knoll does not use it.
 
+### Microphone
+
+```
+browser → WebSocket (hub, relay) → node → exec stream → sound helper → PulseAudio sink "knoll_mic" → source "knoll_microphone" → program in the den
+```
+
+Code: the parts above, and `ui/src/lib/microphone.ts`, `microphone.worklet.js` and `ui/src/pages/den/MicrophoneControl.tsx`.
+
+- **Devices** (`images/desktop/knoll.pa`): the null sink `knoll_mic` and a remap source of its monitor, `knoll_microphone` ("Microphone"). It is the default source, and programs see it from the start of the den. Many programs do not offer a monitor as a microphone, so the monitor alone is not enough. The sink of the speaker does not get the microphone. When the helper adds the devices to a server that runs, PulseAudio moves the streams of the old default source to the new one. The helper moves the listeners of `knoll.monitor` back before any microphone starts.
+- **Helper:** `sound.py` with the mode `microphone`, one exec for each connection. The frames on stdin have the format of the frames on stdout, and stdout has only heartbeats. A sink that slept takes up to 2 s for its first sound, so the helper plays silence before it reports `ok`.
+- **Buffer:** 100 ms in PulseAudio, and 80 ms in the helper, up to 200 ms after holes. The helper drops sound above that plus 100 ms, and at most 1 s waits. When nothing comes, it plays silence. The speed follows the level of the buffer with the rules of the player of the speaker, with the resampler of `libspeexdsp`, which PulseAudio also uses.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| to the client | text `{codec, rate, channels, frame_ms}` | The first message, as for the speaker, with 1 channel. The client sends nothing before it. |
+| to the node | `[1][u32 seq][u32 time ms][frame]` | 20 ms of sound: Opus mono with about 40 kbit/s, or PCM mono 24 kHz. Both numbers go forward. A jump of both is sound that the client dropped. |
+| to the client | `[3][u32 seq]` | The den has the frame `seq` |
+| to the client | `[2][u32 time ms]` | Heartbeat of the helper, each second |
+
+- **The client is not trusted.** The node checks each message: the type, Opus 1 to 1276 bytes and exactly 20 ms, PCM exactly 960 bytes, numbers that go forward, and at most 55 messages each second with 250 at once after a pause. Another message closes the connection with 1008, and a larger one with 1009. The node keeps one message and writes it to the den before it reads the next one.
+- **Flow control:** the client keeps at most 25 frames (500 ms) without an ack, and drops the sound after that.
+- **Ends:** 4003, 4010, 4011 (more than 4 microphones of the den) and 4012, as for the speaker. The node ends a client that sends nothing for 15 s, a helper that sends nothing for 10 s, and a den that takes nothing for 10 s. The client ends after 5 s without a message.
+- **The client starts only with a click and never connects again.** A `Microphone` object starts in its constructor and ends one time. Only the button in the menu makes one. Each end stops the tracks of the device. Only the device is saved (`knoll.microphone`).
+- **Device:** the client opens the selected device with an exact id, and checks the id and the name of the track. When the browser gives no names before its permission, it asks first and then looks for the name. For the system default, it opens the real device behind the id `default` of Chrome, because Chrome changes the device behind that id by itself. A new default or a device that is gone ends the microphone.
+- **Capture:** an `AudioContext` with the rate of the system, because Firefox connects a microphone to no other rate, and an `AudioWorklet` in its own file, because the CSP permits only scripts of `'self'`. The client changes the rate and encodes with WebCodecs, else PCM.
+- **Activity:** `microphone.open` and `microphone.close` in the group `display`. The sound counts as a use of the den.
+
 ## Den images
 
 The Dockerfiles of the den images are embedded in the binary (`images/`). Tags: `knoll/desktop:<image version>` and `knoll/shell:<image version>`; the image version is a hash of the embedded files (`go run ./images/build -version`). Each engine has its own images.
@@ -878,7 +908,7 @@ Desktop image contract:
 - Ubuntu 24.04, user `knoll` (uid 1000, passwordless sudo), home `/home/knoll`.
 - `Xvnc :1` (TigerVNC) on TCP 5900 with `VncAuth`, password from env `KNOLL_VNC_PASSWORD`, geometry from `KNOLL_DISPLAY` (default `1280x800`), XFCE session, `DISPLAY=:1`.
 - `xdotool`, `scrot`, `xclip`, AT-SPI enabled, Firefox ESR or Chromium, fonts.
-- PulseAudio with the devices of `/etc/pulse/knoll.pa` (`images/desktop/knoll.pa`): the null sink `knoll` ("Speaker") is the default output. Only a unix socket, no network module. `knoll-desktop-init` starts the server as `knoll` and starts it again after its end, with a wait from 1 s to 60 s. An end of the server never ends the display. The env `PULSE_SERVER` names its socket for every program of the den, and `PULSE_LATENCY_MSEC=150` prevents dropouts in a busy den.
+- PulseAudio with the devices of `/etc/pulse/knoll.pa` (`images/desktop/knoll.pa`): the null sink `knoll` ("Speaker") is the default output, and `knoll_microphone` ("Microphone") the default input. Only a unix socket, no network module. `knoll-desktop-init` starts the server as `knoll` and starts it again after its end, with a wait from 1 s to 60 s. An end of the server never ends the display. The env `PULSE_SERVER` names its socket for every program of the den, and `PULSE_LATENCY_MSEC=150` prevents dropouts in a busy den.
 - Works under `runsc` (gVisor) and `runc`.
 - Firefox runs with its security sandbox on: the image sets no `MOZ_DISABLE_*_SANDBOX` env, so Firefox shows no "security sandbox is disabled" bar. Under `runsc`, seccomp-bpf and user namespaces work, and each child process (content, RDD, GMP, socket, utility) gets its own seccomp filter and user namespace. Under `runc`, seccomp-bpf works, and the default Docker seccomp profile blocks `unshare(CLONE_NEWUSER)`. Firefox then runs without the namespace layer and still shows no warning. Knoll does not add `CAP_SYS_ADMIN` or loosen the seccomp profile for it.
 

@@ -1,6 +1,6 @@
 # Sound
 
-You hear the sound of a desktop den on the speaker or the headphones of your computer. This also works for a den on another node, through a relay. A den sends its sound to you. It does not hear your microphone.
+You hear the sound of a desktop den on the speaker or the headphones of your computer. When you turn on the microphone, the programs in the den hear you. Both also work for a den on another node, through a relay. The microphone is off until you turn it on.
 
 ## Turn the sound on
 
@@ -46,7 +46,42 @@ If the device goes away, the sound uses the system default and the menu says so.
 
 **Use** opens the microphone for a moment when the browser wants that. Knoll sends nothing from it. Knoll never opens the microphone without a click on **Use** or **Show the devices**.
 
-**Bluetooth:** many headsets have a low sound quality while a program uses their microphone. This can occur for a moment when you select **Show the devices**.
+**Bluetooth:** many headsets have a low sound quality while a program uses their microphone. This can occur for a moment when you select **Show the devices**. For good sound while you speak, use the headset as the output and the microphone of your computer as the input.
+
+## Turn the microphone on
+
+**While the microphone is on, every person who may use this den and every program in it can record it.** Knoll sends it only to this den. The people who listen to the den do not hear it.
+
+1. Open the den, and select the **Display** tab.
+2. Select the button with the microphone, next to **Sound**.
+3. Select the input device. **Show the devices** asks the browser for the names.
+4. Select **Turn on the microphone**. The browser and the system can ask for the permission.
+5. In the den, use a program that records, for example a call in Firefox. Its microphone has the name "Microphone".
+
+A sign at the bottom of the window shows **Microphone on**, the den, the device and the level of the sound that the den gets. **Turn off** stops the microphone. The sign also shows in the other tabs of the den and in the pop-out window.
+
+The microphone starts only with your click, for one den and one window. It never starts or connects again by itself. Knoll remembers only the device. The microphone goes off, and the browser frees the device, when:
+
+- you select **Turn off**, turn on **View only**, or close the window or the page of the den
+- you move the display to the pop-out window or back
+- the den stops or restarts, or the connection ends
+- the device goes away, or the system changes its default device while you use **System default**
+- your computer sleeps
+- you lose the permission `use` on the den
+
+The sign then says why, if you did not do it yourself.
+
+You need the permission `use` on the den, as for the keyboard and the mouse. At most 4 microphones can be on in one den at a time. The [activity log](activity.md) of the den shows who used a microphone and when. The microphone needs Knoll v0.3.3 on the node and on the relay.
+
+| Message | What you do |
+|---|---|
+| No permission | Allow the microphone for the page in the browser. On macOS, also look in **System Settings → Privacy & Security → Microphone**. On Windows, look in **Settings → Privacy & security → Microphone**. |
+| This page has no HTTPS | Browsers give a microphone only to a page with HTTPS or on `localhost`. Open the relay with HTTPS, or use the desktop app. |
+| The device is not connected | Connect it, or select another one. Knoll never takes another microphone by itself. |
+| The device did not open | Close the program that uses it. |
+| This den has no sound server | See [A den from an older image](#a-den-from-an-older-image). Then turn the microphone on again. |
+
+The browser removes echo and noise, and sets the level. So music through the microphone sounds worse than a voice.
 
 ## A den from an older image
 
@@ -79,8 +114,10 @@ A den from a custom image needs `pulseaudio`, `python3` and `libopus0`. Without 
 |---|---|---|
 | Opus, 48 kHz stereo | About 100 kbit/s | The usual case |
 | PCM, 24 kHz stereo | About 770 kbit/s | A relay with plain HTTP, or a browser without WebCodecs (before Chrome 94, Firefox 130 or Safari 26) |
+| Microphone, Opus mono | About 45 kbit/s | The usual case |
+| Microphone, PCM mono | About 390 kbit/s | A browser without WebCodecs, or a den without `libopus0` |
 
-While the den is silent, it sends only one small message each second.
+While the den is silent, it sends only one small message each second. The microphone also sends silence.
 
 The browser keeps 60 to 200 ms of sound before it plays it, and up to 300 ms for a moment. The programs in the den add about 150 ms. Knoll drops old sound, so the delay does not grow:
 
@@ -91,11 +128,12 @@ When the clock of the den is a little too fast or too slow, the browser plays th
 
 While somebody listens, the den uses about 20 % of one CPU with gVisor (about 4 % with `runc`) and about 45 MB of memory. When nobody listens, the sound server sleeps.
 
+The den keeps 180 ms of the microphone, and up to 300 ms after holes. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has holes.
+
 ## What it does not do
 
-- It does not send your microphone to the den.
 - Screen [recordings](recording.md) have no sound.
-- The CLI and the MCP tools have no command for the sound.
+- The CLI and the MCP tools have no command for the sound or the microphone.
 - Shell dens have no sound.
 
 The protocol is in [Architecture](ARCHITECTURE.md#sound).

@@ -200,7 +200,7 @@ A link made with a pairing code belongs to the person who made the code.
 
 ## What the relay can see
 
-The relay ends the HTTPS connection of the browser or CLI, checks the permissions, and sends the call through the tunnel. So the relay process can see the traffic that it relays: the display (VNC), the [sound](audio.md), terminal input and output, files, and command output. Use a relay that you run yourself, or one whose operator you trust. See [Security](security.md).
+The relay ends the HTTPS connection of the browser or CLI, checks the permissions, and sends the call through the tunnel. So the relay process can see the traffic that it relays: the display (VNC), the [sound](audio.md) and the microphone, terminal input and output, files, and command output. Use a relay that you run yourself, or one whose operator you trust. See [Security](security.md).
 
 ## Manage the relay
 
