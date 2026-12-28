@@ -253,7 +253,7 @@ A proxy with a wildcard certificate (DNS challenge) works too. The proxy must ke
 
 ### A port for each route
 
-1. Start the relay with a port range: `knoll serve --relay-host --routes-url https://relay.example.com:28100-28149`. The relay listens on each port of the range, on the host of `--relay-listen`. A route keeps its port until you delete it. When all ports are in use, a new route shows an error. Ask for a larger range.
+1. Start the relay with a port range: `knoll serve --relay-host --routes-url https://relay.example.com:28100-28149`. The relay listens on each port of the range, on the host of `--relay-listen`. A relay without an address uses `127.0.0.1`: sufficient for a proxy on the same machine. For a proxy on another machine, set `--relay-listen` too. A route keeps its port until you delete it. When all ports are in use, a new route shows an error. Ask for a larger range.
 2. Give each port HTTPS on the same port number. With Tailscale, see [Tailscale-only hosting](#tailscale-only-hosting).
 3. The range must not overlap the relay ports (`--relay-ports`).
 
@@ -267,7 +267,9 @@ The operator can also set the routes URL and the allowed modes on the relay (`kn
 
 Relay ports are public TCP and UDP ports of the relay that lead to ports of dens ([Ports](ports.md#relay-ports)). They are off until the operator sets a range.
 
-1. Set the range: `export KNOLL_RELAY_PORTS=20000-20099`, or `knoll serve --relay-host --relay-ports 20000-20099`. The ports bind on the host of `--relay-listen`.
+1. Set the range: `export KNOLL_RELAY_PORTS=20000-20099`, or `knoll serve --relay-host --relay-listen 0.0.0.0:7780 --relay-ports 20000-20099`. The ports bind on the host of `--relay-listen`. A relay without an address uses `127.0.0.1`, and no other machine can reach the ports. The compose files set the address.
+
+   CAUTION: `0.0.0.0:7780` also opens the UI and the API of the relay, with plain HTTP. When a proxy on the same machine gives HTTPS, block port 7780 in the firewall.
 2. Publish the range for TCP and UDP. The compose files have a commented `ports` example: `"20000-20099:20000-20099"` and `"20000-20099:20000-20099/udp"`.
 3. Open the range in the firewall, for TCP and UDP.
 4. Turn the mode `port` on: `PATCH /api/v1/admin/entrances` with `{"modes": ["team", "link", "connect", "port"]}`.
@@ -302,6 +304,7 @@ knoll serve --relay-host \
 - A routes port that is in use stays closed: the relay logs `routes port is not free` and starts the other ports. A relay port that is in use gives an error on the entrance, with a free port.
 - When the hub or the relay address is in use, `knoll serve` stops. The error names the address, and the flag, the environment variable and the `config.json` key that choose another one.
 - `knoll serve` writes the real hub address to `listen` in `config.json` at each start. The CLI and MCP of the same `KNOLL_HOME` read it there, so they find the hub on its new port. `KNOLL_LISTEN` in the environment of a command wins.
+- A relay without an address saves the default as `relay_listen` in `config.json` at its first start. The flag and the environment variable win over the saved address, and Knoll does not copy them to the file.
 - A second Knoll server on the same machine needs its own `--home`. Two servers with one `KNOLL_HOME` share one database.
 - With `tailscale serve`, give the relay its own HTTPS port when the other service has `443`: `tailscale serve --bg --https=8443 http://127.0.0.1:7790`, and add `:8443` to `--public-url`. Give each routes port HTTPS on its own number, as in [Tailscale-only hosting](#tailscale-only-hosting).
 - The nodes need no open ports: they connect to the relay URL. A node joins with that URL, for example `knoll link add --relay https://relay.example.com:8443 --code ABCD-EFGH`.

@@ -432,7 +432,7 @@ func execStart(v string) (string, []string) {
 }
 
 // defaultRelayListen is the relay listener of `knoll serve --relay-host` without --relay-listen (server.DefaultRelayListen).
-// A relay home from before listens on 0.0.0.0:7780 (server.LegacyRelayListen): the same URL on this machine.
+// A relay on 0.0.0.0:7780 has the same URL on this machine.
 const defaultRelayListen = "127.0.0.1:7780"
 
 // relayURL is the relay listener of a unit that runs `knoll serve --relay-host`, as a URL on this machine; "" otherwise.

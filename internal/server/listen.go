@@ -7,10 +7,13 @@ import (
 	"syscall"
 )
 
+// netListen opens the listeners of the server. Tests replace it.
+var netListen = net.Listen
+
 // listen opens a TCP listener on addr. When another program holds the port, the error names
 // the address and the flag, environment variable and config.json key that choose another one.
 func listen(what, addr, flag, env, key string) (net.Listener, error) {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := netListen("tcp", addr)
 	if err == nil {
 		return ln, nil
 	}

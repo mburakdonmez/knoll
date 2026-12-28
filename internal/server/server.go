@@ -536,10 +536,40 @@ func relayConfig(home string, r RelayConfig) relay.Config {
 }
 
 func (s *Server) startHost(cfg Config) (*hostRelay, error) {
-	addr := RelayListenFor(s.home, cfg.RelayListen)
+	if cfg.RelayListen == "" { // an earlier start that failed can have saved the address
+		fc, err := ReadFileConfig(s.home)
+		if err != nil {
+			return nil, err
+		}
+		cfg.RelayListen = fc.RelayListen
+	}
+	addr := cmp.Or(cfg.RelayListen, DefaultRelayListen)
 	ln, err := listen("relay listener", addr, "relay-listen", "KNOLL_RELAY_LISTEN", "relay_listen")
 	if err != nil {
 		return nil, err
+	}
+	if cfg.RelayListen == "" {
+		_, dbErr := os.Stat(filepath.Join(s.home, "relay.db")) // before relay.New makes it
+		if err := saveRelayListen(s.home, addr); err != nil {
+			ln.Close()
+			return nil, err
+		}
+		if dbErr == nil { // a relay from before: other machines can have used it
+			s.log.Warn("the relay had no address, and it now listens on this machine only. Other machines cannot connect to it, "+
+				"and not to its relay ports and routes ports, which use the same host. To let them connect, set --relay-listen, "+
+				"KNOLL_RELAY_LISTEN or relay_listen in config.json, for example to 0.0.0.0:7780, and start Knoll again", "addr", addr, "config", configfile.Path(s.home))
+		}
+	}
+	cfg.RelayListen = addr
+	s.mu.Lock()
+	s.cfg.RelayListen = addr // the running server uses it from now on
+	s.mu.Unlock()
+	if addr == savedOpenListen {
+		if fc, err := ReadFileConfig(s.home); err == nil && fc.RelayListen == addr {
+			s.log.Warn("the relay is open to other machines: relay_listen in config.json is "+savedOpenListen+". An older Knoll "+
+				"can have saved this address. If other machines must not connect, set relay_listen to "+DefaultRelayListen+
+				" and start Knoll again. To keep the relay open without this warning, set it to 0.0.0.0:7780", "config", configfile.Path(s.home))
+		}
 	}
 	rc := relayConfig(s.home, cfg.Relay)
 	rc.LocalURL = LocalURLFor(ln.Addr().String())
@@ -660,7 +690,7 @@ func (s *Server) Settings() model.Settings {
 		InstallCLI:     &install,
 	}
 	if s.cfg.RelayHost {
-		st.RelayListen = RelayListenFor(s.home, s.cfg.RelayListen)
+		st.RelayListen = cmp.Or(s.cfg.RelayListen, DefaultRelayListen)
 		if s.host != nil {
 			st.RelayListen = s.host.addr
 			st.RelaySetupCode = s.host.relay.SetupCode()
@@ -1342,7 +1372,7 @@ func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.S
 	if in.RelayHost != nil {
 		next.RelayHost = *in.RelayHost
 	}
-	if in.RelayListen != "" {
+	if in.RelayListen != "" && in.RelayListen != s.RelayAddr() { // the address in use is no change
 		next.RelayListen = in.RelayListen
 	}
 	if in.RunnerEnabled != nil {
@@ -1393,7 +1423,9 @@ func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.S
 	if err := UpdateFileConfig(s.home, func(f *FileConfig) error {
 		f.NodeName = next.NodeName
 		f.RelayHost = next.RelayHost
-		f.RelayListen = next.RelayListen
+		if next.RelayListen != old.RelayListen { // else it can come from a flag, or startHost saved it
+			f.RelayListen = next.RelayListen
+		}
 		f.Runtime = next.Runtime
 		f.NoRunner = next.NoRunner
 		f.Onboarded = onboarded

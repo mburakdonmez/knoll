@@ -594,8 +594,7 @@ func TestConfigPrecedence(t *testing.T) {
 	}
 	r := cfg.Relay
 	if cfg.Listen != "127.0.0.1:17001" || !cfg.RelayHost || cfg.Runtime != "runsc" || !cfg.NoRunner || r.Signup != "invite" ||
-		!r.Plans || r.SeatNodes != 20 || r.FreeDens != DefaultFreeDens || r.SMTPURL == "" || cfg.RelayListen != "" ||
-		RelayListenFor(home, cfg.RelayListen) != DefaultRelayListen || !r.VerifyEmail() {
+		!r.Plans || r.SeatNodes != 20 || r.FreeDens != DefaultFreeDens || r.SMTPURL == "" || cfg.RelayListen != "" || !r.VerifyEmail() {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 	t.Setenv("KNOLL_NO_RUNNER", "maybe")
@@ -645,18 +644,5 @@ func TestRelaySecurityConfig(t *testing.T) {
 	t.Setenv("KNOLL_TRUSTED_PROXY", "proxy.example")
 	if _, err := ConfigFromEnv(); err == nil {
 		t.Fatal("a trusted proxy that is no IP is accepted")
-	}
-	// A new relay listens on this machine only; a relay home from before keeps its listener.
-	if got := RelayListenFor(home, ""); got != "127.0.0.1:7780" {
-		t.Fatalf("new relay listens on %s", got)
-	}
-	if err := os.WriteFile(filepath.Join(home, "relay.db"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := RelayListenFor(home, ""); got != "0.0.0.0:7780" {
-		t.Fatalf("existing relay listens on %s", got)
-	}
-	if got := RelayListenFor(home, "127.0.0.1:9"); got != "127.0.0.1:9" {
-		t.Fatalf("--relay-listen gives %s", got)
 	}
 }

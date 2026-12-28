@@ -40,8 +40,8 @@ KNOLL_STRIPE_PRICE_ID.`,
 	f.String("home", "", "state directory (env KNOLL_HOME, default ~/.knoll)")
 	f.String("listen", server.DefaultListen, "local UI and hub API address (env KNOLL_LISTEN)")
 	f.Bool("relay-host", false, "also run a relay in this process (env KNOLL_RELAY_HOST)")
-	f.String("relay-listen", "", "relay listener address; default "+server.DefaultRelayListen+" (this machine only), or "+
-		server.LegacyRelayListen+" when $KNOLL_HOME has a relay.db from before (env KNOLL_RELAY_LISTEN)")
+	f.String("relay-listen", "", "relay listener address; without one, the relay takes "+server.DefaultRelayListen+
+		" (this machine only) and saves it in config.json; 0.0.0.0:7780 lets other machines connect (env KNOLL_RELAY_LISTEN)")
 	f.String("public-url", "", "public base URL of this relay host; links in emails use only it, so SMTP needs it (env KNOLL_PUBLIC_URL)")
 	f.String("trusted-proxy", "", "reverse proxies whose X-Forwarded-For, -Host and -Proto count: IPs or CIDRs, comma-separated, like 127.0.0.1 (env KNOLL_TRUSTED_PROXY)")
 	f.String("routes-url", "", "routes URL: https://*.<domain> (a host for each HTTP route), https://<host>:<from>-<to> (a port for each route) or https://<host> (one shared origin, one team only) (env KNOLL_ROUTES_URL)")
