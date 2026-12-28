@@ -106,7 +106,11 @@ func (l *Log) Query(ctx context.Context, id string, q Query) (model.ActivityPage
 			page.Before = page.Events[len(page.Events)-1].Seq
 			break
 		}
-		e, err := scanEvent(rows)
+		s, err := scanStored(rows)
+		if err != nil {
+			return page, err
+		}
+		e, err := s.event()
 		if err != nil {
 			return page, err
 		}
@@ -115,38 +119,12 @@ func (l *Log) Query(ctx context.Context, id string, q Query) (model.ActivityPage
 	return page, rows.Err()
 }
 
-// scanEvent reads a row of seq, fmt, body, hash.
-func scanEvent(rows *sql.Rows) (model.ActivityEvent, error) {
-	var e model.ActivityEvent
-	var seq, format int64
-	var stored []byte
-	var hash string
-	if err := rows.Scan(&seq, &format, &stored, &hash); err != nil {
-		return e, err
-	}
-	plain, err := decodeBody(format, stored)
-	if err != nil {
-		return e, fmt.Errorf("activity entry %d: %w", seq, err)
-	}
-	if err := json.Unmarshal(plain, &e); err != nil {
-		return e, fmt.Errorf("activity entry %d: %w", seq, err)
-	}
-	e.Hash = hash
-	return e, nil
-}
-
-// Export writes entries of den id oldest first as JSON Lines or CSV.
+// Export writes the entries that den id has now, oldest first, as JSON Lines or CSV. It holds
+// nothing of the log while it writes to w. It fails when entries go before it reads them.
 func (l *Log) Export(ctx context.Context, id string, q Query, format string, w io.Writer) error {
 	if !l.Known(id) {
 		return ErrUnknown
 	}
-	q.Before, q.After = 0, 0
-	where, args := q.where(id)
-	rows, err := l.db.QueryContext(ctx, `SELECT seq, fmt, body, hash FROM events WHERE `+where+` ORDER BY seq`, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
 	var cw *csv.Writer
 	if format == "csv" {
 		cw = csv.NewWriter(w)
@@ -156,29 +134,34 @@ func (l *Log) Export(ctx context.Context, id string, q Query, format string, w i
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
-	for rows.Next() {
-		e, err := scanEvent(rows)
-		if err != nil {
-			return err
-		}
+	write := func(e model.ActivityEvent) error {
 		if cw == nil {
-			if err := enc.Encode(e); err != nil {
-				return err
-			}
-			continue
+			return enc.Encode(e)
 		}
 		details := ""
 		if len(e.Details) > 0 {
 			raw, _ := json.Marshal(e.Details)
 			details = string(raw)
 		}
-		if err := cw.Write([]string{strconv.FormatInt(e.Seq, 10), e.Time.Format(time.RFC3339Nano), e.Group, e.Action,
-			strconv.FormatBool(e.Detailed), e.Actor.Label, e.Via, e.IP, e.Session, e.Target, e.Result, e.Error, e.Text, details, e.Hash}); err != nil {
+		return cw.Write([]string{strconv.FormatInt(e.Seq, 10), e.Time.Format(time.RFC3339Nano), e.Group, e.Action,
+			strconv.FormatBool(e.Detailed), e.Actor.Label, e.Via, e.IP, e.Session, e.Target, e.Result, e.Error, e.Text, details, e.Hash})
+	}
+	r := newExportReader(l.db, id, q)
+	for more := true; more; {
+		var page []storedEvent
+		var err error
+		if page, more, err = r.page(ctx); err != nil {
 			return err
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
+		for _, s := range page {
+			e, err := s.event()
+			if err != nil {
+				return err
+			}
+			if err := write(e); err != nil {
+				return err
+			}
+		}
 	}
 	if cw != nil {
 		cw.Flush()

@@ -116,3 +116,5 @@ The relay does not keep its own copy of the log. It sends the identity of the ca
 ## Export
 
 **Export** writes JSON Lines (one entry per line) or CSV, oldest first. Each entry has its hash. The desktop app asks where to save the file.
+
+The file has the entries that are in the log when the export starts. Retention, the size cap or **Delete log** can remove some of them before the node reads them. Then the export stops with an error. Start it again.
