@@ -1,0 +1,144 @@
+import { vi } from 'vitest'
+import { FakeSocket, lastSocket, stubSound } from './sound'
+
+/** The microphones of the fake computer. The first is the system default. */
+export interface FakeMic {
+  id: string
+  label: string
+}
+
+export class FakeTrack {
+  stopped = 0
+  onended: (() => void) | null = null
+  readonly id: string
+  readonly label: string
+  constructor(id: string, label: string) {
+    this.id = id
+    this.label = label
+  }
+  stop() {
+    this.stopped++
+  }
+  getSettings() {
+    return { deviceId: this.id }
+  }
+}
+
+/** The capture side of an AudioContext. */
+export class FakeCapture {
+  static all: FakeCapture[] = []
+  static rate = 48_000
+  state = 'suspended'
+  sampleRate = FakeCapture.rate
+  destination = {}
+  onstatechange: (() => void) | null = null
+  modules: string[] = []
+  audioWorklet = {
+    addModule: async (url: string) => {
+      this.modules.push(url)
+    },
+  }
+  constructor() {
+    FakeCapture.all.push(this)
+  }
+  createMediaStreamSource() {
+    return { connect: () => {} }
+  }
+  async resume() {
+    this.state = 'running'
+  }
+  async close() {
+    this.state = 'closed'
+  }
+  /** The browser stops the audio, for example during a call. */
+  interrupt() {
+    this.state = 'suspended'
+    this.onstatechange?.()
+  }
+}
+
+class FakeWorklet {
+  static last: FakeWorklet
+  port: { onmessage: ((e: { data: Float32Array }) => void) | null } = { onmessage: null }
+  constructor() {
+    FakeWorklet.last = this
+  }
+  connect() {}
+}
+
+/**
+ * A computer with microphones and a browser that works as `browser`:
+ * - chrome lists the default also as "default", and opens it with this id. linux is Chrome on Linux, which does not name it.
+ * - firefox and safari list the default first. safari gives new ids and no names before the permission.
+ */
+export function stubMicrophone(first: FakeMic[], browser: 'chrome' | 'linux' | 'firefox' | 'safari' = 'firefox') {
+  stubSound()
+  FakeCapture.all = []
+  FakeCapture.rate = 48_000
+  const chrome = browser === 'chrome' || browser === 'linux'
+  let mics = first
+  let named = browser !== 'safari'
+  const tracks: FakeTrack[] = []
+  /** Runs in place of the next questions; it can refuse. */
+  const ask = vi.fn(async () => {})
+  const media = Object.assign(new EventTarget(), {
+    enumerateDevices: vi.fn(async () => {
+      const list = mics.map((m) => ({ kind: 'audioinput', deviceId: named ? m.id : '', label: named ? m.label : '', groupId: `group ${m.id}` }))
+      if (chrome && mics.length > 0) {
+        const linux = browser === 'linux'
+        list.unshift({ kind: 'audioinput', deviceId: 'default', label: linux ? 'Default' : `Standard - ${mics[0].label}`, groupId: linux ? '' : list[0].groupId })
+      }
+      return [...list, { kind: 'audiooutput', deviceId: 'tv', label: 'The tv', groupId: '' }]
+    }),
+    getUserMedia: vi.fn(async ({ audio }: { audio: true | { deviceId?: { exact: string } } }) => {
+      const id = audio === true ? undefined : audio.deviceId?.exact
+      const mic = id === undefined ? mics[0] : named ? mics.find((m) => m.id === id) : undefined
+      if (!mic) throw Object.assign(new Error('no such device'), { name: id === undefined ? 'NotFoundError' : 'OverconstrainedError' })
+      await ask()
+      named = true
+      const track = new FakeTrack(chrome && id === undefined ? 'default' : mic.id, mic.label)
+      tracks.push(track)
+      return { getTracks: () => [track], getAudioTracks: () => [track] }
+    }),
+  })
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as object, { mediaDevices: media }))
+  vi.stubGlobal('AudioContext', FakeCapture)
+  vi.stubGlobal('AudioWorkletNode', FakeWorklet)
+  return {
+    media,
+    ask,
+    tracks,
+    /** The microphones that are open now. */
+    open: () => tracks.filter((t) => t.stopped === 0).map((t) => t.label),
+    /** Another list: a plug, an unplug or a new default. */
+    change(next: FakeMic[]) {
+      mics = next
+      media.dispatchEvent(new Event('devicechange'))
+    },
+  }
+}
+
+/** The capture gives ms of sound. */
+export function say(ms: number, value = 0.5) {
+  const samples = FakeCapture.rate / 100
+  for (let i = 0; i < ms / 10; i++) FakeWorklet.last.port.onmessage?.({ data: new Float32Array(samples).fill(value) })
+}
+
+/** The node takes the microphone. */
+export function accept(codec: 'opus' | 'pcm' = 'pcm') {
+  lastSocket().onmessage?.({ data: JSON.stringify({ codec, rate: codec === 'pcm' ? 24_000 : 48_000, channels: 1, frame_ms: 20 }) })
+}
+
+export function acknowledge(seq: number, ws: FakeSocket = lastSocket()) {
+  const v = new DataView(new ArrayBuffer(5))
+  v.setUint8(0, 3)
+  v.setUint32(1, seq)
+  ws.onmessage?.({ data: v.buffer })
+}
+
+/** The numbers and times of the sound that went to the node. */
+export const said = (ws: FakeSocket = lastSocket()) =>
+  ws.sent.map((m) => {
+    const v = new DataView(new Uint8Array(m).buffer)
+    return [v.getUint32(1), v.getUint32(5)]
+  })

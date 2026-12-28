@@ -29,7 +29,7 @@ import { inferFeatures } from '../src/lib/features.ts'
 import { HttpError } from './engines.ts'
 import { MockRelay, type RelayTeam } from './relay.ts'
 import { serveRfb } from './rfb.ts'
-import { serveSpeaker } from './speaker.ts'
+import { serveMicrophone, serveSpeaker } from './speaker.ts'
 import {
   LINK_LABEL,
   LOCAL_SCOPE,
@@ -951,7 +951,7 @@ export function knollMock(): Plugin {
       })
       server.httpServer?.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
         const url = new URL(req.url ?? '/', 'http://mock')
-        const m = url.pathname.match(/^\/api\/v1\/nodes\/([^/]+)\/api\/v1\/dens\/([^/]+)\/(vnc|terminal|audio\/speaker)$/)
+        const m = url.pathname.match(/^\/api\/v1\/nodes\/([^/]+)\/api\/v1\/dens\/([^/]+)\/(vnc|terminal|audio\/speaker|audio\/microphone)$/)
         if (!m) return
         const reject = (status: number, text: string) => {
           socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
@@ -969,6 +969,7 @@ export function knollMock(): Plugin {
         wss.handleUpgrade(req, socket, head, (ws) => {
           if (m[3] === 'vnc') serveRfb(ws, desktopOf(n, b), `${b.name} (mock)`, () => {})
           else if (m[3] === 'audio/speaker') serveSpeaker(ws, process.env.KNOLL_MOCK_SOUND)
+          else if (m[3] === 'audio/microphone') serveMicrophone(ws, url.searchParams.get('codec'), process.env.KNOLL_MOCK_SOUND)
           else serveTerminal(ws, b)
         })
       })

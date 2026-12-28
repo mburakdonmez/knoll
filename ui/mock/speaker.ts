@@ -30,3 +30,13 @@ export function serveSpeaker(ws: WebSocket, mode?: string) {
   }, 20)
   ws.on('close', () => clearInterval(timer))
 }
+
+/** The microphone of a mock den: it takes each frame and keeps nothing. */
+export function serveMicrophone(ws: WebSocket, codec: string | null, mode?: string) {
+  if (mode === 'none') return ws.close(4010, 'no sound server in the den')
+  if (mode === 'many') return ws.close(4011, 'too many microphones')
+  ws.send(JSON.stringify({ codec: codec ?? 'opus', rate: codec === 'pcm' ? 24000 : 48000, channels: 1, frame_ms: 20 }))
+  ws.on('message', (msg: Buffer) => ws.send(Buffer.concat([Buffer.from([3]), msg.subarray(1, 5)])))
+  const timer = setInterval(() => ws.send(Buffer.from([2, 0, 0, 0, 0])), 1000)
+  ws.on('close', () => clearInterval(timer))
+}

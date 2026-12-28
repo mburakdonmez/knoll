@@ -1088,6 +1088,65 @@ input[type='radio'] {
   align-items: center;
   gap: 0.5rem;
 }
+.sound-menu summary > span[title] {
+  display: inline-flex;
+}
+.mic-on {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+/* The sign of the microphone shows in each tab of the den and in the pop-out window, whose toolbar hides. */
+.mic-sign {
+  position: fixed;
+  bottom: 1.25rem;
+  left: 50%;
+  z-index: 60;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: max-content;
+  max-width: min(34rem, calc(100vw - 1.5rem));
+  padding: 0.5rem 0.6rem 0.5rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  font-size: 0.85rem;
+}
+.mic-sign.live {
+  border: 2px solid var(--danger);
+}
+.mic-dot {
+  flex: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.live .mic-dot {
+  background: var(--danger);
+}
+.mic-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mic-level {
+  flex: none;
+  width: 4rem;
+  height: 0.5rem;
+  border-radius: 0.25rem;
+  background: var(--border);
+  overflow: hidden;
+}
+.mic-level > span {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  transform: scaleX(0);
+  transform-origin: left;
+}
 .vnc-note {
   margin: 0;
 }

@@ -91,6 +91,16 @@ export function SoundIcon({ size = 16, on }: IconProps & { on: boolean }) {
   )
 }
 
+export function MicrophoneIcon({ size = 16, on }: IconProps & { on: boolean }) {
+  return (
+    <svg {...svgProps(size)}>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+      {!on && <path d="M4 4l16 16" />}
+    </svg>
+  )
+}
+
 export function LockIcon({ size = 16 }: IconProps) {
   return (
     <svg {...svgProps(size)}>
