@@ -27,6 +27,7 @@ import (
 type fakeSound struct {
 	err     error         // of OpenSpeaker and OpenMicrophone
 	wait    chan struct{} // OpenMicrophone waits for it
+	tcp     bool          // the connection to the helper is TCP, with the buffers of the system
 	codec   string
 	stopped atomic.Bool
 	conns   chan *fakeSpeaker
@@ -76,6 +77,19 @@ func (f *fakeSound) OpenSpeaker(_ context.Context, _, codec string) (runner.Port
 		codec = f.codec
 	}
 	a, b := net.Pipe()
+	if f.tcp {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, "", err
+		}
+		defer l.Close()
+		if a, err = net.Dial("tcp", l.Addr().String()); err != nil {
+			return nil, "", err
+		}
+		if b, err = l.Accept(); err != nil {
+			return nil, "", err
+		}
+	}
 	c := &fakeSpeaker{Conn: a, den: b, done: make(chan struct{})}
 	f.conns <- c
 	return c, codec, nil
@@ -467,11 +481,17 @@ func TestMicrophoneReachesTheDen(t *testing.T) {
 		if err := c.Write(t.Context(), websocket.MessageBinary, said(seq, ms, packet(byte(i)))); err != nil {
 			t.Fatal(err)
 		}
-		want := frame(soundAudio, ms, packet(byte(i)))
+		want := frame(soundAudio, seq, packet(byte(i)))
 		got := make([]byte, len(want))
 		if _, err := io.ReadFull(conn.den, got); err != nil || !slices.Equal(got, want) {
 			t.Fatalf("the den got %v %v, want %v", got, err, want)
 		}
+		// The ack comes from the helper, and not from the node.
+		go conn.den.Write(frame(soundHeartbeat, i, nil))
+		if _, msg, err := c.Read(t.Context()); err != nil || !slices.Equal(msg, []byte{soundHeartbeat, 0, 0, 0, byte(i)}) {
+			t.Fatalf("got %v %v before the ack of the helper", msg, err)
+		}
+		go conn.den.Write(frame(soundAck, seq, nil))
 		if _, msg, err := c.Read(t.Context()); err != nil || !slices.Equal(msg, ack(seq)) {
 			t.Fatalf("ack %v %v", msg, err)
 		}
@@ -560,15 +580,74 @@ func TestMicrophoneEndsAFastClient(t *testing.T) {
 			}
 		}
 	}()
-	den := make(chan int64, 1)
+	den := make(chan int, 1)
 	go func() {
-		n, _ := io.Copy(io.Discard, conn.den)
-		den <- n
+		got := make([]byte, len(frame(soundAudio, 0, packet(0))))
+		for n := 0; ; n++ {
+			if _, err := io.ReadFull(conn.den, got); err != nil {
+				den <- n
+				return
+			}
+			conn.den.Write(frame(soundAck, binary.BigEndian.Uint32(got[3:]), nil))
+		}
 	}()
 	wantClose(t, c, websocket.StatusPolicyViolation)
-	got, most := int(<-den)/len(frame(soundAudio, 0, packet(0))), voiceBurst+int(time.Since(begin).Seconds()*voiceRate)+2
-	if got < voiceBurst-1 || got > most {
-		t.Fatalf("the den got %d frames, want %d to %d", got, voiceBurst, most)
+	got, most := <-den, voiceBurst+int(time.Since(begin).Seconds()*voiceRate)+2
+	if got == 0 || got > most {
+		t.Fatalf("the den got %d frames, want at most %d", got, most)
+	}
+}
+
+// The buffers of TCP can hold seconds of sound. A den that stops to read gets at most 500 ms of old sound, and then the
+// newest one, also from a client that does not wait for the acks.
+func TestMicrophoneKeepsNoOldSound(t *testing.T) {
+	f := &fakeSound{tcp: true}
+	c, conn, _ := f.speak(t, "pcm", slow)
+	msgs := make(chan []byte, 2*voiceBurst)
+	go func() {
+		for {
+			_, msg, err := c.Read(t.Context())
+			if err != nil {
+				return
+			}
+			msgs <- msg
+		}
+	}()
+	const sent = voiceBurst - 10 // a browser that stopped for some time can send so much at once
+	voice := make([]byte, pcmVoice)
+	say := func(seq uint32) {
+		t.Helper()
+		if err := c.Write(t.Context(), websocket.MessageBinary, said(seq, seq*20, voice)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for seq := range uint32(sent) {
+		say(seq + 1)
+	}
+	if err := c.Ping(t.Context()); err != nil { // the node took the messages before it
+		t.Fatal(err)
+	}
+	got := make([]byte, len(frame(soundAudio, 0, voice)))
+	next := func() uint32 {
+		t.Helper()
+		_ = conn.den.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.ReadFull(conn.den, got); err != nil {
+			t.Fatal(err)
+		}
+		return binary.BigEndian.Uint32(got[3:])
+	}
+	for want := range uint32(soundInFlight) {
+		if seq := next(); seq != want+1 {
+			t.Fatalf("frame %d, want %d", seq, want+1)
+		}
+	}
+	conn.den.Write(frame(soundAck, soundInFlight, nil))
+	if msg := <-msgs; !slices.Equal(msg, ack(soundInFlight)) {
+		t.Fatalf("got %v, want the ack", msg)
+	}
+	say(sent + 1)
+	if seq := next(); seq < sent {
+		t.Fatalf("old sound after the ack: frame %d", seq)
 	}
 }
 
@@ -625,14 +704,21 @@ func TestMicrophoneCloseCodes(t *testing.T) {
 			t.Fatalf("header %+v", h)
 		}
 	})
-	t.Run("helper sends sound", func(t *testing.T) { // the client gets nothing from a hostile den
-		c, conn, _ := (&fakeSound{}).speak(t, "opus", slow)
-		go conn.den.Write(frame(soundAudio, 0, packet(0)))
-		_, msg, err := c.Read(t.Context())
-		if websocket.CloseStatus(err) != closeSoundEnded {
-			t.Fatalf("got %v %v", msg, err)
-		}
-	})
+	for name, data := range map[string][]byte{ // the client gets nothing from a hostile den
+		"sound":                 frame(soundAudio, 0, packet(0)),
+		"an ack with data":      frame(soundAck, 0, []byte("x")),
+		"an ack of no frame":    frame(soundAck, 1, nil),
+		"a heartbeat with data": frame(soundHeartbeat, 0, []byte("x")),
+	} {
+		t.Run("helper sends "+name, func(t *testing.T) {
+			c, conn, _ := (&fakeSound{}).speak(t, "opus", slow)
+			go conn.den.Write(data)
+			_, msg, err := c.Read(t.Context())
+			if websocket.CloseStatus(err) != closeSoundEnded {
+				t.Fatalf("got %v %v", msg, err)
+			}
+		})
+	}
 	t.Run("silent helper", func(t *testing.T) {
 		times := slow
 		times.den = 20 * time.Millisecond

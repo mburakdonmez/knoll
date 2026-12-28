@@ -89,7 +89,7 @@ func (r *Runner) OpenSpeaker(ctx context.Context, id, codec string) (PortConn, s
 }
 
 // OpenMicrophone is OpenSpeaker for the other direction: the helper plays the frames of the caller on the microphone of
-// the den.
+// the den, and returns heartbeats and acks.
 func (r *Runner) OpenMicrophone(ctx context.Context, id, codec string) (PortConn, string, error) {
 	return r.openHelper(ctx, id, codec, soundMicrophone, MaxMicrophones, ErrTooManyMicrophones)
 }

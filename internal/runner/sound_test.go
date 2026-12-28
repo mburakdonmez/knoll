@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -579,6 +580,101 @@ func TestMicrophoneFollowsTheClock(t *testing.T) {
 	}
 }
 
+// hangDriver runs sound.py as a microphone. Its false PulseAudio hangs at a sound that starts with "hang", and says so.
+const hangDriver = `import ctypes, os, sys, time
+source = sys.argv.pop(1)
+class Lib:
+    def __getattr__(self, name):
+        f = type("F", (), {"__call__": lambda *a: 1})()
+        setattr(self, name, f)
+        return f
+def write(self, stream, sound, n, err):
+    if bytes(sound[:4]) == b"hang":
+        os.write(1, b"hanging")
+        time.sleep(60)
+    time.sleep(0.005)
+    return 0
+pulse_lib = Lib()
+pulse_lib.pa_simple_write = type("W", (), {"__call__": write})()
+def load(name):
+    if "speex" in name:
+        raise OSError
+    return pulse_lib
+ctypes.CDLL = load
+exec(source)`
+
+// The helper acks what it got. When the sound server hangs, it acks nothing more, so the client stops to send.
+func TestMicrophoneAcks(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs python3")
+	}
+	cmd := exec.Command(python, "-c", hangDriver, soundProgram, CodecPCM, images.SoundConfig, soundMicrophone)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "XDG_RUNTIME_DIR=" + t.TempDir()}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	defer in.Close()
+	out := bufio.NewReader(stdout)
+	if line, err := out.ReadString('\n'); err != nil || line != "ok pcm\n" {
+		t.Fatalf("status %q %v", line, err)
+	}
+	frame := func(seq uint32, sound string) []byte {
+		b := binary.BigEndian.AppendUint32([]byte{1, 964 >> 8, 964 & 0xff}, seq)
+		return append(b, sound+strings.Repeat("x", 960-len(sound))...)
+	}
+	const most = 9
+	var all []byte
+	for seq := range uint32(most - 1) {
+		all = append(all, frame(seq+1, "")...)
+	}
+	if _, err := in.Write(append(all, frame(most, "hang")...)); err != nil { // at once, so the buffer has no hole
+		t.Fatal(err)
+	}
+	var acked uint32
+	for {
+		head := make([]byte, 7)
+		if _, err := io.ReadFull(out, head); err != nil {
+			t.Fatal(err)
+		}
+		if string(head) == "hanging" {
+			break
+		}
+		if head[0] == 3 {
+			seq := binary.BigEndian.Uint32(head[3:])
+			if seq <= acked || seq > most {
+				t.Fatalf("ack of %d after %d", seq, acked)
+			}
+			acked = seq
+		}
+	}
+	if acked != most {
+		t.Fatalf("the last ack is %d, want %d", acked, most)
+	}
+	if _, err := in.Write(frame(most+1, "")); err != nil {
+		t.Fatal(err)
+	}
+	more := make(chan error, 1)
+	go func() {
+		_, err := out.ReadByte()
+		more <- err
+	}()
+	select {
+	case <-more:
+		t.Fatal("the helper sends something while the sound server hangs")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
 // echoHelper is a sound helper that sends its arguments, then its stdin back.
 const echoHelper = `import os, sys
 os.write(1, ("ok " + " ".join([sys.argv[1], *sys.argv[3:]]) + "\n").encode())
@@ -688,7 +784,7 @@ func (p *realPort) until(what string, ok func() bool) {
 func (p *realPort) talk(c *soundConn, text string) {
 	p.t.Helper()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-	if _, err := io.WriteString(c, text); err != nil {
+	if _, err := io.WriteString(c.Conn, text); err != nil {
 		p.t.Fatal(err)
 	}
 	got := make([]byte, len(text))

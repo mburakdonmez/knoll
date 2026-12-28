@@ -7,12 +7,14 @@
 #   none         the den has no sound server
 #   err <text>
 # A frame is [u8 type][u16 body length][u32 time in ms][payload], big-endian: type 1 is 20 ms of sound, type 2 is a
-# heartbeat on stdout (each second, no payload). Silence of the speaker has no frames. The program ends when its stdin
-# ends.
+# heartbeat on stdout (each second, no payload). The frames of a microphone have a number in place of the time, and type 3
+# on stdout (no payload) says which number came last. Silence of the speaker has no frames. The program ends when its
+# stdin ends.
 import collections, ctypes as C, fcntl, os, re, struct, subprocess, sys, threading, time
 
 codec, conf, mode = sys.argv[1:4]
 frames = collections.deque(maxlen=50)  # the sound that waits for the microphone: when the den stops, the newest second
+got = None  # the number of the last frame
 
 
 def status(text):
@@ -25,11 +27,13 @@ def end(text):
 
 
 def receive():
+    global got
     data = b""
     try:
         while chunk := os.read(0, 65536):
             data += chunk
             while len(data) >= 3 and len(data) >= (size := 3 + (data[1] << 8 | data[2])):
+                got = int.from_bytes(data[3:7], "big")
                 frames.append(data[7:size])
                 data = data[size:]
     except OSError:
@@ -260,10 +264,15 @@ def microphone():
     status("ok " + codec)
     pcm, played = C.create_string_buffer(size), C.create_string_buffer(size + size // 10)
     count = step = 0
+    acked = None
     while True:
         if count % 50 == 0:
             out(2, count * 20)
         count += 1
+        # Not in receive(): when PulseAudio hangs, the node must get nothing more.
+        if got != acked:
+            acked = got
+            out(3, acked)
         sound, n = silence, size
         if now := buffer.take():
             frame, speed = now

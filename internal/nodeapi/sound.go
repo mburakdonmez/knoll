@@ -41,14 +41,14 @@ const (
 
 const (
 	soundFrameMS  = 20
-	soundInFlight = 500 / soundFrameMS // frames without an ack
+	soundInFlight = 500 / soundFrameMS // frames without an ack, also between the node and a microphone helper
 	maxOpusFrame  = 1276
 	pcmFrame      = 1920 // 20 ms at 24 kHz, stereo, 16 bit
 	pcmVoice      = 960  // the same in mono, from a microphone
 	audioHead     = 9    // before the frame of a sound message
 	ackSize       = 5
 
-	// The helper sends 50 frames and one heartbeat each second. More comes only after the engine or the computer
+	// The helper sends 50 frames or acks and one heartbeat each second. More comes only after the engine or the computer
 	// stopped for some time.
 	soundRate  = 100  // messages per second
 	soundBurst = 1000 // messages at once
@@ -202,7 +202,7 @@ func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
 	// client, and no sound collects in the den or on the way.
 	queue := make(chan []byte, soundInFlight+2)
 	den := make(chan error, 1)
-	go func() { den <- s.read(conn, codec, &win, queue) }()
+	go func() { den <- s.read(conn, codec, &win, queue, nil) }()
 	for {
 		select {
 		case msg := <-queue:
@@ -226,7 +226,9 @@ func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
 }
 
 // microphone plays the sound of one client on the microphone of a desktop den. The client is not trusted: the node checks
-// each message, and keeps only one. While the den is slow, the client gets no ack and drops its sound.
+// each message, and keeps only one. The acks come from the helper in the den, so they measure the whole way. While the den
+// is slow, the client gets none and drops its sound. A client that sends more loses it here, so the buffers of the
+// connection to the den never hold more than soundInFlight frames.
 func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 	c, id, codec := s.accept(w, req)
 	if c == nil {
@@ -277,9 +279,10 @@ func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 	defer func() { end(got) }()
 	heard := time.Now()
 
-	beats := make(chan []byte, 2)
+	var win soundWindow
+	beats, acks := make(chan []byte, 2), make(chan uint32, 1)
 	den := make(chan error, 1)
-	go func() { den <- s.read(conn, "", nil, beats) }() // no codec: the helper sends only heartbeats
+	go func() { den <- s.read(conn, "", &win, beats, acks) }() // no codec: the helper sends no sound
 	stop := func(err error) {
 		if conn.Reason() == "" && ctx.Err() == nil && !errors.Is(err, io.EOF) {
 			s.log.Warn("den microphone ended", "den", id, "err", err)
@@ -290,9 +293,12 @@ func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 		select {
 		case msg := <-frames:
 			heard = time.Now()
+			if !win.add(binary.BigEndian.Uint32(msg[1:])) {
+				continue
+			}
 			got += int64(len(msg))
-			ack := [ackSize]byte{soundAck, msg[1], msg[2], msg[3], msg[4]}
-			// The frame of the helper has a type and a length where the message has the sequence number.
+			// The frame of the helper has the number where the message has the time.
+			copy(msg[5:], msg[1:5])
 			frame := msg[2:]
 			frame[0] = soundAudio
 			binary.BigEndian.PutUint16(frame[1:], uint16(len(frame)-3))
@@ -301,6 +307,10 @@ func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 				stop(err)
 				return
 			}
+		case seq := <-acks:
+			var ack [ackSize]byte
+			ack[0] = soundAck
+			binary.BigEndian.PutUint32(ack[1:], seq)
 			if err := s.write(ctx, c, websocket.MessageBinary, ack[:]); err != nil {
 				return
 			}
@@ -384,8 +394,8 @@ func (s *sound) ended(ctx context.Context, c *websocket.Conn, id, reason string)
 
 // read checks the frames of the helper and queues them for the client until the helper ends. The den is not trusted:
 // the node gives the sequence numbers. A frame with a wrong type, size, length or time ends the connection, and also
-// much more sound than real time.
-func (s *sound) read(conn runner.PortConn, codec string, win *soundWindow, queue chan<- []byte) error {
+// much more sound than real time. A microphone has acks, which holds the newest ack of the helper.
+func (s *sound) read(conn runner.PortConn, codec string, win *soundWindow, queue chan<- []byte, acks chan uint32) error {
 	r := bufio.NewReaderSize(conn, 4096)
 	var head [3]byte
 	pace := soundPace{rate: soundRate, burst: soundBurst}
@@ -408,9 +418,27 @@ func (s *sound) read(conn runner.PortConn, codec string, win *soundWindow, queue
 			ok = codec == runner.CodecPCM && payload == pcmFrame || codec == runner.CodecOpus && payload > 0 && payload <= maxOpusFrame
 		case soundHeartbeat:
 			ok = payload == 0
+		case soundAck:
+			ok = payload == 0 && acks != nil
 		}
 		if !ok {
 			return fmt.Errorf("the sound helper sent a frame of type %d with %d bytes", typ, n)
+		}
+		if typ == soundAck {
+			var body [4]byte
+			if _, err := io.ReadFull(r, body[:]); err != nil {
+				return err
+			}
+			seq := binary.BigEndian.Uint32(body[:])
+			if !win.ack(seq) {
+				return errors.New("the sound helper acked a frame that it did not get")
+			}
+			select {
+			case <-acks: // an ack also counts for the frames before it
+			default:
+			}
+			acks <- seq // only this goroutine sends, so there is room
+			continue
 		}
 		if typ == soundHeartbeat {
 			msg := make([]byte, 1+n)
@@ -475,7 +503,7 @@ func opus20ms(p []byte) bool {
 	return len(p) > 1 && int(p[1]&0x3f)*frame == 8
 }
 
-// soundWindow holds the frames that the client did not ack yet.
+// soundWindow holds the frames without an ack: of a listener, or of the helper of a microphone.
 type soundWindow struct {
 	mu   sync.Mutex
 	open []uint32
