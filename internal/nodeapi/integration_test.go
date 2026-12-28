@@ -391,6 +391,8 @@ func testDesktop(t *testing.T, c *client, base string, b model.Den, out string) 
 	}
 	t.Logf("vnc banner %q", strings.TrimSpace(string(banner)))
 
+	testSpeaker(t, c, base, id)
+
 	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "click", X: 640, Y: 400}, 200, nil)
 	if res := c.exec(id, model.ExecRequest{Shell: "DISPLAY=:1 xdotool getmouselocation --shell | head -2 | tr '\\n' ' '"}); res.Stdout != "X=640 Y=400 " {
 		t.Fatalf("pointer after click: %+v", res)
@@ -460,6 +462,34 @@ func testDesktop(t *testing.T, c *client, base string, b model.Den, out string) 
 	}
 	time.Sleep(3 * time.Second)
 	shot("firefox")
+}
+
+// testSpeaker plays noise in the den and waits for Opus frames.
+func testSpeaker(t *testing.T, c *client, base, id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL(base, "/api/v1/dens/"+id+"/audio/speaker"), nil)
+	if err != nil {
+		t.Fatalf("speaker dial: %v", err)
+	}
+	defer conn.CloseNow()
+	if _, head, err := conn.Read(ctx); err != nil || !strings.Contains(string(head), `"codec":"opus"`) {
+		t.Fatalf("speaker header %q: %v", head, err)
+	}
+	c.exec(id, model.ExecRequest{Shell: "timeout 10 pacat </dev/urandom >/dev/null 2>&1 &"})
+	for frames := 0; frames < 50; {
+		_, msg, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("speaker after %d frames: %v", frames, err)
+		}
+		if msg[0] != 1 {
+			continue
+		}
+		frames++
+		if err := conn.Write(ctx, websocket.MessageBinary, append([]byte{3}, msg[1:5]...)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func envOr(k, def string) string {

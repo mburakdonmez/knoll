@@ -195,6 +195,10 @@ func denRoute(method string, sub []string) (Route, bool) {
 	if len(sub) == 2 && sub[0] == "clone" && sub[1] == "source" && method == http.MethodGet {
 		return Route{Action: model.ActionView}, true
 	}
+	if len(sub) == 2 && sub[0] == "audio" && sub[1] == "speaker" && method == http.MethodGet {
+		// Listening is as watching the live screen. The node reads only acks from the listener.
+		return Route{Action: model.ActionView}, true
+	}
 	if len(sub) != 1 {
 		return Route{}, false
 	}

@@ -105,7 +105,7 @@ func (b *Backend) startRelay(ctx context.Context, id string, port int, cmd []str
 // startRelayTo is startRelay for any target. what names the target in
 // errors, remote is the RemoteAddr of the connection.
 func (b *Backend) startRelayTo(ctx context.Context, id, what, remote string, cmd []string, noRelay error) (*forwardConn, error) {
-	c, status, err := b.execRelay(ctx, id, what, remote, "knoll-fwd ", cmd)
+	c, status, err := b.execRelay(ctx, id, what, remote, "knoll-fwd ", "0", cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -124,12 +124,28 @@ func (b *Backend) startRelayTo(ctx context.Context, id, what, remote string, cmd
 	return nil, fmt.Errorf("%s relay: unexpected answer %q", what, status)
 }
 
-// execRelay starts a program in the container as root and reads its status
+// Stream uses the exec stream of the port relays: see execRelay and forwardConn.
+func (b *Backend) Stream(ctx context.Context, id string, opts backend.StreamOptions) (backend.Conn, string, error) {
+	c, status, err := b.execRelay(ctx, id, opts.Name, "den:"+opts.Name, opts.Prefix, opts.User, opts.Cmd)
+	if err != nil {
+		return nil, "", err
+	}
+	rest, ok := strings.CutPrefix(status, "ok ")
+	if !ok {
+		c.hj.Close()
+		return nil, status, nil
+	}
+	pid, _, _ := strings.Cut(rest, " ")
+	c.pid, _ = strconv.Atoi(pid)
+	return c, status, nil
+}
+
+// execRelay starts a program in the container as user and reads its status
 // line: the first stderr line that starts with prefix. It returns the line
 // without the prefix.
-func (b *Backend) execRelay(ctx context.Context, id, what, remote, prefix string, cmd []string) (*forwardConn, string, error) {
+func (b *Backend) execRelay(ctx context.Context, id, what, remote, prefix, user string, cmd []string) (*forwardConn, string, error) {
 	cr, err := b.cli.ExecCreate(ctx, id, client.ExecCreateOptions{
-		User:         "0",
+		User:         user,
 		Cmd:          cmd,
 		AttachStdin:  true,
 		AttachStdout: true,

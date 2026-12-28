@@ -74,6 +74,8 @@ type fakeBackend struct {
 	// without perl and python3.
 	udpPorts   map[int]string
 	noUDPRelay bool
+	// streamHook answers Stream; nil: ErrNotFound.
+	streamHook func(opts backend.StreamOptions) (backend.Conn, string, error)
 	// statsHook, when set, answers Stats of running containers. Without it
 	// Stats returns a sample of the time of the call and zero counters.
 	statsHook func(id string) (backend.ContainerStats, error)
@@ -763,6 +765,21 @@ func (f *fakeBackend) ForwardUDP(ctx context.Context, id string, port int) (back
 		return nil, err
 	}
 	return fakeDatagram{conn}, nil
+}
+
+func (f *fakeBackend) Stream(_ context.Context, id string, opts backend.StreamOptions) (backend.Conn, string, error) {
+	f.mu.Lock()
+	c, ok := f.conts[id]
+	running := ok && c.Running
+	hook := f.streamHook
+	f.mu.Unlock()
+	if !running {
+		return nil, "", backend.ErrNotRunning
+	}
+	if hook == nil {
+		return nil, "", backend.ErrNotFound
+	}
+	return hook(opts)
 }
 
 type fakeDatagram struct{ net.Conn }
