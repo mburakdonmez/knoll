@@ -7,6 +7,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 ### Added
 
 - You hear the sound of a desktop den in the browser and in the desktop app, also for a den on another node through a relay. **Sound** in the toolbar of the display and of the pop-out window has on and off, the volume and the output device. Everybody with `view` on a den can hear it. The node and the relay need this version. A den from an older image needs the package `pulseaudio`, and the menu shows the command. See `docs/audio.md`.
+- In the windows of the desktop app, only the pages of Knoll get the microphone. The app uses it for the names of the output devices, and it does not record. On Windows, WebView2 asks you.
 - API: `GET /api/v1/dens/{id}/audio/speaker` (WebSocket), the node feature `audio` and the relay feature `audio`.
 - The Desktop den image has the sound server PulseAudio.
 - Knoll ends a helper program in a den that sends data before its status or much text to stderr, and gives up a helper that does not start in 30 s, also when the engine does not answer.

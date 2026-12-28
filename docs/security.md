@@ -43,6 +43,7 @@ WARNING: Do not give Knoll the Docker socket of a host that you cannot lose. Acc
 
 - The local listener is `127.0.0.1:7777` by default.
 - When the desktop app uses a `knoll serve` that already runs, the app opens a second listener for its window: `127.0.0.1` with the port of the server + 1, or a free port. Its own endpoints (windows, dialogs, clipboard) need the local token in the `Authorization` header. It passes all other requests to the server, which checks the token. It never adds a token. It refuses each request whose `Host` is not its own address.
+- In the windows of the desktop app, only the pages of the local hub get the microphone, which gives the names of the [sound devices](desktop-app.md#sound-devices). On Windows, WebView2 asks the user. No page gets the camera.
 - Every API call needs the local token: 32 random bytes in `~/.knoll/local-token` (mode 0600).
 - The UI reads the token one time from the URL fragment (`#token=`), which the browser does not send to the server. Then the UI keeps it in session storage.
 - The API accepts `?token=` only on WebSocket upgrades, because a browser cannot set headers on a WebSocket.

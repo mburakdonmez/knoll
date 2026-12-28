@@ -8,10 +8,11 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-// windowPermissions: the webviews name the output devices only to a page that may use the microphone. WebKit on macOS asks
-// at each page load without Allow, WebKitGTK cannot ask, and WebView2 asks one time. Knoll does not use the camera.
+// windowPermissions are the answers of Wails, for each page in a window. The pages of the hub get the microphone from
+// package hubmic, which knows the page. On Windows, WebView2 asks the user one time for each address. The web views name
+// the sound devices only to a page that may use the microphone. Knoll does not use the camera.
 func windowPermissions() map[application.PermissionType]application.Permission {
-	microphone := application.PermissionAllow
+	microphone := application.PermissionDeny
 	if runtime.GOOS == "windows" {
 		microphone = application.PermissionDefault
 	}
