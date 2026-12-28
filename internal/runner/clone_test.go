@@ -344,10 +344,7 @@ func TestCloneHasNoSecrets(t *testing.T) {
 	if _, err := r.Stop(ctx, src.ID); err != nil {
 		t.Fatal(err)
 	}
-	rec, _ := r.store.Get(ctx, src.ID)
-	rec.Secrets = []model.SecretRef{{Secret: "api", Env: "API"}}
-	rec.SecretsGrant, rec.SecretsBy = "g1", "u1"
-	if err := r.store.Update(ctx, rec); err != nil {
+	if err := r.store.SetSecrets(ctx, src.ID, []model.SecretRef{{Secret: "api", Env: "API"}}, "g1", "u1"); err != nil {
 		t.Fatal(err)
 	}
 	res, j := runClone(t, r, src.ID, model.CloneRequest{})
@@ -778,7 +775,7 @@ func TestCloneBetweenNodes(t *testing.T) {
 	src := cloneSourceDen(t, a, fa, "dev")
 	srcRec, _ := a.store.Get(ctx, src.ID)
 	srcRec.LinkID = "l1"
-	_ = a.store.Update(ctx, srcRec)
+	_ = a.store.MoveLink(ctx, "", "l1", []string{src.ID})
 	before := startedAt(fa, src.ContainerID)
 
 	if _, err := a.Clone(ctx, src.ID, model.CloneRequest{Node: "node-b"}); Code(err) != model.ErrForbidden {
@@ -836,7 +833,7 @@ func TestCloneInChecksumMismatch(t *testing.T) {
 	src := cloneSourceDen(t, a, fa, "dev")
 	srcRec, _ := a.store.Get(ctx, src.ID)
 	srcRec.LinkID = "l1"
-	_ = a.store.Update(ctx, srcRec)
+	_ = a.store.MoveLink(ctx, "", "l1", []string{src.ID})
 	relay.tamper = func(section string, raw []byte) []byte {
 		if section != model.CloneSectionHome {
 			return raw

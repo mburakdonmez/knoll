@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mburakdonmez/knoll/internal/activity"
@@ -15,7 +16,7 @@ import (
 // Dens with DeleteOnStop exist only while they run. Their container has
 // no restart policy, so it stays stopped when its main process ends or the
 // engine starts again. Stop, a failed creation or restart, and the sweep
-// (every deleteOnStopPoll, and each list) delete them.
+// (every deleteOnStopPoll, and each list) delete them. A restart also stops such a den: see markRestart.
 
 // deleteOnStopPoll is how often the node looks for stopped dens with DeleteOnStop.
 var deleteOnStopPoll = 2 * time.Second
@@ -44,10 +45,87 @@ func (r *Runner) notFoundGone(ctx context.Context, id string) error {
 	return notFound("den %s was deleted when it stopped (Delete when stopped): %s", g.name, g.reason)
 }
 
+// restartAny is a Record.RestartFrom that names no start of the container: Knoll does not know which one was the last.
+const restartAny = "any"
+
+// startOf names the last start of container c in Record.RestartFrom.
+func startOf(c backend.Container) string { return c.StartedAt.UTC().Format(time.RFC3339Nano) }
+
+// markRestart saves in knoll.db that a restart ends the start from of the container of a den with DeleteOnStop. From then
+// on nothing deletes the den because of its setting (claimDelete), also after a restart of Knoll: a time limit, a lost
+// connection, a silent engine or an end of Knoll does not prove that the den did not start again. from "" ends this:
+//   - the den started again (launch, restartEnded),
+//   - the engine proved that it did not (didNotStart): then the restart deletes it,
+//   - the user stops or deletes the den, or changes its setting (store.SetDeleteOnStop).
+//
+// Callers hold the lock of the den.
+func (r *Runner) markRestart(ctx context.Context, rec *store.Record, from string) error {
+	if !rec.DeleteOnStop || rec.RestartFrom == from {
+		return nil
+	}
+	err := r.store.SetRestartFrom(context.WithoutCancel(ctx), rec.ID, from)
+	if err == nil {
+		rec.RestartFrom = from
+	}
+	return err
+}
+
+// restartEnded reports whether container c of a den with a mark of markRestart started again since the mark. Then the mark
+// goes, and the rules for each den with DeleteOnStop count again. The start had no answer, so the background injection
+// makes sure that the secrets are there. Callers hold the lock of the den.
+func (r *Runner) restartEnded(ctx context.Context, be backend.Backend, rec *store.Record, c backend.Container) bool {
+	switch rec.RestartFrom {
+	case startOf(c):
+		return false
+	case restartAny:
+		if c.Running { // the next start counts: the stop before it can still come
+			_ = r.markRestart(ctx, rec, startOf(c))
+		}
+		return false
+	}
+	if r.markRestart(ctx, rec, "") != nil {
+		return false
+	}
+	if rec.State == model.StateError && strings.HasPrefix(rec.Error, msgNotRestarted) { // it did
+		rec.State, rec.Error = model.StateRunning, ""
+		_ = r.store.SetState(ctx, rec.ID, rec.State, "")
+	}
+	if c.Running {
+		r.reinjectSoon(be, *rec)
+	}
+	return true
+}
+
+// claimDelete starts the delete of a den because of its DeleteOnStop, until release. It reports false when the user turned
+// the setting off, also after the caller read the den, and when a restart of the den did not end (markRestart). While the
+// delete runs, nobody can turn the setting off (setDeleteOnStop).
+func (r *Runner) claimDelete(ctx context.Context, id string) (release func(), ok bool, err error) {
+	l := r.denLock(id)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec, err := r.store.Get(ctx, id)
+	if err != nil || !rec.DeleteOnStop || rec.RestartFrom != "" {
+		return nil, false, err
+	}
+	l.deleting = true
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.deleting = false
+	}, true, nil
+}
+
 // deleteStopped deletes a den with DeleteOnStop that stopped or did not
-// start, and keeps reason for notFoundGone. logEvent writes a den.delete
+// start, and keeps reason for notFoundGone. kept: the den stays, see claimDelete. logEvent writes a den.delete
 // event (a stop call writes its own). Callers hold the lock of the den.
-func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec store.Record, reason string, logEvent bool) error {
+func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec store.Record, reason string, logEvent bool) (kept bool, err error) {
+	// A canceled call must not leave half a den.
+	ctx = context.WithoutCancel(ctx)
+	release, ok, err := r.claimDelete(ctx, rec.ID)
+	if err != nil || !ok {
+		return err == nil, err
+	}
+	defer release()
 	// Keep the reason before remove deletes the row: a Get after the row is
 	// gone must find it.
 	now := r.now()
@@ -59,14 +137,13 @@ func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec stor
 	}
 	r.gone[rec.ID] = goneDen{name: rec.Name, link: rec.LinkID, reason: reason, at: now}
 	r.mu.Unlock()
-	// A canceled call must not leave half a den.
-	if err := r.remove(context.WithoutCancel(ctx), be, rec); err != nil {
+	if err := r.remove(ctx, be, rec); err != nil {
 		// The row is still there: deleting it is the last step of remove.
 		r.mu.Lock()
 		delete(r.gone, rec.ID)
 		r.mu.Unlock()
 		r.log.Warn("delete a stopped den with delete_on_stop", "den", rec.ID, "name", rec.Name, "err", err)
-		return err
+		return false, err
 	}
 	if logEvent {
 		e := activity.NodeCaller().Event(rec.ID, model.ActivityGroupLifecycle, "den.delete")
@@ -75,7 +152,7 @@ func (r *Runner) deleteStopped(ctx context.Context, be backend.Backend, rec stor
 		r.LogEvent(e, nil)
 	}
 	r.log.Info("deleted a stopped den with delete_on_stop", "den", rec.ID, "name", rec.Name, "reason", reason)
-	return nil
+	return false, nil
 }
 
 // stoppedReason tells why a den with DeleteOnStop is deleted. c is its
@@ -97,7 +174,8 @@ func stoppedReason(rec store.Record, c *backend.Container, inspectErr error) str
 }
 
 // stoppedEphemeral returns the dens with DeleteOnStop whose container
-// does not run or is gone. recs has no den elsewhere. Busy and creating dens are skipped.
+// does not run or is gone, and those with a mark of markRestart: deleteIfStopped decides. recs has no den elsewhere. Busy
+// and creating dens are skipped.
 func stoppedEphemeral(recs []store.Record, conts []backend.Container, busy map[string]bool) []store.Record {
 	var out []store.Record
 	running := map[string]bool{}
@@ -107,7 +185,7 @@ func stoppedEphemeral(recs []store.Record, conts []backend.Container, busy map[s
 		}
 	}
 	for _, rec := range recs {
-		if rec.DeleteOnStop && !busy[rec.ID] && rec.State != model.StateCreating && !running[rec.ID] {
+		if rec.DeleteOnStop && !busy[rec.ID] && rec.State != model.StateCreating && (!running[rec.ID] || rec.RestartFrom != "") {
 			out = append(out, rec)
 		}
 	}
@@ -156,7 +234,7 @@ func (r *Runner) sweepStopped(ctx context.Context, be backend.Backend, cands []s
 }
 
 // deleteIfStopped reads the den again under its lock and deletes it
-// when it has DeleteOnStop and its container does not run.
+// when it has DeleteOnStop, its container does not run and no restart of it is open (markRestart).
 func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id string) bool {
 	rec, err := r.store.Get(ctx, id)
 	if err != nil || !rec.DeleteOnStop || rec.State == model.StateCreating {
@@ -170,6 +248,8 @@ func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id str
 	if rec.ContainerID != "" {
 		got, err := inspect(ctx, be, rec.ContainerID)
 		switch {
+		case err == nil && rec.RestartFrom != "" && !r.restartEnded(ctx, be, &rec, got):
+			return false
 		case err == nil && got.Running:
 			return false
 		case err == nil:
@@ -185,7 +265,8 @@ func (r *Runner) deleteIfStopped(ctx context.Context, be backend.Backend, id str
 			return false // the container can be in another engine
 		}
 	}
-	return r.deleteStopped(ctx, be, rec, stoppedReason(rec, c, ierr), true) == nil
+	kept, err := r.deleteStopped(ctx, be, rec, stoppedReason(rec, c, ierr), true)
+	return !kept && err == nil
 }
 
 // cloneJournalIDs returns each unfinished clone and its source: its recovery decides about them, not the sweep.

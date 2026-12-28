@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react'
+import { useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useLocation, useSearch } from 'wouter'
 import type { Den, NodeSummary, SecretUseAction } from '../api/types'
 import { useApp } from '../app-context'
@@ -20,7 +20,7 @@ import { useNodeRelay } from '../hooks/useNodeRelay'
 import { useTabFocus } from '../hooks/useTabFocus'
 import { can, notAllowed, viewOnly } from '../lib/allowed'
 import { TagEditor } from '../components/TagEditor'
-import { denHref, denStateLabel, startable } from '../lib/dens'
+import { denHref, denStateLabel, keepBlocked, startable } from '../lib/dens'
 import { hasFeature } from '../lib/features'
 import { openJobsPanel, useJobs } from '../lib/jobs'
 import { openedByHistory } from '../lib/navigation'
@@ -83,6 +83,9 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
   if (b && !visited.has(tab)) setVisited(new Set(visited).add(tab))
 
   const [busy, setBusy] = useState(false)
+  // A start or a restart runs, for up to some minutes. Stop and Delete stay possible: the node then ends it.
+  const [starting, setStarting] = useState(false)
+  const userEnded = useRef(false)
   const [actionError, setActionError] = useState<unknown>(null)
   const [deleting, setDeleting] = useState(false)
   const [stoppingRec, setStoppingRec] = useState(false)
@@ -121,6 +124,22 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
     }
   }
 
+  const startWith = async (fn: () => Promise<Den>) => {
+    userEnded.current = false
+    setStarting(true)
+    setActionError(null)
+    try {
+      const next = await fn()
+      if (!userEnded.current) den.mutate(() => next)
+      den.reload()
+    } catch (err) {
+      // After Stop, the node says that the stop ended the start: the user knows it.
+      if (!userEnded.current) setActionError(err)
+    } finally {
+      setStarting(false)
+    }
+  }
+
   const onTabKey = (e: KeyboardEvent) => {
     const next = tabForKey(e, tabs, tab)
     if (next) openTab(next, true)
@@ -145,8 +164,10 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
   // Restart and Delete when stopped: node feature delete_on_stop. While the node list loads, wait.
   const withDeleteOnStop = summary !== undefined && hasFeature(summary, 'delete_on_stop')
   const temporary = !!b?.delete_on_stop
+  const noKeep = b && keepBlocked(b)
   /** Stops the den; one with delete_on_stop is gone after it. */
   const stop = async () => {
+    userEnded.current = true
     setBusy(true)
     setActionError(null)
     try {
@@ -159,16 +180,17 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
       den.mutate(() => next)
       den.reload()
     } catch (err) {
+      userEnded.current = false // the start goes on
       setActionError(err)
     } finally {
       setBusy(false)
     }
   }
   const restart = () =>
-    act(async () => {
+    startWith(async () => {
       if (withDeleteOnStop) return client.restartDen(nodeId, denId)
-      await client.stopDen(nodeId, denId)
-      return client.startDen(nodeId, denId)
+      const stopped = await client.stopDen(nodeId, denId)
+      return userEnded.current ? stopped : client.startDen(nodeId, denId)
     })
   const setTemporary = (on: boolean) => act(() => client.updateDen(nodeId, denId, { delete_on_stop: on }))
   // A node older than the recording API never gets its calls; while the node list loads, wait.
@@ -228,17 +250,19 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                     role="switch"
                     checked={temporary}
                     aria-checked={temporary}
-                    disabled={busy || !mayManage || (!temporary && (!running || !mayDelete || copying))}
+                    disabled={busy || !mayManage || (temporary ? !!noKeep : starting || !running || !mayDelete || copying)}
                     title={
                       !mayManage
                         ? notAllowed('manage', 'den')
-                        : !temporary && !mayDelete
-                          ? notAllowed('delete', 'den')
-                          : !temporary && !running
-                            ? 'Start the den first: a stopped den would be deleted at once'
-                            : !temporary && copying
-                              ? copyingReason
-                              : undefined
+                        : temporary
+                          ? noKeep
+                          : !mayDelete
+                            ? notAllowed('delete', 'den')
+                            : !running
+                              ? 'Start the den first: a stopped den would be deleted at once'
+                              : copying
+                                ? copyingReason
+                                : undefined
                     }
                     onChange={(e) => void setTemporary(e.target.checked)}
                   />
@@ -308,7 +332,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                 <button
                   type="button"
                   className="btn primary"
-                  disabled={busy || !mayUse || copying}
+                  disabled={busy || starting || !mayUse || copying}
                   title={
                     !mayUse
                       ? notAllowed('use', 'den')
@@ -318,7 +342,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                           ? 'Start or wait again; running programs continue'
                           : undefined
                   }
-                  onClick={() => void act(() => client.startDen(nodeId, denId))}
+                  onClick={() => void startWith(() => client.startDen(nodeId, denId))}
                 >
                   Start
                 </button>
@@ -327,7 +351,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                 <button
                   type="button"
                   className="btn"
-                  disabled={busy || !mayUse || recordings.running.length > 0 || copying}
+                  disabled={busy || starting || !mayUse || recordings.running.length > 0 || copying}
                   title={
                     !mayUse
                       ? notAllowed('use', 'den')
@@ -346,7 +370,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                   Restart
                 </button>
               )}
-              {b.state !== 'stopped' && (
+              {(b.state !== 'stopped' || starting) && (
                 <button
                   type="button"
                   className="btn"
@@ -363,7 +387,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                 <button
                   type="button"
                   className="btn"
-                  disabled={busy || !mayUse || !summary || copying || b.state === 'creating'}
+                  disabled={busy || starting || !mayUse || !summary || copying || b.state === 'creating'}
                   title={
                     !mayUse
                       ? notAllowed('use', 'den')
@@ -382,7 +406,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
                 <button
                   type="button"
                   className="btn"
-                  disabled={busy || !mayManage || !summary || copying || b.state === 'creating'}
+                  disabled={busy || starting || !mayManage || !summary || copying || b.state === 'creating'}
                   title={
                     !mayManage
                       ? notAllowed('manage', 'den')
@@ -434,7 +458,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
               <button
                 type="button"
                 className="btn small"
-                disabled={busy || !mayUse || recordings.running.length > 0 || copying}
+                disabled={busy || starting || !mayUse || recordings.running.length > 0 || copying}
                 title={!mayUse ? notAllowed('use', 'den') : recordings.running.length > 0 ? 'Stop the recording first' : copying ? copyingReason : undefined}
                 onClick={() => void restart()}
               >
@@ -452,8 +476,8 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
               <button
                 type="button"
                 className="btn small"
-                disabled={busy || !mayManage}
-                title={mayManage ? undefined : notAllowed('manage', 'den')}
+                disabled={busy || !mayManage || !!noKeep}
+                title={mayManage ? noKeep : notAllowed('manage', 'den')}
                 onClick={() => void setTemporary(false)}
               >
                 Keep this den

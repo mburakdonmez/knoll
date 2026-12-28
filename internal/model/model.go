@@ -143,7 +143,7 @@ type CreateDenRequest struct {
 // feature delete_on_stop). A nil field keeps its value.
 type UpdateDenRequest struct {
 	// DeleteOnStop turns "delete when stopped" on or off. On needs a
-	// running den.
+	// running den, off only its container.
 	DeleteOnStop *bool `json:"delete_on_stop,omitempty"`
 }
 

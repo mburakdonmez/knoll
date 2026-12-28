@@ -54,7 +54,8 @@ func syncPlan(recs []store.Record, conts []backend.Container, busy map[string]bo
 			} else {
 				next.State, next.Error = model.StateError, msgInterrupted
 			}
-		case !ok && rec.State != model.StateError:
+		// After a restart without an answer (markRestart), the saved text offers a start, and this cannot work any more.
+		case !ok && (rec.State != model.StateError || rec.RestartFrom != "" && !savedGone(rec)):
 			next.State, next.Error = model.StateError, msgContainerGone
 		case !ok:
 		// msgContainerGone was wrong when the container is there, for example after a look in another engine (0.3.1).
@@ -151,6 +152,13 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 			recs = append(recs, rec)
 		}
 	}
+	late, err := r.store.LateContainers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range late {
+		known[c.ID] = true // watchLate removes its container
+	}
 	conts, err := ask(ctx, limit, func(ctx context.Context) ([]backend.Container, error) {
 		return provenList(ctx, be, identity, r.nodeLabels())
 	})
@@ -166,7 +174,7 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 	if doomed := stoppedEphemeral(recs, conts, r.sweepBusy(ctx)); len(doomed) > 0 {
 		skip := map[string]bool{}
 		for _, rec := range doomed {
-			skip[rec.ID] = true
+			skip[rec.ID] = rec.RestartFrom == "" // the others stay, in their true state
 		}
 		recs = slices.DeleteFunc(recs, func(rec store.Record) bool { return skip[rec.ID] })
 	}
@@ -188,7 +196,7 @@ func (r *Runner) reconcile(ctx context.Context, limit time.Duration, engine stri
 	r.scheduleSecretSweep(be, running)
 	for _, c := range adopt {
 		if known[c.Labels[backend.LabelDen]] {
-			continue // a den of another engine with the same id
+			continue // a den of another engine with the same id, or a deleted den
 		}
 		if err := r.adopt(ctx, be, c, engine, identity); isSilent(err) {
 			if _, err := ask(ctx, limit, be.Info); err != nil {
@@ -246,11 +254,6 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 		LinkID:      full.Labels[backend.LabelLink],
 		Managed:     knollKind(full.Image, kind) || full.Labels[labelImage] == string(kind),
 	}
-	if forgotten, err := r.store.Forgotten(ctx, id); err != nil {
-		return err
-	} else if forgotten {
-		rec.LinkID = ""
-	}
 	// The restart policy follows every change of delete_on_stop; the label
 	// only tells the value at create.
 	switch full.RestartPolicy {
@@ -258,6 +261,20 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 		rec.DeleteOnStop = full.Labels[backend.LabelDeleteOnStop] == "true"
 	case "no":
 		rec.DeleteOnStop = true
+	}
+	forgotten, err := r.store.Forgotten(ctx, id)
+	if err != nil {
+		return err
+	}
+	keep := false // "Remove from Knoll only" deletes no files, also not later
+	if forgotten {
+		rec.LinkID = ""
+		if rec.DeleteOnStop {
+			if keep, err = r.store.KeepsFiles(ctx, id); err != nil {
+				return err
+			}
+			rec.DeleteOnStop = !keep
+		}
 	}
 	if rec.LinkID != "" {
 		if rec.Labels == nil {
@@ -280,6 +297,11 @@ func (r *Runner) adopt(ctx context.Context, be backend.Backend, c backend.Contai
 	}
 	if err := r.store.Adopt(ctx, rec); err != nil {
 		return err
+	}
+	if keep {
+		if _, err := ask(ctx, probeTimeout, func(ctx context.Context) (struct{}, error) { return struct{}{}, be.SetRestart(ctx, full.ID, true) }); err != nil {
+			r.log.Warn("set the restart policy of a den that came back", "den", id, "err", err)
+		}
 	}
 	r.registerLog(rec)
 	e := activity.NodeCaller().Event(id, model.ActivityGroupLifecycle, "den.adopt")
@@ -352,7 +374,7 @@ func (r *Runner) syncDens(ctx context.Context, v engineView, mine []store.Record
 	for _, u := range updates {
 		s.changed[u.ID] = u
 		old := mine[slices.IndexFunc(mine, func(rec store.Record) bool { return rec.ID == u.ID })]
-		if u.DeleteOnStop && u.State != model.StateRunning && u.ContainerID == old.ContainerID {
+		if u.DeleteOnStop && u.RestartFrom == "" && u.State != model.StateRunning && u.ContainerID == old.ContainerID {
 			continue // the next sweep deletes it, and tells why from the saved state (stoppedReason)
 		}
 		if err := r.store.SetContainer(ctx, u.ID, u.ContainerID, u.State, u.Error); err != nil {

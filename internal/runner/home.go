@@ -139,14 +139,18 @@ func (r *Runner) createContainer(ctx context.Context, be backend.Backend, rec *s
 	}
 	id, err := be.Create(ctx, spec)
 	if err != nil {
-		// After a cancel, ctx ends this list too: the engine can still finish the call, so a list proves nothing.
+		// Only an answer of the engine proves that no container comes. After a cancel or a lost connection the engine can
+		// still finish the call, so a list proves nothing.
+		if errors.Is(err, backend.ErrUnavailable) || ctx.Err() != nil {
+			return fmt.Errorf("create container: %w", err)
+		}
 		if conts, lerr := provenList(ctx, be, info.Identity, r.denLabels(rec.ID)); lerr == nil && len(conts) == 0 && ctx.Err() == nil {
 			r.saveNoHome(ctx, rec)
 		}
 		return fmt.Errorf("create container: %w", err)
 	}
 	rec.ContainerID = id
-	return r.store.Update(ctx, *rec)
+	return r.store.SetCreated(ctx, *rec)
 }
 
 // saveNoHome stores that no engine has a container of rec.
@@ -370,7 +374,10 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 			defer r.saveCanceled(ctx, id) // when the den stays after all
 		}
 	}
-	unlock := r.lock(id)
+	unlock, err := r.lockFor(ctx, id)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	creating := r.isCreating(id)
 	if rec, err = r.deletable(ctx, id); err != nil { // after the look, see stillCreating
@@ -381,7 +388,7 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	}
 	be, err := r.engineBackendNow(ctx, rec.Engine)
 	if isSilent(err) {
-		return r.forgetRecord(ctx, rec) // nothing is known about its container: the user decides
+		return r.forgetRecord(ctx, rec, true) // nothing is known about its container: the user decides
 	}
 	if err != nil {
 		return r.forgetUnreachable(ctx, rec, err, true, false)
@@ -393,7 +400,7 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	if len(conts) > 0 || home || neverCreated(rec) {
 		return conflict("den %s is not in another engine: the runtime that Knoll uses now is its engine. Delete the den without forget (knoll den rm)", rec.Name)
 	}
-	if err := r.forgetRecord(ctx, rec); err != nil {
+	if err := r.forgetRecord(ctx, rec, true); err != nil {
 		return err
 	}
 	r.log.Info("removed a den of another engine from knoll only; its container stays there", "den", id, "name", rec.Name, "engine", rec.Engine)
@@ -401,10 +408,10 @@ func (r *Runner) Forget(ctx context.Context, id string) error {
 	return nil
 }
 
-// forgetUnreachable forgets a den only when err (of engineBackendNow) proves that its engine is away. Each other error
-// says nothing about the container: then nothing changes. forced: the user asked to remove the den from Knoll only. Else
+// mayForget refuses the removal of a den from Knoll only, unless err (of engineBackendNow) proves that its engine is
+// away. Each other error says nothing about the container: then nothing changes. forced: the user asked to remove the den from Knoll only. Else
 // the den also stays while Knoll starts or stops the engine (acts, see actsOn).
-func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error, forced, acts bool) error {
+func (r *Runner) mayForget(ctx context.Context, rec store.Record, err error, forced, acts bool) error {
 	proof := awayProof(err)
 	switch {
 	case ctx.Err() != nil:
@@ -417,16 +424,29 @@ func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err er
 		return engineNotReady(rec.Engine, "den %s runs on the %s runtime. The runtime starts or stops now. Wait until it ends, then delete the den again. "+
 			"To remove the den from Knoll only, without its files, run knoll den rm --forget.", rec.Name, engineName(rec.Engine))
 	}
-	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", proof)
-	return r.forgetRecord(ctx, rec)
+	return nil
+}
+
+// forgetUnreachable forgets a den whose engine is away, see mayForget.
+func (r *Runner) forgetUnreachable(ctx context.Context, rec store.Record, err error, forced, acts bool) error {
+	if err := r.mayForget(ctx, rec, err, forced, acts); err != nil {
+		return err
+	}
+	r.log.Warn("deleting den of an unreachable engine; its container stays there", "den", rec.ID, "engine", rec.Engine, "err", awayProof(err))
+	return r.forgetRecord(ctx, rec, forced)
 }
 
 // forgetRecord deletes a den from knoll.db, with its ports and entrances, closes everything that is open to it, and
-// deletes nothing in an engine. When its engine answers again, the container comes back as a local den (adopt).
-func (r *Runner) forgetRecord(ctx context.Context, rec store.Record) error {
+// deletes nothing in an engine. When its engine answers again, the container comes back as a local den (adopt). forced: see
+// mayForget. Without it, the user deleted the den, so a temporary den goes when it comes back.
+func (r *Runner) forgetRecord(ctx context.Context, rec store.Record, forced bool) error {
 	id := rec.ID
 	r.stopRecordings(id, model.StopDenStopped)
-	if err := r.store.Forget(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+	forget := r.store.DeleteAway
+	if forced {
+		forget = r.store.Forget
+	}
+	if err := forget(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	r.closePortConns(id, 0, "", "", ReasonStopped)

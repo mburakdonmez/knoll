@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mburakdonmez/knoll/images"
@@ -110,6 +109,7 @@ type Runner struct {
 	inputs    map[string]*inputLock // see lockInput
 	started   map[string]time.Time  // container -> last start (see startedBefore)
 	gone      map[string]goneDen    // dens deleted when they stopped, for goneKeep (see deleteStopped)
+	late      chan struct{}         // wakes watchLate
 	now       func() time.Time
 	vnc       map[string]int // den -> open VNC connections (see openVNC)
 	sessions  sessions       // open terminals and VNC connections of each den (see closeSessions)
@@ -208,7 +208,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		cloneMu: make(chan struct{}, 1),
 		conns:   map[string]*engineConn{},
 		jobs:    cfg.Jobs,
-		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, now: time.Now,
+		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, late: make(chan struct{}, 1), now: time.Now,
 		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{}, resumed: make(chan struct{}),
 		vnc: map[string]int{}, sessions: sessions{}, inputs: map[string]*inputLock{}, metrics: newMetrics(),
 	}
@@ -239,6 +239,7 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 	r.loadEntrances(ctx)
 	r.watchEntrances()
 	r.watchDeleteOnStop()
+	r.watchLate()
 	if !cfg.MetricsOff {
 		r.startMetrics()
 	}
@@ -411,54 +412,6 @@ func (r *Runner) cancelJobs(ids map[string]bool) {
 			r.log.Warn("cancel job at close", "job", j.ID, "err", err)
 		}
 	}
-}
-
-// denLock serializes the work on one den.
-type denLock struct {
-	sync.Mutex
-	changes atomic.Bool // the holder changes the den (lock, tryLock), not lockQuiet
-}
-
-func (l *denLock) unlock() {
-	l.changes.Store(false)
-	l.Unlock()
-}
-
-func (r *Runner) denLock(id string) *denLock {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	l, ok := r.locks[id]
-	if !ok {
-		l = &denLock{}
-		r.locks[id] = l
-	}
-	return l
-}
-
-// lock serializes lifecycle changes of one den. The den is busy: a sync with the engine leaves its state alone.
-func (r *Runner) lock(id string) func() {
-	l := r.denLock(id)
-	l.Lock()
-	l.changes.Store(true)
-	return l.unlock
-}
-
-// tryLock is lock when the lock of the den is free.
-func (r *Runner) tryLock(id string) (func(), bool) {
-	l := r.denLock(id)
-	if !l.TryLock() {
-		return nil, false
-	}
-	l.changes.Store(true)
-	return l.unlock, true
-}
-
-// lockQuiet is lock for background work that does not start or stop the den. The den is not busy, so a sync
-// saves its true state meanwhile: the holder must not write a state that it read before (see store.SetRunningError).
-func (r *Runner) lockQuiet(id string) func() {
-	l := r.denLock(id)
-	l.Lock()
-	return l.unlock
 }
 
 // busy reports dens with a lifecycle change in progress, without the creations (busyOf).

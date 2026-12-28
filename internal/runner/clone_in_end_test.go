@@ -196,7 +196,7 @@ func TestTwoNodesAbortEachOther(t *testing.T) {
 	for n := range ids {
 		rec := cloneSourceDen(t, n.Runner, n.f.fakeBackend, "dev")
 		rec.LinkID = "l1"
-		if err := n.store.Update(ctx, rec); err != nil {
+		if err := n.store.MoveLink(ctx, "", "l1", []string{rec.ID}); err != nil {
 			t.Fatal(err)
 		}
 		srcs[n] = rec.ID
@@ -401,7 +401,7 @@ func stageSource(t *testing.T, relay CloneRelay) (a *Runner, f *stageBackend, sr
 	a = newEngineTestRunner(t, tempHome(t), twoEngines(nil, f), Config{Clones: relay})
 	rec := cloneSourceDen(t, a, f.fakeBackend, "dev")
 	rec.LinkID = "l1"
-	if err := a.store.Update(context.Background(), rec); err != nil {
+	if err := a.store.MoveLink(context.Background(), "", "l1", []string{rec.ID}); err != nil {
 		t.Fatal(err)
 	}
 	return a, f, rec.ID

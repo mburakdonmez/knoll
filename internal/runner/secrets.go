@@ -37,8 +37,12 @@ const (
 	secretExecTimeout = 30 * time.Second
 )
 
-// reinjectFor bounds the retries of a re-injection. Tests shorten it.
-var reinjectFor = 5 * time.Minute
+// Times of a re-injection. Tests shorten them.
+var (
+	reinjectFor   = 5 * time.Minute  // for all attempts
+	reinjectLast  = 30 * time.Second // the last attempt has at least this time
+	reinjectPause = 2 * time.Second  // after the first attempt
+)
 
 var secretEnvRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
@@ -109,6 +113,9 @@ func validateSecretRefs(refs []model.SecretRef) error {
 // SetSecrets is PUT /api/v1/dens/{id}/secrets: it replaces the attached
 // secrets. They apply on the next start. An empty list detaches them all. A den elsewhere allows only a detach.
 func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecretsRequest) (model.Den, error) {
+	if _, err := r.saved(ctx, id); err != nil {
+		return model.Den{}, err
+	}
 	if err := validateSecretRefs(req.Secrets); err != nil {
 		return model.Den{}, err
 	}
@@ -116,7 +123,10 @@ func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecrets
 	if err != nil {
 		return model.Den{}, err
 	}
-	unlock := r.lock(id)
+	unlock, err := r.lockFor(ctx, id)
+	if err != nil {
+		return model.Den{}, err
+	}
 	defer unlock()
 	rec, err := r.get(ctx, id)
 	if err != nil {
@@ -132,12 +142,7 @@ func (r *Runner) SetSecrets(ctx context.Context, id string, req model.DenSecrets
 		rec.Secrets = append([]model.SecretRef(nil), req.Secrets...)
 		rec.SecretsGrant, rec.SecretsBy = grant, user
 	}
-	saved, err := r.store.Get(ctx, id) // rec can have a state that is only for the caller (list)
-	if err != nil {
-		return model.Den{}, err
-	}
-	saved.Secrets, saved.SecretsGrant, saved.SecretsBy = rec.Secrets, rec.SecretsGrant, rec.SecretsBy
-	if err := r.store.Update(ctx, saved); err != nil {
+	if err := r.store.SetSecrets(ctx, id, rec.Secrets, rec.SecretsGrant, rec.SecretsBy); err != nil {
 		return model.Den{}, err
 	}
 	r.log.Info("den secrets changed", "den", rec.ID, "secrets", len(rec.Secrets))
@@ -370,24 +375,44 @@ func secretsInPlace(ctx context.Context, be backend.Backend, rec store.Record) b
 // startWithSecrets resolves the secrets of rec, starts its container with
 // start and injects them. A resolve failure never starts the container.
 func (r *Runner) startWithSecrets(ctx context.Context, be backend.Backend, rec store.Record, start func() error) error {
-	vals, err := r.resolveSecrets(ctx, rec)
+	early, end := r.denLock(rec.ID).untilStop(ctx)
+	vals, err := r.resolveSecrets(early, rec)
+	if by := endedBy(early); by != nil {
+		wipeSecrets(vals)
+		err = by
+	}
+	end()
 	if err != nil {
 		return err
 	}
 	return r.startAndInject(ctx, be, rec, vals, start)
 }
 
-// startAndInject starts the container of rec with start, injects vals and wipes them.
+// startAndInject starts the container of rec with start, injects vals and wipes them. A stop or a delete that waits for
+// the lock of the den ends the injection, and the start before it begins. It never ends the start itself.
 func (r *Runner) startAndInject(ctx context.Context, be backend.Backend, rec store.Record, vals []model.ResolvedSecret, start func() error) error {
 	defer wipeSecrets(vals)
-	if err := start(); err != nil {
+	l := r.denLock(rec.ID)
+	if err := l.step("starts its container", start); err != nil {
 		return err
 	}
-	r.sweepSecretFiles(ctx, be, rec, false)
+	inject, end := l.untilStop(ctx)
+	defer end()
+	r.sweepSecretFiles(inject, be, rec, false)
+	if endedBy(inject) != nil {
+		r.sweepSecretsSoon(be, rec) // the stop deletes the files that are left, but it can fail or go away
+	}
 	if len(rec.Secrets) == 0 {
 		return nil
 	}
-	if err := r.injectSecrets(ctx, be, rec, vals); err != nil {
+	err := endedBy(inject)
+	if err == nil {
+		err = r.injectSecrets(inject, be, rec, vals)
+	}
+	if err != nil {
+		if by := endedBy(inject); by != nil {
+			err = by
+		}
 		r.logSecretsInject(rec, err)
 		return &injectError{err}
 	}
@@ -403,69 +428,133 @@ func (e *injectError) Error() string { return msgNotInjected + e.err.Error() }
 func (e *injectError) Unwrap() error { return e.err }
 
 // scheduleReinject puts the secrets of running dens back after a node or
-// engine restart emptied their tmpfs. A den that has them is left alone.
+// engine restart emptied their tmpfs. A den that has them is left alone. The container of a den in the state error can
+// also run, or start late (startContainer).
 func (r *Runner) scheduleReinject(be backend.Backend, recs []store.Record) {
 	for _, rec := range recs {
-		if len(rec.Secrets) == 0 || rec.State != model.StateRunning || rec.ContainerID == "" {
-			continue
+		if rec.State == model.StateRunning || rec.State == model.StateError {
+			r.reinjectSoon(be, rec)
 		}
-		done, ok := r.track()
-		if !ok {
-			return
-		}
-		go func() {
-			defer done()
-			r.reinject(be, rec.ID)
-		}()
 	}
 }
 
-// reinject retries for up to reinjectFor, for example while the link to
-// the relay comes back. A final failure goes in the den error; the
-// den stays running.
-func (r *Runner) reinject(be backend.Backend, id string) {
-	ctx, cancel := context.WithTimeout(r.ctx, reinjectFor)
-	defer cancel()
-	wait := 2 * time.Second
-	var lastErr error
-	for {
-		again, err := r.reinjectOnce(ctx, be, id)
-		if !again {
-			return
-		}
-		lastErr = err
+// reinjectSoon puts the secrets of a den back in the background, when its container runs without them. One such injection
+// runs for each den: while it does, it starts again.
+func (r *Runner) reinjectSoon(be backend.Backend, rec store.Record) {
+	if len(rec.Secrets) == 0 || rec.ContainerID == "" {
+		return
+	}
+	l := r.denLock(rec.ID)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.injects {
 		select {
-		case <-ctx.Done():
-			if r.ctx.Err() != nil {
+		case l.again <- struct{}{}:
+		default:
+		}
+		return
+	}
+	done, ok := r.track()
+	if !ok {
+		return
+	}
+	l.injects = true
+	go func() {
+		defer done()
+		for {
+			r.reinject(be, rec.ID)
+			l.mu.Lock()
+			if len(l.again) == 0 || r.ctx.Err() != nil {
+				l.injects = false
+				l.mu.Unlock()
 				return
 			}
-			r.log.Warn("secrets were not injected", "den", id, "err", lastErr)
-			unlock := r.lockQuiet(id)
-			defer unlock()
-			_ = r.store.SetRunningError(r.ctx, id, msgNotInjected+lastErr.Error())
-			return
-		case <-time.After(wait):
+			<-l.again
+			l.mu.Unlock()
 		}
-		wait = min(wait*2, 30*time.Second)
+	}()
+}
+
+// reinject retries for up to reinjectFor, for example while the link to the relay comes back. The wait for other work on
+// the den is not part of this time. A final failure goes in the den error; the den stays running. A new reason
+// (denLock.again) gives it the full time again, and the next attempt comes after reinjectPause: calls that fail do not make
+// it ask the relay more often.
+func (r *Runner) reinject(be backend.Backend, id string) {
+	again := r.denLock(id).again
+	left := reinjectFor
+	for wait := reinjectPause; r.reinjectOnce(be, id, &left); wait = min(wait*2, 30*time.Second) {
+		pause := max(0, min(wait, left))
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-again:
+			left, wait, pause = reinjectFor, reinjectPause, reinjectPause
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-time.After(pause):
+			}
+		case <-time.After(pause):
+		}
+		left -= pause
 	}
 }
 
-// reinjectOnce makes one attempt. again is true when a later attempt may help.
-func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string) (again bool, err error) {
-	unlock := r.lockQuiet(id)
+// reinjectOnce makes one attempt and takes its time from left. It reports whether a later attempt can help. A stop or a
+// delete ends the attempt, but it can fail or go away: then a later one puts the secrets back.
+func (r *Runner) reinjectOnce(be backend.Backend, id string, left *time.Duration) (again bool) {
+	unlock, err := r.lockQuiet(r.ctx, id)
+	if err != nil {
+		return false
+	}
 	defer unlock()
-	ctx, cancel := r.whileAnswers(ctx, be)
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(r.ctx, max(*left, reinjectLast))
 	defer cancel()
+	ctx, end := r.denLock(id).untilStop(ctx)
+	defer end()
+	ctx, endAnswers := r.whileAnswers(ctx, be)
+	defer endAnswers()
+	err = r.injectMissing(ctx, be, id)
+	*left -= time.Since(start)
+	switch {
+	case err == nil || r.ctx.Err() != nil:
+		return false
+	case endedBy(ctx) != nil || *left > 0:
+		return true
+	}
+	r.log.Warn("secrets were not injected", "den", id, "err", err)
+	if !errors.Is(err, errNotSeen) { // else the secrets can be there
+		_ = r.store.SetRunningError(r.ctx, id, msgNotInjected+err.Error())
+	}
+	return false
+}
+
+// errNotSeen: injectMissing does not see that the container runs, but it can run soon.
+var errNotSeen = errors.New("Knoll does not see that the container runs")
+
+// injectMissing puts the secrets of den id into its container when it runs without them.
+func (r *Runner) injectMissing(ctx context.Context, be backend.Backend, id string) error {
 	rec, err := r.store.Get(ctx, id)
-	if err != nil || rec.State != model.StateRunning || len(rec.Secrets) == 0 || rec.ContainerID == "" {
-		return false, nil
+	if err != nil || len(rec.Secrets) == 0 || rec.ContainerID == "" {
+		return endedBy(ctx)
+	}
+	if rec.State == model.StateCreating {
+		return errNotSeen // the first start had no answer (firstStart), and the creation ends now
 	}
 	c, err := inspect(ctx, be, rec.ContainerID)
-	if err != nil || !c.Running {
-		return false, nil
+	switch {
+	case errors.Is(err, backend.ErrNotFound):
+		return endedBy(ctx)
+	case err != nil:
+		return fmt.Errorf("%w: %w", errNotSeen, err)
+	case !c.Running && rec.State == model.StateError && r.denLock(id).startOpen() == nil:
+		return errNotSeen // a start call without an answer can still start it, and no list tells it in this state
+	case !c.Running:
+		return endedBy(ctx)
 	}
 	if secretsInPlace(ctx, be, rec) {
-		return false, nil
+		return nil
 	}
 	vals, err := r.resolveSecrets(ctx, rec)
 	defer wipeSecrets(vals)
@@ -473,13 +562,13 @@ func (r *Runner) reinjectOnce(ctx context.Context, be backend.Backend, id string
 		err = r.injectSecrets(ctx, be, rec, vals)
 	}
 	if err != nil {
-		return true, err
+		return err
 	}
 	if strings.HasPrefix(rec.Error, msgNotInjected) {
 		_ = r.store.SetRunningError(ctx, id, "")
 	}
 	r.log.Info("secrets injected again", "den", id, "secrets", len(vals))
-	return false, nil
+	return nil
 }
 
 // engineBack puts the secrets back into the dens of an engine that answers again after it was down or another one was

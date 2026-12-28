@@ -380,23 +380,40 @@ func (r *Runner) sweepSecretFiles(ctx context.Context, be backend.Backend, rec s
 // engine start. Stopped dens wait for their next start.
 func (r *Runner) scheduleSecretSweep(be backend.Backend, recs []store.Record) {
 	for _, rec := range recs {
-		if rec.State != model.StateRunning || rec.ContainerID == "" {
-			continue
+		if rec.State == model.StateRunning && rec.ContainerID != "" {
+			r.sweepSecretsSoon(be, rec)
 		}
-		done, ok := r.track()
-		if !ok {
-			return
-		}
-		go func() {
-			defer done()
-			if files, err := r.store.SecretFiles(r.ctx, rec.ID); err != nil || len(files) == 0 {
-				return // most dens: no reason to hold up a delete or a move
-			}
-			unlock := r.lockQuiet(rec.ID)
-			defer unlock()
-			ctx, cancel := r.whileAnswers(r.ctx, be)
-			defer cancel()
-			r.sweepSecretFiles(ctx, be, rec, false)
-		}()
 	}
+}
+
+// sweepSecretsSoon deletes the due secret files of a den in the background. A stop or a delete ends this, but it can fail
+// or go away: then the work starts again after it.
+func (r *Runner) sweepSecretsSoon(be backend.Backend, rec store.Record) {
+	done, ok := r.track()
+	if !ok {
+		return
+	}
+	go func() {
+		defer done()
+		for r.sweepSecretsOnce(be, rec) {
+		}
+	}()
+}
+
+// sweepSecretsOnce reports whether a stop or a delete ended it.
+func (r *Runner) sweepSecretsOnce(be backend.Backend, rec store.Record) (ended bool) {
+	if files, err := r.store.SecretFiles(r.ctx, rec.ID); err != nil || len(files) == 0 {
+		return false // most dens: no reason to hold up a delete or a move
+	}
+	unlock, err := r.lockQuiet(r.ctx, rec.ID)
+	if err != nil {
+		return false
+	}
+	defer unlock()
+	ctx, cancel := r.whileAnswers(r.ctx, be)
+	defer cancel()
+	ctx, end := r.denLock(rec.ID).untilStop(ctx)
+	defer end()
+	r.sweepSecretFiles(ctx, be, rec, false)
+	return endedBy(ctx) != nil
 }

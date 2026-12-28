@@ -40,6 +40,9 @@ type Record struct {
 	// container; "" for a den of Knoll 0.3.1. The runner also saves words for a den without
 	// a container and for an engine without an identity (internal/runner/home.go).
 	HomeEngine string
+	// RestartFrom is not "" while a restart of a den with DeleteOnStop did not end: nothing deletes the den because of its
+	// setting then. It names the start of the container that the restart ends (internal/runner/deleteonstop.go).
+	RestartFrom string
 }
 
 // Store is safe for concurrent use.
@@ -76,7 +79,8 @@ CREATE TABLE IF NOT EXISTS dens (
 	container_image TEXT NOT NULL DEFAULT '',
 	delete_on_stop INTEGER NOT NULL DEFAULT 0,
 	home_engine  TEXT NOT NULL DEFAULT '',
-	link_removed INTEGER NOT NULL DEFAULT 0
+	link_removed INTEGER NOT NULL DEFAULT 0,
+	restart_from TEXT NOT NULL DEFAULT ''
 );`
 
 const addLinkColumn = `ALTER TABLE dens ADD COLUMN link_id TEXT NOT NULL DEFAULT ''`
@@ -94,6 +98,7 @@ var migrations = []struct{ column, ddl string }{
 	{"home_engine", `ALTER TABLE dens ADD COLUMN home_engine TEXT NOT NULL DEFAULT ''`},
 	// A build before the release had the table removed_links. It named no den, so it is no proof for one.
 	{"link_removed", `ALTER TABLE dens ADD COLUMN link_removed INTEGER NOT NULL DEFAULT 0; DROP TABLE IF EXISTS removed_links`},
+	{"restart_from", `ALTER TABLE dens ADD COLUMN restart_from TEXT NOT NULL DEFAULT ''`},
 }
 
 // Open opens or creates the database at path.
@@ -104,7 +109,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + engineEndpointSchema + forgottenSchema); err != nil {
+	if _, err := db.Exec(schema + portSchema + recordingSchema + secretFileSchema + metricSchema + entranceSchema + cloneSchema + engineEndpointSchema + forgottenSchema + lateSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
@@ -142,13 +147,13 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
-	return nil
+	return addDeleted(db)
 }
 
-// columns ends with last_active_at: Update leaves it out. link_removed is not here: only removedlinks.go writes it.
+// columns are the columns of a Record. link_removed is not here: only removedlinks.go writes it.
 const columns = `id, name, kind, runtime, image, managed, state, error, cpus, memory_mb, display_w, display_h,
 	vnc_password, created_at, labels, env, container_id, engine, link_id, secrets, secrets_grant, secrets_by, container_image, delete_on_stop,
-	home_engine, last_active_at`
+	home_engine, last_active_at, restart_from`
 
 // execer is *sql.DB or *sql.Tx.
 type execer interface {
@@ -165,48 +170,21 @@ func insert(ctx context.Context, ex execer, r Record) error {
 	if err != nil {
 		return err
 	}
-	_, err = ex.ExecContext(ctx, `INSERT INTO dens (`+columns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+	_, err = ex.ExecContext(ctx, `INSERT INTO dens (`+columns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
 	if err != nil && isUnique(err, "dens.name") {
 		return fmt.Errorf("%w: %s", ErrNameTaken, r.Name)
 	}
 	return err
 }
 
-// Update replaces every field of an existing den except last_active_at:
-// only Insert and Touch write that, so an Update with an older copy of the
-// record never moves it back.
-func (s *Store) Update(ctx context.Context, r Record) error {
-	args, err := values(r)
-	if err != nil {
-		return err
-	}
-	args = args[:len(args)-1] // last_active_at
-	res, err := s.db.ExecContext(ctx, `UPDATE dens SET id=?, name=?, kind=?, runtime=?, image=?, managed=?, state=?, error=?,
-		cpus=?, memory_mb=?, display_w=?, display_h=?, vnc_password=?, created_at=?, labels=?, env=?, container_id=?, engine=?, link_id=?,
-		secrets=?, secrets_grant=?, secrets_by=?, container_image=?, delete_on_stop=?, home_engine=?
-		WHERE id=?`, append(args, r.ID)...)
-	if err != nil {
-		if isUnique(err, "dens.name") {
-			return fmt.Errorf("%w: %s", ErrNameTaken, r.Name)
-		}
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: %s", ErrNotFound, r.ID)
-	}
-	return nil
+// SetCreated changes only what the creation of a den finds out: its container, the image of the container, and Managed.
+func (s *Store) SetCreated(ctx context.Context, r Record) error {
+	return s.setOne(ctx, r.ID, `UPDATE dens SET container_id=?, container_image=?, managed=? WHERE id=?`, r.ContainerID, r.ContainerImage, r.Managed, r.ID)
 }
 
 // SetState changes only the state and error of a den.
 func (s *Store) SetState(ctx context.Context, id string, state model.DenState, msg string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE dens SET state=?, error=? WHERE id=?`, string(state), msg, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
-	}
-	return nil
+	return s.setOne(ctx, id, `UPDATE dens SET state=?, error=? WHERE id=?`, string(state), msg, id)
 }
 
 // SetRunningError changes only the error of a den, and only while its state is running. For work that does not
@@ -217,7 +195,7 @@ func (s *Store) SetRunningError(ctx context.Context, id, msg string) error {
 }
 
 // SetContainer changes only the container, the state and the error of a den. The engine sync uses it: it
-// holds no lock of the den, so a full Update with its older copy could undo another change.
+// holds no lock of the den, so a write of its full older copy could undo another change.
 func (s *Store) SetContainer(ctx context.Context, id, containerID string, state model.DenState, msg string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE dens SET container_id=?, state=?, error=? WHERE id=?`, containerID, string(state), msg, id)
 	return err
@@ -229,9 +207,32 @@ func (s *Store) SetHomeEngine(ctx context.Context, id, identity string) error {
 	return err
 }
 
-// Touch sets the last use of a den.
-func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE dens SET last_active_at=? WHERE id=?`, at.UTC().Format(time.RFC3339Nano), id)
+// SetDeleteOnStop changes delete_on_stop of a den, and ends the mark of a restart (Record.RestartFrom). A call that turns
+// on what is on keeps the mark. It needs no lock of the den: each other write changes other columns.
+func (s *Store) SetDeleteOnStop(ctx context.Context, id string, on bool) error {
+	return s.setOne(ctx, id, `UPDATE dens SET restart_from=CASE WHEN ?1 AND delete_on_stop THEN restart_from ELSE '' END, delete_on_stop=?1 WHERE id=?2`, on, id)
+}
+
+// SetRestartFrom changes only Record.RestartFrom of a den.
+func (s *Store) SetRestartFrom(ctx context.Context, id, from string) error {
+	return s.setOne(ctx, id, `UPDATE dens SET restart_from=? WHERE id=?`, from, id)
+}
+
+// SetSecrets changes only the attached secrets of a den, with their grant and the user who attached them.
+func (s *Store) SetSecrets(ctx context.Context, id string, refs []model.SecretRef, grant, by string) error {
+	if refs == nil {
+		refs = []model.SecretRef{}
+	}
+	data, err := json.Marshal(refs)
+	if err != nil {
+		return err
+	}
+	return s.setOne(ctx, id, `UPDATE dens SET secrets=?, secrets_grant=?, secrets_by=? WHERE id=?`, string(data), grant, by, id)
+}
+
+// setOne runs an UPDATE of den id. It returns ErrNotFound when there is no such den.
+func (s *Store) setOne(ctx context.Context, id, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -239,6 +240,11 @@ func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	return nil
+}
+
+// Touch sets the last use of a den.
+func (s *Store) Touch(ctx context.Context, id string, at time.Time) error {
+	return s.setOne(ctx, id, `UPDATE dens SET last_active_at=? WHERE id=?`, at.UTC().Format(time.RFC3339Nano), id)
 }
 
 // AssignFirstLink gives every den in the database at path to linkID, in the first migration of a node to node
@@ -388,7 +394,7 @@ func values(r Record) ([]any, error) {
 	return []any{r.ID, r.Name, string(r.Kind), r.Isolation, r.Image, r.Managed, string(r.State), r.Error,
 		r.Resources.CPUs, r.Resources.MemoryMB, w, h, r.VNCPassword, r.CreatedAt.UTC().Format(time.RFC3339Nano),
 		string(labels), string(env), r.ContainerID, nonEmpty(r.Engine, model.EngineDocker), r.LinkID,
-		string(secrets), r.SecretsGrant, r.SecretsBy, r.ContainerImage, r.DeleteOnStop, r.HomeEngine, formatTime(r.LastActiveAt)}, nil
+		string(secrets), r.SecretsGrant, r.SecretsBy, r.ContainerImage, r.DeleteOnStop, r.HomeEngine, formatTime(r.LastActiveAt), r.RestartFrom}, nil
 }
 
 func scan(rows *sql.Rows) ([]Record, error) {
@@ -400,7 +406,7 @@ func scan(rows *sql.Rows) ([]Record, error) {
 		var w, h int
 		if err := rows.Scan(&r.ID, &r.Name, &kind, &r.Isolation, &r.Image, &r.Managed, &state, &r.Error,
 			&r.Resources.CPUs, &r.Resources.MemoryMB, &w, &h, &r.VNCPassword, &created, &labels, &env, &r.ContainerID, &r.Engine, &r.LinkID,
-			&secrets, &r.SecretsGrant, &r.SecretsBy, &r.ContainerImage, &r.DeleteOnStop, &r.HomeEngine, &active); err != nil {
+			&secrets, &r.SecretsGrant, &r.SecretsBy, &r.ContainerImage, &r.DeleteOnStop, &r.HomeEngine, &active, &r.RestartFrom); err != nil {
 			return nil, err
 		}
 		r.Kind, r.State = model.DenKind(kind), model.DenState(state)

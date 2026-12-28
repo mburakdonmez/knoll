@@ -104,6 +104,8 @@ type Backend interface {
 	// LoadImage loads a "docker save" archive (plain or compressed) into the engine.
 	LoadImage(ctx context.Context, archive io.Reader, progress func(ImageProgress)) error
 
+	// Create makes a container that does not run. An error wraps ErrUnavailable, or ctx ended, when the engine did not
+	// answer the call: it can still make the container. Any other error is the refusal of the engine.
 	Create(ctx context.Context, spec Spec) (id string, err error)
 	Start(ctx context.Context, id string) error
 	Stop(ctx context.Context, id string, grace time.Duration) error

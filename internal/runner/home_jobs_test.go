@@ -241,7 +241,7 @@ func TestCleanupKeepsTheImagesOfItsEngine(t *testing.T) {
 	b := shellDen(t, r, "dev")
 	rec := stored(t, r, b.ID)
 	rec.Image = old
-	if err := r.store.Update(ctx, rec); err != nil {
+	if err := errors.Join(r.store.Delete(ctx, b.ID), r.store.Insert(ctx, rec)); err != nil {
 		t.Fatal(err)
 	}
 	// The job holds the connection to own. Then the user selects the other engine.
@@ -665,7 +665,7 @@ func TestTakeAccessAwayElsewhere(t *testing.T) {
 	one, two := model.SecretRef{Secret: "one", Env: "ONE"}, model.SecretRef{Secret: "two", Env: "TWO"}
 	rec := stored(t, r, db.ID)
 	rec.Secrets, rec.SecretsGrant, rec.SecretsBy = []model.SecretRef{one, two}, testGrant, testUser
-	if err := r.store.Update(ctx, rec); err != nil {
+	if err := r.store.SetSecrets(ctx, db.ID, rec.Secrets, testGrant, testUser); err != nil {
 		t.Fatal(err)
 	}
 	useEngine(t, r, socket, other)

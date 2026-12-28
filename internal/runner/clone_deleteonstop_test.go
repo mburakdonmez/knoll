@@ -183,9 +183,7 @@ func TestCloneJobRefusesStopCopyOfTemporarySource(t *testing.T) {
 		unlock()
 		t.Fatal(err)
 	}
-	rec, _ := r.store.Get(ctx, src.ID)
-	rec.DeleteOnStop = true
-	if err := r.store.Update(ctx, rec); err != nil {
+	if err := r.store.SetDeleteOnStop(ctx, src.ID, true); err != nil {
 		unlock()
 		t.Fatal(err)
 	}
@@ -247,7 +245,7 @@ func TestCloneBetweenNodesTemporary(t *testing.T) {
 	src := createEphemeral(t, a, "temp")
 	srcRec, _ := a.store.Get(ctx, src.ID)
 	srcRec.LinkID = "l1"
-	_ = a.store.Update(ctx, srcRec)
+	_ = a.store.MoveLink(ctx, "", "l1", []string{src.ID})
 	before := startedAt(fa, srcRec.ContainerID)
 
 	for i, want := range []bool{false, true} {

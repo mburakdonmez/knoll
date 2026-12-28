@@ -351,7 +351,10 @@ func (r *Runner) SetPort(ctx context.Context, id string, port int, protocol stri
 	if err := r.notSnapshotting(rec.ID, true); err != nil {
 		return model.Port{}, err
 	}
-	unlock := r.lock(rec.ID)
+	unlock, err := r.lockFor(ctx, rec.ID)
+	if err != nil {
+		return model.Port{}, err
+	}
 	defer unlock()
 	p, err := r.store.Port(ctx, rec.ID, port, protocol)
 	if disables := err == nil && req.Enabled != nil && !*req.Enabled; rec.EngineOther && !disables {
@@ -404,7 +407,10 @@ func (r *Runner) DeletePort(ctx context.Context, id string, port int, protocol s
 	if err := r.notSnapshotting(rec.ID, true); err != nil {
 		return err
 	}
-	unlock := r.lock(rec.ID)
+	unlock, err := r.lockFor(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	if err := r.store.DeletePort(ctx, rec.ID, port, protocol); err != nil {
 		if errors.Is(err, store.ErrPortNotFound) {

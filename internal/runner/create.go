@@ -250,7 +250,20 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 	}
 	v.rec.Engine, v.rec.HomeEngine = engine, homeNone
 	setLink(ctx, &v.rec)
+	pctx, cancel := context.WithCancel(r.ctx)
+	op := &createOp{cancel: cancel, done: make(chan struct{})}
+	ended := func() {
+		cancel()
+		r.mu.Lock()
+		delete(r.creating, v.rec.ID)
+		r.mu.Unlock()
+		close(op.done)
+	}
+	r.mu.Lock()
+	r.creating[v.rec.ID] = op // before the insert: each delete that sees the record ends the creation
+	r.mu.Unlock()
 	if err := r.cfg.LinkGate.Insert(v.rec.LinkID, func() error { return r.store.Insert(ctx, v.rec) }); err != nil {
+		ended()
 		if errors.Is(err, store.ErrNameTaken) {
 			return model.Den{}, conflict("a den named %q exists on this node", v.rec.Name)
 		}
@@ -261,20 +274,11 @@ func (r *Runner) Create(ctx context.Context, req model.CreateDenRequest) (model.
 	}
 	v.rec.Activity = r.act.Mode(v.rec.ID)
 	r.touch(v.rec.ID)
-	pctx, cancel := context.WithCancel(r.ctx)
-	op := &createOp{cancel: cancel, done: make(chan struct{})}
-	r.mu.Lock()
-	r.creating[v.rec.ID] = op
-	r.mu.Unlock()
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		defer close(op.done)
-		defer cancel()
+		defer ended()
 		r.provision(pctx, be, v.rec)
-		r.mu.Lock()
-		delete(r.creating, v.rec.ID)
-		r.mu.Unlock()
 	}()
 	r.log.Info("creating den", "den", v.rec.ID, "name", v.rec.Name, "kind", v.rec.Kind, "engine", engine, "isolation", v.rec.Isolation, "image", v.rec.Image)
 	return v.rec.Den, nil
@@ -319,7 +323,7 @@ func (r *Runner) provision(ctx context.Context, be backend.Backend, rec store.Re
 		r.logProvision(rec, err, "")
 		if rec.DeleteOnStop {
 			// It never ran: delete it. Get tells why for goneKeep.
-			_ = r.deleteStopped(r.ctx, be, rec, "its creation failed: "+err.Error(), true)
+			_, _ = r.deleteStopped(r.ctx, be, rec, "its creation failed: "+err.Error(), true)
 		}
 		return
 	}
@@ -349,12 +353,7 @@ func (r *Runner) provisionSteps(ctx context.Context, be backend.Backend, rec *st
 	if err := r.createContainer(ctx, be, rec, r.containerSpec(*rec)); err != nil {
 		return err
 	}
-	if err := r.startWithSecrets(ctx, be, *rec, func() error {
-		if err := be.Start(ctx, rec.ContainerID); err != nil {
-			return fmt.Errorf("start container: %w", err)
-		}
-		return nil
-	}); err != nil {
+	if err := r.firstStart(ctx, be, *rec); err != nil {
 		return err
 	}
 	if err := r.waitReady(ctx, be, *rec); err != nil {
@@ -362,9 +361,35 @@ func (r *Runner) provisionSteps(ctx context.Context, be backend.Backend, rec *st
 	}
 	if !rec.Managed && hasKnollUser(ctx, be, rec.ContainerID) {
 		rec.Managed = true
-		return r.store.Update(ctx, *rec)
+		return r.store.SetCreated(ctx, *rec)
 	}
 	return nil
+}
+
+// firstStart starts the container of a new den with the secrets that the den has now. A change of them waits for the
+// injection (SetSecrets takes the lock), and then it counts for the next start.
+func (r *Runner) firstStart(ctx context.Context, be backend.Backend, rec store.Record) error {
+	unlock, err := r.lockQuiet(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	now, err := r.store.Get(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	rec.Secrets, rec.SecretsGrant, rec.SecretsBy = now.Secrets, now.SecretsGrant, now.SecretsBy
+	err = r.startWithSecrets(ctx, be, rec, func() error {
+		if err := be.Start(ctx, rec.ContainerID); err != nil {
+			return fmt.Errorf("start container: %w", err)
+		}
+		return nil
+	})
+	var ie *injectError
+	if errors.Is(err, backend.ErrUnavailable) || errors.As(err, &ie) && !didNotStart(err) {
+		r.reinjectSoon(be, rec) // no answer: the container can run without its secrets
+	}
+	return err
 }
 
 // hasKnollUser reports whether a custom image follows the image contract
@@ -456,7 +481,7 @@ func (r *Runner) untilReady(ctx context.Context, be backend.Backend, rec store.R
 			return fmt.Errorf("inspect container: %w", err)
 		}
 		if !c.Running {
-			return fmt.Errorf("container exited (code %d)%s", c.ExitCode, r.logTail(be, rec.ContainerID))
+			return &notStartedError{fmt.Errorf("container exited (code %d)%s", c.ExitCode, r.logTail(be, rec.ContainerID))}
 		}
 		if rec.Kind == model.KindDesktop {
 			lastErr = probeRFB(ctx, be, rec.ContainerID)
@@ -472,7 +497,7 @@ func (r *Runner) untilReady(ctx context.Context, be backend.Backend, rec store.R
 		select {
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return fmt.Errorf("not ready after %s: %v%s", timeout, lastErr, r.logTail(be, rec.ContainerID))
+				return &notStartedError{fmt.Errorf("not ready after %s: %v%s", timeout, lastErr, r.logTail(be, rec.ContainerID))}
 			}
 			return ctx.Err()
 		case <-time.After(300 * time.Millisecond):

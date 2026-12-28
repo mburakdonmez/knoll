@@ -240,9 +240,17 @@ func (r *Runner) recoverBackend(ctx context.Context, d *cloneData, engine, home,
 	return be, err
 }
 
-// restartSource starts a source that an interrupted clone stopped.
+// restartSource starts a source that an interrupted clone stopped. A stop or a delete ends it, and then nothing starts the
+// source again: the word of the user counts.
 func (r *Runner) restartSource(ctx context.Context, be backend.Backend, id string) error {
-	unlock := r.lock(id)
+	early, end := r.denLock(id).untilStop(ctx)
+	unlock, err := r.lockFor(early, id)
+	end()
+	if isEnded(err) {
+		return err
+	} else if err != nil {
+		return errors.Join(errSourceWaits, err)
+	}
 	defer unlock()
 	rec, err := r.store.Get(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -286,7 +294,7 @@ func (r *Runner) removePartialClone(ctx context.Context, be backend.Backend, id 
 			return fmt.Errorf("remove the clone container: %w", err)
 		}
 	}
-	if err := be.RemoveVolumes(ctx, map[string]string{backend.LabelNode: r.nodeID, backend.LabelDen: id}); err != nil {
+	if err := be.RemoveVolumes(ctx, r.volumeLabels(id)); err != nil {
 		return err
 	}
 	rec, err := r.store.Get(ctx, id)
@@ -298,7 +306,7 @@ func (r *Runner) removePartialClone(ctx context.Context, be backend.Backend, id 
 	if rec.ContainerImage != "" {
 		removeImage(ctx, r, be, rec.ContainerImage)
 	}
-	if err := r.store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := r.deleteRecord(ctx, rec, len(conts) > 0); err != nil {
 		return err
 	}
 	r.entrancesDenDeleted(id)

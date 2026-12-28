@@ -167,7 +167,7 @@ func (c *Client) RestartDen(ctx context.Context, node, id string) (*model.Den, e
 }
 
 // SetDeleteOnStop turns "delete when stopped" of a den on or off (PATCH
-// of the den). On needs a running den. Node feature delete_on_stop.
+// of the den). On needs a running den, off only its container. Node feature delete_on_stop.
 func (c *Client) SetDeleteOnStop(ctx context.Context, node, id string, on bool) (*model.Den, error) {
 	if err := c.needsNodeFeature(ctx, node, model.FeatureDeleteOnStop, "Delete when stopped"); err != nil {
 		return nil, err

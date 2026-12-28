@@ -169,7 +169,7 @@ func (r *Runner) prepareIn(ctx context.Context, link string, m model.CloneManife
 	if forgotten, err := r.store.Forgotten(ctx, m.CloneID); err != nil {
 		return model.Den{}, nil, err
 	} else if forgotten {
-		return model.Den{}, nil, conflict("the id %s is the id of a den that was removed from Knoll only, and can come back", m.CloneID)
+		return model.Den{}, nil, conflict("the id %s is the id of a den that this node removed or deleted, and its container can still come", m.CloneID)
 	}
 	if r.act.Known(m.CloneID) {
 		return model.Den{}, nil, conflict("the id %s is the id of a deleted den whose activity log this node keeps", m.CloneID)

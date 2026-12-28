@@ -47,7 +47,7 @@ func TestContainerImageColumnAndMigration(t *testing.T) {
 		t.Fatalf("old rows run their image, got container image %q", r.ContainerImage)
 	}
 	r.ContainerImage = "knoll-clone/aaaaaaaaaaaa:0123456789ab"
-	if err := s.Update(ctx, r); err != nil {
+	if err := s.SetCreated(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ = s.Get(ctx, r.ID); r.ContainerImage != "knoll-clone/aaaaaaaaaaaa:0123456789ab" {

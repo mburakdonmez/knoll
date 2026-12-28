@@ -81,11 +81,6 @@ func TestNamesAreUnique(t *testing.T) {
 	if err := s.Insert(ctx, sample("bbbbbbbbbbbb", "two")); err != nil {
 		t.Fatal(err)
 	}
-	two, _ := s.Get(ctx, "bbbbbbbbbbbb")
-	two.Name = "one"
-	if err := s.Update(ctx, two); !errors.Is(err, ErrNameTaken) {
-		t.Fatalf("rename to taken name: want ErrNameTaken, got %v", err)
-	}
 	if ok, _ := s.NameExists(ctx, "two"); !ok {
 		t.Fatal("two should exist")
 	}
@@ -163,7 +158,7 @@ func TestStateUpdateListDelete(t *testing.T) {
 	if _, err := s.Get(ctx, first.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("get after delete: %v", err)
 	}
-	if err := s.Update(ctx, first); !errors.Is(err, ErrNotFound) {
+	if err := s.SetState(ctx, first.ID, first.State, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update after delete: %v", err)
 	}
 }
@@ -236,13 +231,6 @@ func TestMigratesOldDatabase(t *testing.T) {
 	if r.LastActiveAt != nil {
 		t.Fatalf("old rows have no last use, got %v", r.LastActiveAt)
 	}
-	r.Engine = model.EngineBuiltin
-	if err := s.Update(context.Background(), r); err != nil {
-		t.Fatal(err)
-	}
-	if r, _ = s.Get(context.Background(), r.ID); r.Engine != model.EngineBuiltin {
-		t.Fatalf("engine not stored: %q", r.Engine)
-	}
 	if r.LinkID != "l1" || r.Labels["knoll.link"] != "l1" {
 		t.Fatalf("link not stored: %q %v", r.LinkID, r.Labels)
 	}
@@ -251,7 +239,7 @@ func TestMigratesOldDatabase(t *testing.T) {
 	}
 }
 
-func TestTouchSetsLastActiveAtAndUpdateKeepsIt(t *testing.T) {
+func TestTouchSetsLastActiveAtAndOtherWritesKeepIt(t *testing.T) {
 	s, path := openTemp(t)
 	ctx := context.Background()
 	rec := sample("aaaaaaaaaaaa", "one")
@@ -265,9 +253,7 @@ func TestTouchSetsLastActiveAtAndUpdateKeepsIt(t *testing.T) {
 	if err := s.Touch(ctx, rec.ID, at); err != nil {
 		t.Fatal(err)
 	}
-	// An Update with the copy read before the Touch must not move it back.
-	rec.State = model.StateRunning
-	if err := s.Update(ctx, rec); err != nil {
+	if err := s.SetState(ctx, rec.ID, model.StateRunning, ""); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -313,11 +299,7 @@ func TestLinkUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("removed with one den", LinkUse{"l1", l1, l1[:1]}, LinkUse{"l2", l2, nil})
-	r, err := s.Get(ctx, "aaaaaaaaaaaa")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Update(ctx, r); err != nil {
+	if err := s.SetState(ctx, "aaaaaaaaaaaa", model.StateStopped, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MarkRemoved(ctx, "l1", l1[1:]); err != nil {

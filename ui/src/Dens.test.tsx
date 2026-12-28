@@ -297,8 +297,29 @@ describe('row actions', () => {
     expect(screen.queryByRole('button', { name: 'Start dev' })).toBeNull()
     expect(calls.some((c) => c.method === 'POST' && c.path === `${B}/aaaaaaaaaaaa/start`)).toBe(true)
     act(() => release())
-    expect(await screen.findByRole('button', { name: 'Stop dev' })).toBeTruthy()
-    expect(screen.queryByText('Starting')).toBeNull()
+    await waitFor(() => expect(screen.queryByText('Starting')).toBeNull())
+    expect(screen.getByRole('button', { name: 'Stop dev' })).toBeTruthy()
+  })
+
+  it('stops a den while it starts, without the error of the start', async () => {
+    let answer!: (r: Response) => void
+    const started = new Promise<Response>((done) => (answer = done))
+    const calls = app('/dens', {
+      'GET /api/v1/dens': () => json(200, list(den('aaaaaaaaaaaa', 'dev', { state: 'stopped' }))),
+      [`POST ${B}/aaaaaaaaaaaa/start`]: () => started,
+      [`POST ${B}/aaaaaaaaaaaa/stop`]: () => {
+        answer(json(409, { error: { code: 'conflict', message: 'The start of den dev ended, because a stop came' } }))
+        return json(200, den('aaaaaaaaaaaa', 'dev', { state: 'stopped' }))
+      },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Start dev' }))
+    expect(await screen.findByText('Starting')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Delete dev' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop dev' }))
+    expect(await screen.findByRole('button', { name: 'Start dev' })).toBeTruthy()
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual([`${B}/aaaaaaaaaaaa/start`, `${B}/aaaaaaaaaaaa/stop`])
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText('Stopping')).toBeNull()
   })
 
   it('stops a running den, and a failed stop shows the error and the button again', async () => {
