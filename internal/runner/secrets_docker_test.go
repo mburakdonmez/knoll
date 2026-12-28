@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -8,6 +9,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,23 +27,30 @@ import (
 
 // TestSecretsDocker injects into real containers with and without the tmpfs. Skips with -short or
 // without Docker. Env: KNOLL_TEST_SECRETS_IMAGE (default ubuntu:24.04), KNOLL_TEST_RUNTIME.
+// KNOLL_TEST_SECRETS_IMAGE=machine is for the Ubuntu runner of the CI: the test makes the image from the programs of the
+// machine and downloads nothing. It then fails without Docker.
 func TestSecretsDocker(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short")
 	}
+	image := os.Getenv("KNOLL_TEST_SECRETS_IMAGE")
+	noDocker := t.Skipf
+	if image == machineImage {
+		noDocker = t.Fatalf
+	}
 	host, _ := docker.ResolveHost()
 	be, err := docker.New(host)
 	if err != nil {
-		t.Skipf("no Docker client: %v", err)
+		noDocker("no Docker client: %v", err)
 	}
 	defer be.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	ictx, icancel := context.WithTimeout(ctx, 5*time.Second)
-	_, err = be.Info(ictx)
+	info, err := be.Info(ictx)
 	icancel()
 	if err != nil {
-		t.Skipf("no Docker engine: %v", err)
+		noDocker("no Docker engine: %v", err)
 	}
 	opts := []client.Opt{client.FromEnv}
 	if host != "" {
@@ -49,17 +61,102 @@ func TestSecretsDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cli.Close()
-	image := os.Getenv("KNOLL_TEST_SECRETS_IMAGE")
-	if image == "" {
-		image = "ubuntu:24.04"
-	}
-	if ok, _ := be.ImageExists(ctx, image); !ok {
-		if err := be.PullImage(ctx, image, nil); err != nil {
-			t.Fatal(err)
+	if image == machineImage {
+		system, _ := os.ReadFile("/etc/os-release")
+		if !strings.Contains("\n"+string(system), "\nID=ubuntu\n") || info.OS != "linux" || info.Arch != runtime.GOARCH {
+			t.Fatalf("KNOLL_TEST_SECRETS_IMAGE=%s needs Ubuntu and a Linux engine with the same processor type. This machine is %s/%s and the engine is %s/%s. Use an image, for example ubuntu:24.04.",
+				machineImage, runtime.GOOS, runtime.GOARCH, info.OS, info.Arch)
+		}
+		image = "knoll-secrets-it:" + strings.ToLower(rand.Text()[:8])
+		// Before the import: the engine can make the image although its answer does not come.
+		defer cli.ImageRemove(context.Background(), image, client.ImageRemoveOptions{Force: true})
+		importMachineImage(ctx, t, cli, image)
+	} else {
+		if image == "" {
+			image = "ubuntu:24.04"
+		}
+		if ok, _ := be.ImageExists(ctx, image); !ok {
+			if err := be.PullImage(ctx, image, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	t.Run("tmpfs", func(t *testing.T) { testSecretsDocker(ctx, t, be, cli, image, true) })
 	t.Run("shm", func(t *testing.T) { testSecretsDocker(ctx, t, be, cli, image, false) })
+}
+
+// machineImage is the value of KNOLL_TEST_SECRETS_IMAGE for an image from the programs of the machine.
+const machineImage = "machine"
+
+// machineFiles are the files of that image that do not come from the machine. The profile reads profile.d as the one of
+// Ubuntu does. As in ubuntu:24.04, the user 1000 is ubuntu: a file that belongs to a fixed 1000 is not a file of knoll.
+var machineFiles = map[string]string{
+	"/etc/passwd": "root:x:0:0:root:/root:/bin/sh\nubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n" +
+		"knoll:x:1001:1001::/home/knoll:/bin/bash\n",
+	"/etc/group":       "root:x:0:\nubuntu:x:1000:\nknoll:x:1001:\n",
+	"/etc/bash.bashrc": "# bash.bashrc of the test\n",
+	"/etc/profile":     "for i in /etc/profile.d/*.sh; do\n  if [ -r \"$i\" ]; then . \"$i\"; fi\ndone\nunset i\n",
+}
+
+var lddPath = regexp.MustCompile(`(/\S+) \(0x`)
+
+// importMachineImage makes the image ref with a shell, the programs that the test needs, and their libraries.
+func importMachineImage(ctx context.Context, t *testing.T, cli *client.Client, ref string) {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	added := map[string]bool{"/": true}
+	var add func(p string, h tar.Header, data []byte)
+	add = func(p string, h tar.Header, data []byte) {
+		if added[p] {
+			return
+		}
+		added[p] = true
+		add(path.Dir(p), tar.Header{Typeflag: tar.TypeDir, Mode: 0o755}, nil)
+		h.Name, h.Size = strings.TrimPrefix(p, "/"), int64(len(data))
+		if err := tw.WriteHeader(&h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	program := func(p, from string) {
+		data, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(p, tar.Header{Typeflag: tar.TypeReg, Mode: 0o755}, data)
+	}
+	for _, name := range strings.Fields("sh bash cat chmod chown grep id ln ls mkdir mv readlink rm sleep stat timeout") {
+		from, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		program("/bin/"+name, from)
+		out, err := exec.CommandContext(ctx, "ldd", from).CombinedOutput()
+		if err != nil {
+			t.Fatalf("ldd %s: %v: %s", from, err, out)
+		}
+		for _, m := range lddPath.FindAllStringSubmatch(string(out), -1) {
+			program(m[1], m[1])
+		}
+	}
+	for p, data := range machineFiles {
+		add(p, tar.Header{Typeflag: tar.TypeReg, Mode: 0o644}, []byte(data))
+	}
+	add("/home/knoll", tar.Header{Typeflag: tar.TypeDir, Mode: 0o750, Uid: 1001, Gid: 1001}, nil)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := cli.ImageImport(ctx, client.ImageImportSource{Source: &buf, SourceName: "-"}, ref, client.ImageImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Close()
+	if out, err := io.ReadAll(resp); err != nil || bytes.Contains(out, []byte(`"error"`)) {
+		t.Fatalf("import of the image: %v: %s", err, out)
+	}
 }
 
 func testSecretsDocker(ctx context.Context, t *testing.T, be backend.Backend, cli *client.Client, image string, tmpfs bool) {
