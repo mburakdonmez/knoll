@@ -40,6 +40,7 @@ type fakeMac struct {
 	broken   map[string]bool // "app" or "service" does not start its server
 	refuse   int             // launchd refuses so many bootstraps
 	bootout  func()          // the end of the service
+	stopErr  error           // of bootout: launchd keeps the service
 	noNode   string          // the server of "app" or "service" has no node
 
 	mu     sync.Mutex
@@ -111,6 +112,10 @@ func (f *fakeMac) run(_ context.Context, program string, args ...string) (string
 		}
 	case cmd == "launchctl bootout gui/501/"+launchd.Label:
 		f.note("bootout")
+		if f.stopErr != nil {
+			f.bootout()
+			return "", f.stopErr
+		}
 		if off := false; !f.setLoaded(&off) {
 			return "", errors.New("launchctl: exit status 3: No such process")
 		}
@@ -173,6 +178,9 @@ func (f *fakeMac) running() string { f.mu.Lock(); defer f.mu.Unlock(); return f.
 // start is a server of who. As the real one, it locks the home and writes its address into config.json.
 func (f *fakeMac) start(who string) {
 	if f.broken[who] {
+		if who == "app" { // it is open and shows its error
+			f.t.Cleanup(f.openApp())
+		}
 		return
 	}
 	unlock, err := configfile.TryLock(server.LockPath(f.m.home))
@@ -412,8 +420,14 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 		f := newFakeMac(t)
 		f.start("service")
 		f.broken["app"], f.m.answerWait = true, 200*time.Millisecond
-		if err := f.m.toApp(t.Context()); err == nil || !strings.Contains(err.Error(), "the service runs again") || !strings.Contains(err.Error(), "If Knoll is open, quit it") {
+		begin := time.Now()
+		err := f.m.toApp(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "the service runs again") || !strings.Contains(err.Error(), "If Knoll is open, quit it") ||
+			!strings.Contains(err.Error(), filepath.Join(f.m.home, "logs", "desktop.log")) {
 			t.Fatalf("error %v", err)
+		}
+		if took := time.Since(begin); took >= f.m.stopWait {
+			t.Errorf("the way back took %s: it waits for an app that has no server", took)
 		}
 		f.check("service", "bootout open bootstrap", true)
 		if fc, raw := f.file(); raw["relay_host"] != nil || raw["start_at_login"] != nil || fc.Signup != "invite" || fc.NodeName != "studio" {
@@ -433,6 +447,34 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 		if f.pid != 2 {
 			t.Errorf("the process %d answers, want a new one", f.pid)
 		}
+	})
+	for _, name := range []string{"bootout fails", "Ctrl-C during bootout"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeMac(t)
+			f.start("service")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.stopErr, f.bootout = errors.New("launchctl: exit status 1"), func() {}
+			if name != "bootout fails" {
+				f.bootout = cancel
+			}
+			if err := f.m.toApp(ctx); err == nil || !strings.Contains(err.Error(), "the service still runs (process 1)") {
+				t.Fatalf("error %v", err)
+			}
+			f.check("service", "bootout", true)
+			if fc, raw := f.file(); raw["relay_host"] != nil || raw["start_at_login"] != nil || fc.Signup != "invite" {
+				t.Errorf("config.json = %+v, want the old one", fc)
+			}
+		})
+	}
+	t.Run("bootout gives an error, but the service ends", func(t *testing.T) {
+		f := newFakeMac(t)
+		f.start("service")
+		f.stopErr = errors.New("launchctl: exit status 36: Operation now in progress")
+		if err := f.m.toApp(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.check("app", "bootout open", false)
 	})
 	t.Run("the service does not end", func(t *testing.T) {
 		f := newFakeMac(t)
@@ -546,6 +588,17 @@ func TestMoveServerAfterAnInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.check("service", "bootstrap", true)
+}
+
+// The app has the server, and launchd starts the service again and again: it must not take the server during the move.
+func TestMoveServerToALoadedService(t *testing.T) {
+	f := newFakeMac(t)
+	f.start("app")
+	f.loaded, f.bootout = true, func() {}
+	if err := f.m.toService(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.check("service", "bootout quit bootstrap", true)
 }
 
 // An open app that does not run the server stops both directions before a change.

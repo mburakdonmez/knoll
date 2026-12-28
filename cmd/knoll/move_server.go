@@ -398,13 +398,22 @@ func (m *serverMove) startService(ctx context.Context, old int, cfg server.Confi
 	return a, err
 }
 
-// stopService turns the service off, also for the next login. The end of its server decides, not the error.
-func (m *serverMove) stopService(ctx context.Context) error {
-	if err := move(m.user.Plist(), m.user.OffPlist()); err != nil {
-		return err
-	}
+// bootout takes the service from launchd. The end of its server decides, not the error.
+func (m *serverMove) bootout(ctx context.Context) error {
 	_, err := m.user.Run(ctx, "/bin/launchctl", "bootout", m.user.Target())
 	return err
+}
+
+// stillRuns reports whether the process old of the service goes on after a bootout with the error stopErr. launchd can
+// also give an error for a process that ends slowly, so old must take connections for some seconds.
+func (m *serverMove) stillRuns(ctx context.Context, stopErr error, old int) bool {
+	ctx = context.WithoutCancel(ctx)
+	return stopErr != nil && old != 0 && m.wait(ctx, 10*m.poll, func() error {
+		if m.ofService(ctx, answer{pid: old}) && m.refused() != nil {
+			return stopErr
+		}
+		return nil
+	}) != nil
 }
 
 // move renames from to to. It does nothing when an interrupted command did it before.
@@ -519,13 +528,19 @@ func (m *serverMove) toApp(ctx context.Context) error {
 	if err := move(m.user.Plist(), m.user.OffPlist()); err != nil {
 		return oneLine(err, undo())
 	}
-	stopErr := m.stopService(ctx)
+	stopErr := m.bootout(ctx)
+	if m.stillRuns(ctx, stopErr, st.now.pid) {
+		say(m.out, "The move failed. Putting the options back.\n")
+		return fmt.Errorf("the move failed, and the service still runs (process %d): %w", st.now.pid,
+			oneLine(stopErr, undo(), move(m.user.OffPlist(), m.user.Plist())))
+	}
 	if err := m.waitEnd(ctx, false); err != nil {
 		return m.backToService(ctx, oneLine(err, stopErr), undo, st.now.pid, st.options.Config)
 	}
 	say(m.out, "The service is off. Its file is now %s.\n", m.user.OffPlist())
 	a, err := m.openApp(ctx, st.now.pid, st.options.Config)
 	if err != nil {
+		err = fmt.Errorf("%w, see the log of the app: %s", err, filepath.Join(m.home, "logs", "desktop.log"))
 		return m.backToService(ctx, err, undo, st.now.pid, st.options.Config)
 	}
 	say(m.out, "The app runs the server now (process %d).\n", a.pid)
@@ -536,10 +551,15 @@ func (m *serverMove) toApp(ctx context.Context) error {
 
 // backToService puts the service back after a move to the app failed with cause. old is the process of its server.
 func (m *serverMove) backToService(ctx context.Context, cause error, undo func() error, old int, cfg server.Config) error {
+	canceled := ctx.Err() != nil
 	ctx = context.WithoutCancel(ctx) // Ctrl-C must not leave this Mac without a server
 	say(m.out, "The move failed. Putting the service back.\n")
-	open, _ := locked(server.DesktopLockPath(m.home))
-	endErr := m.waitEnd(ctx, open)
+	var endErr error
+	// An app whose server did not start in time cannot get the order to quit. After a Ctrl-C, its server can still start.
+	if runs, _ := locked(server.LockPath(m.home)); runs || canceled {
+		open, _ := locked(server.DesktopLockPath(m.home))
+		endErr = m.waitEnd(ctx, open)
+	}
 	cause = oneLine(cause, undo())
 	if _, err := m.startService(ctx, old, cfg); err != nil {
 		return withHint(fmt.Errorf("the move failed (%w), and the service does not run again (%w)", cause, oneLine(err, endErr)),
@@ -578,8 +598,12 @@ func (m *serverMove) toService(ctx context.Context) error {
 	}
 
 	if st.now.pid != 0 {
+		var stopErr error
+		if m.user.Loaded(ctx) { // else the service takes the lock when the app quits, and the wait does not see the end
+			stopErr = m.bootout(ctx)
+		}
 		if err := m.waitEnd(ctx, true); err != nil {
-			return m.backToApp(ctx, err, st)
+			return m.backToApp(ctx, oneLine(err, stopErr), st)
 		}
 		say(m.out, "The app gave the server up.\n")
 	}
@@ -599,7 +623,7 @@ func (m *serverMove) toService(ctx context.Context) error {
 func (m *serverMove) backToApp(ctx context.Context, cause error, st state) error {
 	ctx = context.WithoutCancel(ctx)
 	say(m.out, "The move failed. Putting the app back.\n")
-	stopErr := m.stopService(ctx)
+	stopErr := cmp.Or(move(m.user.Plist(), m.user.OffPlist()), m.bootout(ctx))
 	endErr := m.waitEnd(ctx, false)
 	fc, err := server.ReadFileConfig(m.home)
 	if err == nil {
