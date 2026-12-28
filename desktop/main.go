@@ -197,6 +197,7 @@ func run() int {
 		JS:               bannerJS,
 		BackgroundColour: application.NewRGB(0xf7, 0xf4, 0xee),
 		Hidden:           d.hidden || d.background || waitLaunch,
+		Permissions:      windowPermissions(),
 	})
 	// macOS and Windows keep running in the tray when the window closes. Linux
 	// quits, because not every Linux desktop shows tray icons.

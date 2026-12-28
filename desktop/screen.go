@@ -59,6 +59,7 @@ func (d *desktop) screenWindowHandler() http.Handler {
 			URL:              launch.WindowURL(hub.Base(), hub.Token(), runtime.GOOS, req.Path),
 			JS:               banner,
 			BackgroundColour: application.NewRGB(0x0b, 0x09, 0x07),
+			Permissions:      windowPermissions(),
 		}).Show()
 		w.WriteHeader(http.StatusNoContent)
 	})
