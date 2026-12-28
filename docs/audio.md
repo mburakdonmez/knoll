@@ -44,7 +44,7 @@ If the device goes away, the sound uses the system default and the menu says so.
 | Firefox | Click one time anywhere on the page. If the device is not connected, Firefox opens its list then, one time for each page load. |
 | Safari, the app on macOS | Select **Use** with the name of the device, next to **Sound**. Some versions need one more click on the page. |
 
-**Use** opens the microphone for a moment when the browser wants that. Knoll sends nothing from it. Knoll never opens the microphone without a click on **Use** or **Show the devices**.
+**Use** opens the microphone for a moment when the browser wants that. Knoll sends nothing from it. Knoll never opens the microphone without a click on **Use**, **Show the devices** or **Turn on the microphone**.
 
 **Bluetooth:** many headsets have a low sound quality while a program uses their microphone. This can occur for a moment when you select **Show the devices**. For good sound while you speak, use the headset as the output and the microphone of your computer as the input.
 
@@ -70,7 +70,9 @@ The microphone starts only with your click, for one den and one window. It never
 - your computer sleeps
 - you lose the permission `use` or the access to the den, or your session ends. Knoll looks at this every few seconds while the microphone is on.
 
-The sign then says why, if you did not do it yourself.
+The sign then says why, if you did not do it yourself. After the end of your session, the sign-in page says it.
+
+Knoll opens only the microphone that you selected, and never another one with the same name. A browser can forget the device, for example after you delete the data of the site. Then Knoll starts nothing and tells you to select the microphone again.
 
 You need the permission `use` on the den, as for the keyboard and the mouse. At most 4 microphones can be on in one den at a time. The [activity log](activity.md) of the den shows who used a microphone and when. The microphone needs Knoll v0.3.3 on the node and on the relay.
 
