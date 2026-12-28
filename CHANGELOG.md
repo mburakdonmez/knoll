@@ -4,6 +4,16 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Before you update
+
+**Do other machines use your relay? Then set its address first.** A relay without an address (`--relay-listen`, `KNOLL_RELAY_LISTEN` or `relay_listen` in `config.json`) listens on `127.0.0.1:7780` after this update: only its own machine can connect. Its relay ports and its routes ports use the same host, so they close too. A proxy on the same machine that connects to `127.0.0.1` continues to work: then you need these steps only when other machines use the relay ports. A relay with an address does not change. The server image and the compose files set the address.
+
+1. On the machine of the relay, stop Knoll.
+2. Set `"relay_listen": "0.0.0.0:7780"` in `config.json`, or start Knoll with `--relay-listen 0.0.0.0:7780` each time. The relay uses plain HTTP: put a proxy with HTTPS in front of it, or use it only in a network that you trust.
+3. Start Knoll again, and update.
+
+Do this before you update the relay from another machine (**Upgrade relay**, `knoll relay upgrade`). After the update, that machine cannot connect, so it cannot repair the address. A return to version 0.3.2 keeps the relay closed, because the address is saved. To open it, set the address on its own machine and start Knoll again.
+
 ### Added
 
 - `knoll den create --local` makes the den on this machine with no team, without a question or a warning.
@@ -11,9 +21,8 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ### Changed
 
-- A new relay without an address (`--relay-listen`, `KNOLL_RELAY_LISTEN` or `relay_listen` in `config.json`) listens on `127.0.0.1:7780`: only its own machine can connect. It saves this address as `relay_listen` in `config.json` and keeps it. For the server image and the compose files, nothing changes: they set the address.
+- A relay without an address (`--relay-listen`, `KNOLL_RELAY_LISTEN` or `relay_listen` in `config.json`) listens on `127.0.0.1:7780`: only its own machine can connect. It saves this address as `relay_listen` in `config.json` and keeps it. When the relay is from an older version, the log has one warning. See "Before you update". For the server image and the compose files, nothing changes: they set the address.
 - **Look at `relay_listen` in `config.json`.** Knoll keeps an address that is there already. If it does not start with `127.0.0.1`, for example `[::]:7780` or `0.0.0.0:7780`, your relay is open to other machines, also after this update. An older Knoll can have saved this address. If you did not choose it, stop Knoll, set it to `127.0.0.1:7780`, and start Knoll again. When the file has `[::]:7780`, the log has a warning at each start of the relay. To keep the relay open without the warning, set `0.0.0.0:7780`.
-- To close a relay from an older version for other machines, stop Knoll, set `"relay_listen": "127.0.0.1:7780"` in `config.json`, and start Knoll again. You can also give `--relay-listen 127.0.0.1:7780`, but then each start needs the flag.
 - Knoll does not copy a relay address from a flag or an environment variable to `config.json`.
 - `knoll den create` on a node that is in a team asks on a terminal where to make the den, as `knoll den import` does. Without a terminal and with `--json`, it writes a warning to stderr before it makes a local den. The warning of both commands names at most five teams, and `knoll link ls --json` has the rest. The den goes to the same node as before, and stdout and the exit code do not change. A script that a person starts in a terminal has that terminal as its input, so `den create` now asks there: add `--local`, `--team` or `--node` to such a script (#14).
 - `knoll den create --team TEAM` has the rules of `knoll den import --team`. When several nodes of the team can create and the command does not ask, this machine gets the den. Before, the command stopped. When no signed-in profile is in the team, it prints the sign-in and the command to run again (#14).

@@ -117,12 +117,17 @@ func captureLog(t *testing.T) *logBuffer {
 	return l
 }
 
-// stillOpen is in the warning about a saved [::]:7780.
-const stillOpen = "the relay is open to other machines"
+const (
+	// stillOpen is in the warning about a saved [::]:7780.
+	stillOpen = "the relay is open to other machines"
+	// cutOff is in the warning that other machines cannot connect.
+	cutOff = "it now listens on this machine only"
+)
 
 // A new relay saves its address before relay.db exists, and keeps it.
 func TestNewRelayKeepsItsAddress(t *testing.T) {
 	fakeNodes(t)
+	log := captureLog(t)
 	asked := relayListens(t)
 	cfg := testConfig(t)
 	cfg.RelayHost = true
@@ -133,6 +138,9 @@ func TestNewRelayKeepsItsAddress(t *testing.T) {
 	s.Close()
 	startRelayAgain(t, cfg.Home)
 	wantListens(t, asked, DefaultRelayListen, DefaultRelayListen)
+	if strings.Contains(log.String(), cutOff) {
+		t.Fatalf("a new relay cuts nobody off, but the log says so:\n%s", log)
+	}
 }
 
 func TestRelayOffAndOnKeepsItsAddress(t *testing.T) {
@@ -302,9 +310,10 @@ func TestSavedOpenRelayAddress(t *testing.T) {
 	}
 }
 
-// A relay home from before keeps its listener.
+// A home with a relay.db and no address gets the default too, and one warning says that other machines cannot connect.
 func TestOldRelayWithoutAnAddress(t *testing.T) {
 	fakeNodes(t)
+	log := captureLog(t)
 	asked := relayListens(t)
 	home := tempHome(t)
 	if err := os.WriteFile(filepath.Join(home, "relay.db"), nil, 0o600); err != nil {
@@ -312,8 +321,11 @@ func TestOldRelayWithoutAnAddress(t *testing.T) {
 	}
 	startRelayAgain(t, home).Close()
 	startRelayAgain(t, home)
-	wantListens(t, asked, LegacyRelayListen, LegacyRelayListen)
-	if got := savedRelayListen(t, home); got != "" {
+	wantListens(t, asked, DefaultRelayListen, DefaultRelayListen)
+	if got := savedRelayListen(t, home); got != DefaultRelayListen {
 		t.Fatalf("relay_listen %q", got)
+	}
+	if n := strings.Count(log.String(), cutOff); n != 1 {
+		t.Fatalf("%d warnings after two starts, want 1:\n%s", n, log)
 	}
 }

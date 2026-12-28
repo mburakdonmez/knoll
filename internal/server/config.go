@@ -27,7 +27,7 @@ type Config struct {
 	Home          string // KNOLL_HOME, --home
 	Listen        string // KNOLL_LISTEN, --listen
 	RelayHost     bool   // KNOLL_RELAY_HOST, --relay-host
-	RelayListen   string // KNOLL_RELAY_LISTEN, --relay-listen; "": see RelayListenFor
+	RelayListen   string // KNOLL_RELAY_LISTEN, --relay-listen; "": DefaultRelayListen, which startHost saves
 	InsecureRelay bool   // KNOLL_INSECURE_RELAY, --insecure-relay
 	NoRunner      bool   // KNOLL_NO_RUNNER, --no-runner
 	BuiltinEngine string // KNOLL_BUILTIN_ENGINE, --builtin-engine, config builtin_engine: "on" (default) or "off"
@@ -100,10 +100,8 @@ type RelayConfig struct {
 // Defaults of the Configuration table.
 const (
 	DefaultListen = "127.0.0.1:7777"
-	// DefaultRelayListen is the relay listener of a new relay: this machine only.
+	// DefaultRelayListen is the relay listener without another address: this machine only.
 	DefaultRelayListen = "127.0.0.1:7780"
-	// LegacyRelayListen is the relay listener of a relay home made before DefaultRelayListen.
-	LegacyRelayListen = "0.0.0.0:7780"
 	// savedOpenListen is how the listener on 0.0.0.0:7780 names itself on most systems. A user seldom writes it, so
 	// startHost warns when config.json has it.
 	savedOpenListen = "[::]:7780"
@@ -286,19 +284,6 @@ func (r RelayConfig) VerifyEmail() bool {
 		return r.SMTPURL != ""
 	}
 	return r.EmailVerification == "on"
-}
-
-// RelayListenFor is listen (--relay-listen) when set. Else it is DefaultRelayListen for a new relay, and
-// LegacyRelayListen for a home that has a relay.db already, so that an update keeps such a relay reachable.
-// startHost saves the address of a new relay.
-func RelayListenFor(home, listen string) string {
-	if listen != "" {
-		return listen
-	}
-	if _, err := os.Stat(filepath.Join(home, "relay.db")); err == nil {
-		return LegacyRelayListen
-	}
-	return DefaultRelayListen
 }
 
 // saveRelayListen saves addr as relay_listen in config.json.

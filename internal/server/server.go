@@ -543,16 +543,21 @@ func (s *Server) startHost(cfg Config) (*hostRelay, error) {
 		}
 		cfg.RelayListen = fc.RelayListen
 	}
-	addr := RelayListenFor(s.home, cfg.RelayListen)
+	addr := cmp.Or(cfg.RelayListen, DefaultRelayListen)
 	ln, err := listen("relay listener", addr, "relay-listen", "KNOLL_RELAY_LISTEN", "relay_listen")
 	if err != nil {
 		return nil, err
 	}
-	// A new relay keeps its address. Save it before relay.New makes relay.db.
-	if cfg.RelayListen == "" && addr == DefaultRelayListen {
+	if cfg.RelayListen == "" {
+		_, dbErr := os.Stat(filepath.Join(s.home, "relay.db")) // before relay.New makes it
 		if err := saveRelayListen(s.home, addr); err != nil {
 			ln.Close()
 			return nil, err
+		}
+		if dbErr == nil { // a relay from before: other machines can have used it
+			s.log.Warn("the relay had no address, and it now listens on this machine only. Other machines cannot connect to it, "+
+				"and not to its relay ports and routes ports, which use the same host. To let them connect, set --relay-listen, "+
+				"KNOLL_RELAY_LISTEN or relay_listen in config.json, for example to 0.0.0.0:7780, and start Knoll again", "addr", addr, "config", configfile.Path(s.home))
 		}
 	}
 	cfg.RelayListen = addr
@@ -685,7 +690,7 @@ func (s *Server) Settings() model.Settings {
 		InstallCLI:     &install,
 	}
 	if s.cfg.RelayHost {
-		st.RelayListen = RelayListenFor(s.home, s.cfg.RelayListen)
+		st.RelayListen = cmp.Or(s.cfg.RelayListen, DefaultRelayListen)
 		if s.host != nil {
 			st.RelayListen = s.host.addr
 			st.RelaySetupCode = s.host.relay.SetupCode()
