@@ -83,7 +83,6 @@ interface ScreenProps extends VncViewerProps {
 
 function Screen({ nodeId, den, forceViewOnly = false, popout, onStart, onSecrets, onPopOut, note }: ScreenProps) {
   const { client } = useApp()
-  const path = screenPath(nodeId, den.id)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const screenRef = useRef<HTMLDivElement>(null)
   const rfbRef = useRef<RFB | null>(null)
@@ -289,7 +288,7 @@ function Screen({ nodeId, den, forceViewOnly = false, popout, onStart, onSecrets
         <span className="spacer" />
         {!narrow && switches('port-switch vnc-switch')}
         <SoundControl nodeId={nodeId} den={den} narrow={narrow} />
-        <MicrophoneControl key={path} nodeId={nodeId} den={den} viewOnly={viewOnly} mayUse={!forceViewOnly} />
+        <MicrophoneControl nodeId={nodeId} den={den} viewOnly={viewOnly} mayUse={!forceViewOnly} />
         <button
           type="button"
           className="btn small"

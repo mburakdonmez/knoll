@@ -1,4 +1,4 @@
-import { ACK, AUDIO, findOutput, RATE, SILENT_MS, START_MS, Stretch, type Codec, type OutputDevice as Device } from './speaker'
+import { ACK, AUDIO, RATE, SILENT_MS, START_MS, Stretch, type Codec, type OutputDevice as Device } from './speaker'
 // Not inlined: the page may load no script from a data: URL.
 import workletUrl from './microphone.worklet.js?url&no-inline'
 
@@ -28,6 +28,12 @@ export type MicrophoneEnd =
   | 'unplugged'
   /** The system has another default device now. */
   | 'default-changed'
+  /** The user closed the window of the desktop app, or hid the app. Its page stays loaded. */
+  | 'window-closed'
+  /** The user has no action use on the den any more. */
+  | 'no-use'
+  /** The den is gone, or the user has no access to it any more. */
+  | 'no-access'
   /** No sound came from the browser for some time. */
   | 'asleep'
   | 'failed'
@@ -49,6 +55,9 @@ export type MicrophoneState =
 /** Close codes of the node (internal/nodeapi/sound.go). */
 const ENDS: Record<number, MicrophoneEnd> = { 4010: 'no-server', 4011: 'too-many', 4003: 'den-stopped', 4012: 'sound-ended' }
 
+/** The desktop app sends this event to a page before its window hides (desktop/internal/launch/closed.go). */
+export const WINDOW_CLOSED = 'knoll:window-closed'
+
 const FRAME_MS = 20
 /** Frames without an ack. The sound after them is dropped: 500 ms. */
 const IN_FLIGHT = 25
@@ -64,22 +73,39 @@ const stop = (stream: MediaStream) => stream.getTracks().forEach((t) => t.stop()
 /** Chrome also lists the system default under these ids. */
 const DEFAULTS = ['default', 'communications']
 
-/** The microphones with a name, and the one that is the system default. Empty before the browser may give the names. */
-async function inputs(): Promise<{ list: Device[]; standard?: Device }> {
-  const all = (await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []
-  const named = all.filter((d) => d.kind === 'audioinput' && d.label !== '')
+/** The pages (their navigator.mediaDevices) whose browser gave no names of microphones before its permission. */
+const unnamed = new WeakSet<MediaDevices>()
+
+/**
+ * The microphones with a name, and the one that is the system default. Empty before the browser may give the names. none:
+ * this computer has no microphone.
+ */
+async function inputs(): Promise<{ list: Device[]; standard?: Device; none: boolean }> {
+  const all = ((await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []).filter((d) => d.kind === 'audioinput')
+  const named = all.filter((d) => d.label !== '')
+  const none = all.length === 0
+  if (!none && named.length === 0) unnamed.add(navigator.mediaDevices)
   const list = named.filter((d) => d.deviceId !== '' && !DEFAULTS.includes(d.deviceId)).map((d) => ({ id: d.deviceId, label: d.label }))
   // Chrome names the default "Default - <name of the device>", and only "Default" on Linux. Firefox and Safari list the
   // default first.
   const entry = named.find((d) => d.deviceId === 'default')
-  if (!entry) return { list, standard: list[0] }
+  if (!entry) return { list, standard: list[0], none }
   const same = named.filter((d) => !DEFAULTS.includes(d.deviceId) && entry.label.endsWith(d.label))
   const real = same.find((d) => d.groupId === entry.groupId) ?? same[0]
-  return { list, standard: real && list.find((d) => d.id === real.deviceId) }
+  return { list, standard: real && list.find((d) => d.id === real.deviceId), none }
 }
 
 /** The microphones of this computer. Empty without HTTPS, and before the browser may give the names. */
 export const microphones = async () => (await inputs()).list
+
+/**
+ * The selected device in list. The id decides. A browser that gives no names before its permission can also give new ids
+ * at each page load: only then the name decides, when exactly one device has it.
+ */
+export function findMicrophone(list: Device[], device: Device): Device | undefined {
+  const same = list.filter((d) => d.label === device.label)
+  return list.find((d) => d.id === device.id) ?? (unnamed.has(navigator.mediaDevices) && same.length === 1 ? same[0] : undefined)
+}
 
 /** Why this page can never use a microphone; null when it can. */
 export function noMicrophone(): 'insecure' | 'unsupported' | null {
@@ -96,7 +122,8 @@ class Ended extends Error {
   }
 }
 
-function reason(err: unknown): MicrophoneEnd {
+/** Why the browser did not open a device. */
+export function reason(err: unknown): MicrophoneEnd {
   if (err instanceof Ended) return err.why
   switch (err instanceof DOMException ? err.name : '') {
     case 'NotAllowedError':
@@ -172,6 +199,13 @@ export function pcmEncoder(sink: Sink): Encoder {
   }
 }
 
+/** The codec in the first message of the node. */
+function readCodec(text: string): Codec {
+  const { codec } = JSON.parse(text) as { codec?: unknown }
+  if (codec !== 'opus' && codec !== 'pcm') throw new Error('unknown codec')
+  return codec
+}
+
 interface MicrophoneOptions {
   url: (codec: Codec) => string
   /** null: the system default. */
@@ -212,6 +246,7 @@ export class Microphone {
   constructor(opts: MicrophoneOptions) {
     this.opts = opts
     window.addEventListener('pagehide', this.leave)
+    window.addEventListener(WINDOW_CLOSED, this.windowClosed)
     opts.onState({ kind: 'asking' })
     this.start().catch((err: unknown) => this.end(reason(err)))
   }
@@ -222,12 +257,14 @@ export class Microphone {
   }
 
   private readonly leave = () => this.end()
+  private readonly windowClosed = () => this.end('window-closed')
 
   private end(why?: MicrophoneEnd) {
     if (this.closed) return
     this.closed = true
     window.clearInterval(this.watch)
     window.removeEventListener('pagehide', this.leave)
+    window.removeEventListener(WINDOW_CLOSED, this.windowClosed)
     navigator.mediaDevices?.removeEventListener?.('devicechange', this.devices)
     if (this.stream) stop(this.stream)
     if (this.ws) {
@@ -244,10 +281,11 @@ export class Microphone {
 
   /** Opens a device, unless the microphone is off again: the user can answer the browser after that. */
   private async listen(id?: string): Promise<MediaStream> {
+    if (this.closed) throw new Ended('failed') // nobody sees it: the microphone is off
     const stream = await listen(id)
     if (this.closed) {
       stop(stream)
-      throw new Ended('failed') // nobody sees it: the microphone is off
+      throw new Ended('failed')
     }
     this.stream = stream
     return stream
@@ -280,19 +318,20 @@ export class Microphone {
       await this.listen(device.id)
     } catch (err) {
       if (!missing(err)) throw err
-      // A browser can give a device a new id, and tells the names only after its permission.
-      if ((await inputs()).list.length === 0) {
-        await this.listen()
+      let { list } = await inputs()
+      if (list.length === 0) {
+        await this.listen() // the permission gives the names
         this.release()
+        list = (await inputs()).list
       }
-      const found = findOutput((await inputs()).list, device)
+      const found = findMicrophone(list, device)
       if (!found) throw new Ended('gone')
       wanted = { id: found.id, label: device.label }
       await this.listen(found.id)
     }
     const track = this.stream!.getAudioTracks()[0]
     const id = track.getSettings().deviceId
-    if (id !== wanted.id && track.label !== device.label) throw new Ended('other')
+    if (id ? id !== wanted.id : track.label !== device.label) throw new Ended('other')
     if (wanted.id !== device.id) this.opts.onDevice(wanted)
     this.running = id ?? wanted.id
     return track.label
@@ -317,8 +356,8 @@ export class Microphone {
   }
 
   private readonly devices = () => {
-    void inputs().then(({ list, standard }) => {
-      if (list.length > 0 && !list.some((d) => d.id === this.running)) this.end('unplugged')
+    void inputs().then(({ list, standard, none }) => {
+      if (none || (list.length > 0 && !list.some((d) => d.id === this.running))) this.end('unplugged')
       else if (this.standard && standard && standard.id !== this.running) this.end('default-changed')
     })
   }
@@ -339,9 +378,14 @@ export class Microphone {
       ws.onmessage = (e: MessageEvent<string | ArrayBuffer>) => {
         this.heard = Date.now()
         if (typeof e.data === 'string') {
+          // The node is not trusted: one header starts one capture.
+          if (this.header) return this.end('failed')
           this.header = true
-          const { codec } = JSON.parse(e.data) as { codec: Codec }
-          this.capture(codec, label).catch(reject)
+          try {
+            this.capture(readCodec(e.data), label).catch(reject)
+          } catch {
+            this.end('failed')
+          }
           return
         }
         const v = new DataView(e.data)

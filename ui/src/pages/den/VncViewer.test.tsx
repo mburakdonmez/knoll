@@ -6,6 +6,7 @@ import { AppContext } from '../../app-context'
 import { reconnectDelay } from '../../lib/displayPrefs'
 import { accept, stubMicrophone } from '../../test/microphone'
 import { FakeSocket, lastSocket, stubSound } from '../../test/sound'
+import { MicrophoneProvider } from './MicrophoneProvider'
 import { VncViewer } from './VncViewer'
 
 class FakeRFB extends EventTarget {
@@ -50,7 +51,9 @@ function renderViewer(b: Den = den, props: { popout?: boolean; forceViewOnly?: b
   const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
   return render(
     <AppContext.Provider value={state}>
-      <VncViewer nodeId="n1" den={b} {...props} />
+      <MicrophoneProvider nodeId="n1" den={b} popout={props.popout}>
+        <VncViewer nodeId="n1" den={b} {...props} />
+      </MicrophoneProvider>
     </AppContext.Provider>,
   )
 }

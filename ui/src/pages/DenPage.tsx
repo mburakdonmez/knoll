@@ -35,6 +35,7 @@ import { ExportDenDialog } from './den/ExportDenDialog'
 import { ExecPanel } from './den/ExecPanel'
 import { FilesPanel } from './den/FilesPanel'
 import { LogsPanel } from './den/LogsPanel'
+import { MicrophoneProvider } from './den/MicrophoneProvider'
 import { PortsTab } from './den/PortsTab'
 import { PublicBadge } from './den/ports/PublicBadge'
 import { RecordingsTab } from './den/RecordingsTab'
@@ -224,7 +225,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
       {!b && <ErrorNote error={den.error} onRetry={den.reload} />}
 
       {b && (
-        <>
+        <MicrophoneProvider key={`${nodeId}/${denId}`} nodeId={nodeId} den={b}>
           <div className="page-head">
             <div className="den-head">
               <h1 className="with-icon">
@@ -543,7 +544,7 @@ export default function DenPage({ nodeRef, denId, tab: rawTab }: { nodeRef: stri
               )}
             </section>
           ))}
-        </>
+        </MicrophoneProvider>
       )}
 
       <DeleteDenDialog

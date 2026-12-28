@@ -182,6 +182,38 @@ describe('Microphone', () => {
       await expectOff(computer)
     })
 
+    it('when the window of the app closes and its page stays', async () => {
+      const computer = stubMicrophone([builtin])
+      await on()
+      window.dispatchEvent(new Event('knoll:window-closed'))
+      await expectOff(computer, 'window-closed')
+    })
+
+    it('when the only device goes away without an event of its track', async () => {
+      const computer = stubMicrophone([builtin])
+      await on()
+      computer.change([])
+      await settle()
+      await expectOff(computer, 'unplugged')
+    })
+
+    it.each(['{"codec":"pcm"}', 'x'])('at a second header (%s), with one audio context', async (header) => {
+      const computer = stubMicrophone([builtin])
+      await on()
+      lastSocket().onmessage!({ data: header })
+      expect(FakeCapture.all).toHaveLength(1)
+      await expectOff(computer, 'failed')
+    })
+
+    it.each(['no json', 'null', '{}', '{"codec":"mp3"}'])('at the header %s', async (header) => {
+      const computer = stubMicrophone([builtin])
+      await turnOn()
+      lastSocket().onmessage!({ data: header })
+      await settle()
+      expect(FakeCapture.all).toHaveLength(0)
+      await expectOff(computer, 'failed')
+    })
+
     it.each([
       [4003, 'den-stopped'],
       [4010, 'no-server'],
@@ -337,6 +369,40 @@ describe('Microphone', () => {
     await on({ id: 'old', label: 'The headset' })
     expect(computer.open()).toEqual(['The headset'])
     expect(renamed).toEqual([{ id: 'b2', label: 'The headset' }])
+  })
+
+  it('opens no other device with the name of the selected one, when the browser gives the ids', async () => {
+    const computer = stubMicrophone([builtin, { id: 'x2', label: 'USB' }], 'chrome')
+    await turnOn({ id: 'x1', label: 'USB' })
+    expect(computer.tracks).toHaveLength(0)
+    expect(renamed).toEqual([])
+    await expectOff(computer, 'gone')
+  })
+
+  it('opens none of two devices with the name, when the browser gave new ids', async () => {
+    const computer = stubMicrophone([{ id: 'x1', label: 'USB' }, { id: 'x2', label: 'USB' }], 'safari')
+    await turnOn({ id: 'old', label: 'USB' })
+    expect(FakeSocket.all).toHaveLength(0)
+    await expectOff(computer, 'gone')
+  })
+
+  // The list of the devices waits, and the user turns the microphone off in that time.
+  it.each([1, 2])('asks for no device after off, during list %i', async (n) => {
+    const computer = stubMicrophone([builtin, headset], 'safari')
+    const list = computer.media.enumerateDevices.getMockImplementation()!
+    let go = () => {}
+    let calls = 0
+    computer.media.enumerateDevices.mockImplementation(async () => {
+      if (++calls === n) await new Promise<void>((r) => (go = r))
+      return list()
+    })
+    const m = await turnOn({ id: 'old', label: 'The headset' })
+    const asked = computer.media.getUserMedia.mock.calls.length
+    m.close()
+    go()
+    await settle()
+    expect(computer.media.getUserMedia).toHaveBeenCalledTimes(asked)
+    await expectOff(computer)
   })
 
   it('stops the device that only gave the names, when the selected one is not connected', async () => {

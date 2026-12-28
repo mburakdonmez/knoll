@@ -7,6 +7,7 @@ import { json, mockFetch } from '../../test/helpers'
 import { accept, FakeCapture, say, stubMicrophone } from '../../test/microphone'
 import { FakeSocket, lastSocket } from '../../test/sound'
 import { MicrophoneControl } from './MicrophoneControl'
+import { MicrophoneProvider } from './MicrophoneProvider'
 
 const den = { id: 'b1', name: 'dev', node_id: 'n1', kind: 'desktop', state: 'running' } as Den
 const node = { id: 'n1', name: 'studio', local: true, online: true, via: 'local', version: '0.3.3', api_features: ['audio', 'microphone'] } as unknown as NodeSummary
@@ -24,7 +25,7 @@ interface View {
 }
 
 function renderControl(first: View = {}) {
-  mockFetch({ 'GET /api/v1/nodes': () => json(200, [first.n ?? node]) })
+  mockFetch({ 'GET /api/v1/nodes': () => json(200, [first.n ?? node]), 'GET /api/v1/nodes/n1/api/v1/dens/b1': () => json(200, den) })
   const relayInfo = first.relayInfo ?? null
   const app = {
     client: new ApiClient({ getToken: () => 't' }),
@@ -37,7 +38,9 @@ function renderControl(first: View = {}) {
   }
   const ui = ({ viewOnly = false, mayUse = true, den: d = den }: View) => (
     <AppContext.Provider value={app}>
-      <MicrophoneControl key={d.id} nodeId="n1" den={d} viewOnly={viewOnly} mayUse={mayUse} />
+      <MicrophoneProvider key={d.id} nodeId="n1" den={{ ...d, allowed: mayUse ? ['view', 'use'] : ['view'] }}>
+        <MicrophoneControl nodeId="n1" den={d} viewOnly={viewOnly} mayUse={mayUse} />
+      </MicrophoneProvider>
     </AppContext.Provider>
   )
   const view = render(ui(first))
@@ -82,7 +85,7 @@ describe('MicrophoneControl', () => {
     stubMicrophone(mics)
     renderControl()
     await ready()
-    const text = screen.getByText('While the microphone is on, every person who may use this den and every program in it can record it.')
+    const text = screen.getByText(/^While the microphone is on, every person who may use this den and every program in it can record it\./)
     expect(text.compareDocumentPosition(start()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
@@ -173,6 +176,61 @@ describe('MicrophoneControl', () => {
     await ready()
     fireEvent.click(start())
     expect((await screen.findByRole('alert')).textContent).toMatch(/no permission.*System Settings → Privacy & Security → Microphone/)
+  })
+
+  it('says that another program uses the device, not that the permission is missing', async () => {
+    const computer = stubMicrophone(mics, 'safari')
+    computer.ask.mockRejectedValue(new DOMException('in use', 'NotReadableError'))
+    renderControl()
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: 'Show the devices', hidden: true }))
+    expect(await screen.findByText('The microphone did not open. Another program can be using it.')).toBeTruthy()
+  })
+
+  it('names the device that ended, also when the user selects another one after that', async () => {
+    const computer = stubMicrophone(mics)
+    localStorage.setItem('knoll.microphone', JSON.stringify(mics[1]))
+    renderControl()
+    await turnOn()
+    act(() => computer.tracks[0].onended!())
+    fireEvent.change(screen.getByRole('combobox', { name: 'Input', hidden: true }), { target: { value: 'a1' } })
+    expect(screen.getByRole('alert').textContent).toContain('The headset is not available any more.')
+  })
+
+  it('shows a selected device that is not connected, next to another one with its name', async () => {
+    const computer = stubMicrophone([{ id: 'x2', label: 'USB' }])
+    localStorage.setItem('knoll.microphone', '{"id":"x1","label":"USB"}')
+    renderControl()
+    await ready()
+    const select = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Input', hidden: true })
+    const listed = () => waitFor(() => expect([...select().options].map((o) => o.text)).toEqual(['System default', 'USB', 'USB (not connected)']))
+    await listed()
+    expect(select().value).toBe('x1')
+    fireEvent.click(start())
+    expect((await screen.findByRole('alert')).textContent).toContain('USB is not connected.')
+    expect(computer.tracks).toHaveLength(0)
+    await listed()
+    fireEvent.change(select(), { target: { value: 'x2' } })
+    await turnOn()
+    expect(computer.open()).toEqual(['USB'])
+  })
+
+  // The browser makes all inert that is not in an open modal dialog.
+  it('puts the sign into an open dialog, and back', async () => {
+    const computer = stubMicrophone(mics)
+    renderControl()
+    await turnOn()
+    const dialog = document.body.appendChild(document.createElement('dialog'))
+    act(() => dialog.setAttribute('open', ''))
+    const sign = () => document.querySelector('.mic-sign')!
+    await waitFor(() => expect(sign().parentElement).toBe(dialog))
+    act(() => dialog.removeAttribute('open'))
+    await waitFor(() => expect(sign().parentElement).toBe(document.body))
+    act(() => dialog.setAttribute('open', ''))
+    await waitFor(() => expect(sign().parentElement).toBe(dialog))
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    expect(computer.open()).toEqual([])
+    dialog.remove()
   })
 
   it('remembers the selected device, with the system default first', async () => {
