@@ -404,11 +404,12 @@ func (m *serverMove) bootout(ctx context.Context) error {
 	return err
 }
 
-// stillRuns reports whether the process old of the service goes on after a bootout with the error stopErr. launchd can
-// also give an error for a process that ends slowly, so old must take connections for some seconds.
+// stillRuns reports whether the process old of the service goes on after a bootout with the error stopErr. The error is
+// no proof: launchd can have the order, and a server that ends can take connections until its recordings are complete.
+// So old must be the job and take connections for 30 s (60 polls).
 func (m *serverMove) stillRuns(ctx context.Context, stopErr error, old int) bool {
 	ctx = context.WithoutCancel(ctx)
-	return stopErr != nil && old != 0 && m.wait(ctx, 10*m.poll, func() error {
+	return stopErr != nil && old != 0 && m.wait(ctx, 60*m.poll, func() error {
 		if m.ofService(ctx, answer{pid: old}) && m.refused() != nil {
 			return stopErr
 		}

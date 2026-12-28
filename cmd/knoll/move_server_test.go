@@ -467,9 +467,11 @@ func TestMoveServerFailsAndGoesBack(t *testing.T) {
 			}
 		})
 	}
-	t.Run("bootout gives an error, but the service ends", func(t *testing.T) {
+	t.Run("bootout gives an error, but the service ends slowly", func(t *testing.T) {
 		f := newFakeMac(t)
 		f.start("service")
+		f.m.poll = 20 * time.Millisecond
+		f.bootout = func() { time.AfterFunc(20*f.m.poll, f.stop) }
 		f.stopErr = errors.New("launchctl: exit status 36: Operation now in progress")
 		if err := f.m.toApp(t.Context()); err != nil {
 			t.Fatal(err)
