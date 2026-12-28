@@ -50,13 +50,13 @@ The **Settings** page of the app controls the local node and the app.
 
 ## Sound devices
 
-The [sound](audio.md) of a den plays on the output device that you select in the menu next to **Sound**. The names of the devices need the permission for the microphone. The app asks for nothing before you select **Show the devices**, and it does not record.
+The [sound](audio.md) of a den plays on the output device that you select in the menu next to **Sound**. The names of the devices need the permission for the microphone. The app asks for nothing before you select **Show the devices** or **Use** with the name of your device, and it does not record.
 
 | OS | What asks |
 |---|---|
-| macOS | macOS asks one time for Knoll. After an update of the app, it can ask again. To change the answer, open **System Settings → Privacy & Security → Microphone**. The list needs macOS 15.4 or later. |
+| macOS | macOS asks one time for Knoll. After an update of the app, it can ask again. To change the answer, open **System Settings → Privacy & Security → Microphone**. The list needs macOS 15.4 or later. After each start of the app, select **Use** one time for your device. |
 | Windows | The window asks one time. If the list stays empty, turn on **Settings → Privacy & security → Microphone → Let desktop apps access your microphone**. |
-| Linux | Nothing asks. The list needs WebKitGTK 2.52 or later. |
+| Linux | Nothing asks. WebKitGTK gives no list of devices. Select the output in the sound settings of the system. |
 
 ## Updates
 

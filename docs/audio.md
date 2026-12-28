@@ -13,6 +13,7 @@ The arrow next to **Sound** opens the volume and the output device. The pop-out 
 - The sound goes on when you select another tab of the den, or when the window is in the background. It ends when you leave the page of the den.
 - **Click to hear:** the browser starts no sound before you click or press a key on the page.
 - **Reconnecting:** the connection ended. Knoll connects again by itself. A problem with the sound does not stop the display.
+- **The den gives no answer:** the start of the sound got no answer. Knoll tries again after 1 to 5 minutes, or when you select **Try again**.
 - At most 8 connections can listen to one den at a time.
 
 ## Who can hear a den
@@ -29,12 +30,21 @@ The list always starts with **System default**. Browsers show the names of the d
 |---|---|
 | Chrome, Edge (110 or later), the app on Windows | A list, after **Show the devices** |
 | Firefox (116 or later) | **Select a device…** opens the list of Firefox. It needs no microphone permission. |
-| Safari (18.4 or later), the app on macOS (15.4 or later) | A list, after **Show the devices** |
-| The app on Linux | A list with WebKitGTK 2.52 or later |
-| Older browsers | The sound follows the output of the system |
+| Safari (18.4 or later), the app on macOS (15.4 or later) | A list, after **Show the devices**. It needs a computer with a microphone. |
+| The app on Linux, older browsers | The sound follows the output of the system |
 | A relay with plain HTTP | The sound works and uses the system default. There is no list. |
 
 If the device goes away, the sound uses the system default and the menu says so. When the device comes back, Knoll uses it again.
+
+**After you load the page again, start the app again or open the pop-out window**, Knoll remembers your device, but some browsers want a click before they use it. Until then, the sound uses the system default:
+
+| Where you open Knoll | What you do |
+|---|---|
+| Chrome, Edge, the app on Windows | Nothing, when the browser keeps the permission for the microphone. After a permission for one visit, select **Use** with the name of the device. |
+| Firefox | Click one time anywhere on the page. If the device is not connected, Firefox opens its list then. |
+| Safari, the app on macOS | Select **Use** with the name of the device, next to **Sound**. Some versions need one more click on the page. |
+
+**Use** opens the microphone for a moment when the browser wants that. Knoll sends nothing from it. Knoll never opens the microphone without a click on **Use** or **Show the devices**.
 
 **Bluetooth:** many headsets have a low sound quality while a program uses their microphone. This can occur for a moment when you select **Show the devices**.
 
@@ -53,7 +63,7 @@ A den keeps the image from its creation. A den from an image before v0.3.3 has n
 
 All files stay. The package stays after a stop and a start of the den. In such a den, Firefox can have short dropouts while the den uses all its CPU time. To prevent this, start Firefox from the terminal with `PULSE_LATENCY_MSEC=150 firefox`. New dens have this setting.
 
-A den from a custom image needs `pulseaudio`, `python3` and `libopus0`. Without `libopus0`, the sound needs more bandwidth.
+A den from a custom image needs `pulseaudio`, `python3` and `libopus0`. Without `libopus0`, the sound needs more bandwidth. The sound server uses the folder `/run/user/<uid>`, or `XDG_RUNTIME_DIR` of the image. Set `XDG_RUNTIME_DIR` to that folder for the programs of the den, so that they find the sound server.
 
 ## Bandwidth and delay
 
@@ -64,7 +74,12 @@ A den from a custom image needs `pulseaudio`, `python3` and `libopus0`. Without 
 
 While the den is silent, it sends only one small message each second.
 
-Knoll plays the sound 60 to 200 ms after it comes. The programs in the den add about 150 ms. On a slow line, Knoll drops old sound, so the delay does not grow.
+The browser keeps 60 to 200 ms of sound before it plays it, and up to 300 ms for a moment. The programs in the den add about 150 ms. Knoll drops old sound, so the delay does not grow:
+
+- **On a slow line, a busy display cuts the sound.** The display and the sound of a remote den use the same connection. In a test with a full screen that changed all the time, 8 Mbit/s lost nothing. 2 Mbit/s lost 7 % of the sound.
+- **On a line with a round trip of more than about 0.5 s**, for example a satellite line, the sound has gaps all the time.
+
+When the clock of the den is a little too fast or too slow, the browser plays the sound up to 2 % slower or faster. So the sound has no gaps, and the change of the pitch is small.
 
 While somebody listens, the den uses about 20 % of one CPU with gVisor (about 4 % with `runc`) and about 45 MB of memory. When nobody listens, the sound server sleeps.
 
