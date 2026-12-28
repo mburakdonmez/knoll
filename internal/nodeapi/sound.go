@@ -43,6 +43,11 @@ const (
 	maxOpusFrame  = 1276
 	pcmFrame      = 1920 // 20 ms at 24 kHz, stereo, 16 bit
 	ackSize       = 5
+
+	// The helper sends 50 frames and one heartbeat each second. More comes only after the engine or the computer
+	// stopped for some time.
+	soundRate  = 100  // messages per second
+	soundBurst = 1000 // messages at once
 )
 
 // soundTimes are the time limits of a speaker connection.
@@ -197,15 +202,24 @@ func (s *sound) ended(ctx context.Context, c *websocket.Conn, id, reason string)
 }
 
 // read checks the frames of the helper and queues them for the client until the helper ends. The den is not trusted:
-// the node gives the sequence numbers, and a frame with a wrong type or size ends the connection.
+// the node gives the sequence numbers. A frame with a wrong type, size, length or time ends the connection, and also
+// much more sound than real time.
 func (s *sound) read(conn runner.PortConn, codec string, win *soundWindow, queue chan<- []byte) error {
 	r := bufio.NewReaderSize(conn, 4096)
 	var head [3]byte
-	var beat time.Time
+	var beat, paid time.Time // paid: the messages so far are real time up to here
+	var last uint32          // the time of the last sound
 	for seq := uint32(1); ; {
 		_ = conn.SetReadDeadline(time.Now().Add(s.times.den))
 		if _, err := io.ReadFull(r, head[:]); err != nil {
 			return err
+		}
+		now := time.Now()
+		if from := now.Add(-soundBurst * time.Second / soundRate); paid.Before(from) {
+			paid = from
+		}
+		if paid = paid.Add(time.Second / soundRate); paid.After(now) {
+			return errors.New("the sound helper sent much more than real time")
 		}
 		typ, n := head[0], int(binary.BigEndian.Uint16(head[1:]))
 		payload := n - 4 // after the time
@@ -225,12 +239,24 @@ func (s *sound) read(conn runner.PortConn, codec string, win *soundWindow, queue
 			if _, err := io.ReadFull(r, msg[1:]); err != nil {
 				return err
 			}
-			if now := time.Now(); now.Sub(beat) >= s.times.beat && len(queue) < cap(queue) {
+			if now.Sub(beat) >= s.times.beat && len(queue) < cap(queue) {
 				beat = now
 				queue <- msg
 			}
 			continue
 		}
+		start, err := r.Peek(min(n, 6)) // the time and the first bytes of the packet
+		if err != nil {
+			return err
+		}
+		if codec == runner.CodecOpus && !opus20ms(start[4:]) {
+			return errors.New("the sound helper sent an Opus packet that is not 20 ms")
+		}
+		at := binary.BigEndian.Uint32(start)
+		if seq > 1 && int32(at-last) < soundFrameMS { // the time wraps after 49 days
+			return errors.New("the sound helper sent a time that does not go forward")
+		}
+		last = at
 		if len(queue) == cap(queue) || !win.add(seq) {
 			if _, err := r.Discard(n); err != nil {
 				return err
@@ -247,6 +273,27 @@ func (s *sound) read(conn runner.PortConn, codec string, win *soundWindow, queue
 		queue <- msg // only this goroutine sends, so there is room
 		seq++
 	}
+}
+
+// opus20ms reads the length of an Opus packet from its first bytes (RFC 6716, section 3.1): the length of its frames, and
+// how many it has. The decoder of the client makes that much sound, also from a packet of some bytes.
+func opus20ms(p []byte) bool {
+	var frame int // in units of 2.5 ms
+	switch config := p[0] >> 3; {
+	case config < 12: // SILK: 10, 20, 40, 60 ms
+		frame = []int{4, 8, 16, 24}[config%4]
+	case config < 16: // hybrid: 10, 20 ms
+		frame = 4 << (config % 2)
+	default: // CELT: 2.5, 5, 10, 20 ms
+		frame = 1 << (config % 4)
+	}
+	switch p[0] & 3 {
+	case 0:
+		return frame == 8
+	case 1, 2:
+		return 2*frame == 8
+	}
+	return len(p) > 1 && int(p[1]&0x3f)*frame == 8
 }
 
 // soundWindow holds the frames that the client did not ack yet.

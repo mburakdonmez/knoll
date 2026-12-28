@@ -40,6 +40,14 @@ os.environ["XDG_RUNTIME_DIR"] = run
 # With a server address, libpulse never starts a server by itself. The latency of the apps is not for this program.
 os.environ["PULSE_SERVER"] = "unix:" + run + "/pulse/native"
 os.environ.pop("PULSE_LATENCY_MSEC", None)
+try:
+    os.makedirs(run, 0o700, exist_ok=True)  # a custom image can have none
+    # PulseAudio 16 writes errors to the log of the den when a listener with memfd starts while a program plays.
+    os.environ["PULSE_CLIENTCONFIG"] = run + "/knoll-client.conf"
+    with open(run + "/knoll-client.conf", "w") as f:
+        f.write("enable-memfd = no\n")
+except OSError as e:
+    end("err " + str(e).replace("\n", " ")[:200])
 
 
 def pactl(*args):

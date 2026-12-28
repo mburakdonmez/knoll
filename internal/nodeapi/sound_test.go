@@ -122,6 +122,9 @@ func frame(typ byte, ms uint32, payload []byte) []byte {
 	return append(b, payload...)
 }
 
+// packet is an Opus packet of 20 ms with one more byte.
+func packet(b byte) []byte { return []byte{0xfc, b} }
+
 func ack(seq uint32) []byte { return binary.BigEndian.AppendUint32([]byte{soundAck}, seq) }
 
 // slow never reaches a time limit; each heartbeat of the helper passes.
@@ -149,7 +152,7 @@ func TestSpeakerDropsForASlowListener(t *testing.T) {
 		t.Fatalf("header %+v", h)
 	}
 	for i := range uint32(100) {
-		conn.den.Write(frame(soundAudio, i*20, []byte{byte(i)}))
+		conn.den.Write(frame(soundAudio, i*20, packet(byte(i))))
 	}
 	conn.den.Write(frame(soundHeartbeat, 2000, nil))
 	var seqs []uint32
@@ -162,7 +165,7 @@ func TestSpeakerDropsForASlowListener(t *testing.T) {
 			break
 		}
 		seq, ms := binary.BigEndian.Uint32(msg[1:]), binary.BigEndian.Uint32(msg[5:])
-		if ms != (seq-1)*20 || len(msg) != 10 || msg[9] != byte(seq-1) {
+		if ms != (seq-1)*20 || len(msg) != 11 || msg[10] != byte(seq-1) {
 			t.Fatalf("message %v", msg)
 		}
 		seqs = append(seqs, seq)
@@ -187,7 +190,7 @@ func TestSpeakerDropsForASlowListener(t *testing.T) {
 		}
 	}()
 	for i := uint32(100); ; i++ {
-		conn.den.Write(frame(soundAudio, i*20, []byte{1}))
+		conn.den.Write(frame(soundAudio, i*20, packet(1)))
 		select {
 		case seq := <-got:
 			if seq <= 100 {
@@ -208,7 +211,10 @@ func TestSpeakerRefusesHostileFrames(t *testing.T) {
 		"unknown type":        {"opus", frame(9, 0, []byte("x"))},
 		"ack type":            {"opus", frame(soundAck, 0, nil)},
 		"empty opus":          {"opus", frame(soundAudio, 0, nil)},
-		"large opus":          {"opus", frame(soundAudio, 0, make([]byte, maxOpusFrame+1))},
+		"large opus":          {"opus", frame(soundAudio, 0, slices.Concat(packet(0), make([]byte, maxOpusFrame-1)))},
+		"opus of 120 ms":      {"opus", frame(soundAudio, 0, []byte{0xff, 6, 0})},
+		"opus of 60 ms":       {"opus", frame(soundAudio, 0, []byte{3 << 3, 0})},
+		"opus without count":  {"opus", frame(soundAudio, 0, []byte{0xff})},
 		"short pcm":           {"pcm", frame(soundAudio, 0, make([]byte, pcmFrame-1))},
 		"long pcm":            {"pcm", frame(soundAudio, 0, make([]byte, pcmFrame+4))},
 		"heartbeat with data": {"opus", frame(soundHeartbeat, 0, []byte("x"))},
@@ -224,6 +230,89 @@ func TestSpeakerRefusesHostileFrames(t *testing.T) {
 				t.Fatalf("got %v, %v", msg, err)
 			}
 		})
+	}
+}
+
+func TestOpus20ms(t *testing.T) {
+	for want, packets := range map[bool][][]byte{
+		true: {
+			{1 << 3}, {13 << 3}, {19 << 3}, {31<<3 | 4, 9}, // one frame: SILK, hybrid, CELT, stereo
+			{0<<3 | 1}, {30<<3 | 2}, {28<<3 | 3, 8}, {31<<3 | 3, 0xc1}, // 2 x 10, 2 x 10, 8 x 2.5, 1 x 20 with padding
+		},
+		false: {{0}, {2 << 3}, {12 << 3}, {28 << 3}, {31<<3 | 1}, {31<<3 | 2, 1}, {31<<3 | 3, 0}, {31<<3 | 3, 2}, {28<<3 | 3, 7}, {3}},
+	} {
+		for _, p := range packets {
+			if opus20ms(p) != want {
+				t.Errorf("%v: %v", p, !want)
+			}
+		}
+	}
+}
+
+// The time of the den says what is silence. It must go forward, also when it wraps.
+func TestSpeakerRefusesAWrongTime(t *testing.T) {
+	const top = ^uint32(0) - 19 // the last frame before the wrap
+	for name, tc := range map[string]struct {
+		codec string
+		times []uint32
+		ok    bool
+	}{
+		"forward":     {"opus", []uint32{40, 60, 9000}, true},
+		"wrap":        {"pcm", []uint32{top, 0, 20}, true},
+		"same time":   {"opus", []uint32{40, 40}, false},
+		"back":        {"pcm", []uint32{40, 20}, false},
+		"small steps": {"opus", []uint32{40, 41}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeSound{}
+			c, conn, _ := f.listen(t, tc.codec, slow)
+			go func() {
+				for _, ms := range tc.times {
+					payload := packet(0)
+					if tc.codec == "pcm" {
+						payload = make([]byte, pcmFrame)
+					}
+					conn.den.Write(frame(soundAudio, ms, payload))
+				}
+			}()
+			got := 0
+			for got < len(tc.times) {
+				if _, _, err := c.Read(t.Context()); err != nil {
+					if websocket.CloseStatus(err) != closeSoundEnded {
+						t.Fatal(err)
+					}
+					break
+				}
+				got++
+			}
+			if tc.ok != (got == len(tc.times)) {
+				t.Fatalf("got %d of %d frames", got, len(tc.times))
+			}
+		})
+	}
+}
+
+// A helper can send much sound at once after a pause of the computer, but not all the time.
+func TestSpeakerEndsAFastHelper(t *testing.T) {
+	f := &fakeSound{}
+	c, conn, _ := f.listen(t, "opus", slow)
+	go func() {
+		for {
+			if _, _, err := c.Read(t.Context()); err != nil {
+				return
+			}
+		}
+	}()
+	begin := time.Now()
+	sent := 0
+	for ; sent < 100*soundBurst; sent++ {
+		if _, err := conn.den.Write(frame(soundAudio, uint32(sent)*20, packet(0))); err != nil {
+			break
+		}
+	}
+	most := soundBurst + int(time.Since(begin).Seconds()*soundRate) + 2
+	if sent < soundBurst || sent > most {
+		t.Fatalf("the node read %d frames, want %d to %d", sent, soundBurst, most)
 	}
 }
 

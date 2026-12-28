@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mburakdonmez/knoll/images"
 	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -113,6 +118,40 @@ func TestSpeakerLimit(t *testing.T) {
 	}
 	if _, _, err := r.OpenSpeaker(ctx, desk.ID, CodecPCM); !errors.Is(err, ErrTooManyListeners) {
 		t.Fatalf("a close freed two places: %v", err)
+	}
+}
+
+// soundDriver runs sound.py with libraries that open no sound, so it needs no sound server.
+const soundDriver = `import ctypes, sys
+class Lib:
+    def __getattr__(self, name):
+        f = type("F", (), {"__call__": lambda *a: None})()
+        setattr(self, name, f)
+        return f
+ctypes.CDLL = lambda name: Lib()
+exec(sys.argv.pop(1))`
+
+// A custom image often has no /run/user/<uid>. The helper makes it, and does not say that the den has no sound server.
+func TestSoundHelperMakesTheRuntimeFolder(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs python3")
+	}
+	bin, dir := t.TempDir(), filepath.Join(t.TempDir(), "user", "1000")
+	if err := os.WriteFile(filepath.Join(bin, "pactl"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(python, "-c", soundDriver, soundProgram, CodecPCM, images.SoundConfig)
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "XDG_RUNTIME_DIR=" + dir}
+	if _, err := cmd.StdinPipe(); err != nil { // the helper ends with its stdin
+		t.Fatal(err)
+	}
+	out, _ := cmd.CombinedOutput()
+	if string(out) != "knoll-snd err no sound\n" {
+		t.Fatalf("status %q", out)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("runtime folder: %v %v", fi, err)
 	}
 }
 
