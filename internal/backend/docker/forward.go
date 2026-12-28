@@ -82,7 +82,11 @@ os._exit(0)`
 // forwardKill ends a relay and its child when the node closed first.
 const forwardKill = `kill -TERM -- "-$1" 2>/dev/null || kill -TERM "$1" 2>/dev/null; exit 0`
 
-const forwardHandshake = 30 * time.Second
+// forwardHandshake is the time limit from the first engine call to the status line. A variable for the tests.
+var forwardHandshake = 30 * time.Second
+
+// maxEarly is the limit of the stdout bytes before the status line. stdout can overtake stderr, but only by some reads.
+const maxEarly = 256 << 10
 
 func (b *Backend) Forward(ctx context.Context, id string, port int) (backend.Conn, error) {
 	if port < 1 || port > 65535 {
@@ -144,34 +148,41 @@ func (b *Backend) Stream(ctx context.Context, id string, opts backend.StreamOpti
 // line: the first stderr line that starts with prefix. It returns the line
 // without the prefix.
 func (b *Backend) execRelay(ctx context.Context, id, what, remote, prefix, user string, cmd []string) (*forwardConn, string, error) {
-	cr, err := b.cli.ExecCreate(ctx, id, client.ExecCreateOptions{
+	start, cancel := context.WithTimeoutCause(ctx, forwardHandshake, fmt.Errorf("%s relay: no answer in %s", what, forwardHandshake))
+	defer cancel()
+	cr, err := b.cli.ExecCreate(start, id, client.ExecCreateOptions{
 		User:         user,
 		Cmd:          cmd,
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
 	})
+	if start.Err() != nil {
+		return nil, "", context.Cause(start)
+	}
 	if err != nil {
 		return nil, "", mapErr(err)
 	}
-	att, err := b.cli.ExecAttach(ctx, cr.ID, client.ExecAttachOptions{})
+	att, err := b.cli.ExecAttach(start, cr.ID, client.ExecAttachOptions{})
 	if err != nil {
+		if start.Err() != nil {
+			return nil, "", context.Cause(start)
+		}
 		return nil, "", mapErr(err)
 	}
-	c := &forwardConn{b: b, container: id, remote: remote, hj: att.HijackedResponse}
+	c := &forwardConn{b: b, container: id, remote: remote, user: user, hj: att.HijackedResponse}
 	c.dm.r = att.Reader
-	stop := context.AfterFunc(ctx, func() { _ = att.Conn.SetReadDeadline(time.Unix(1, 0)) })
-	_ = att.Conn.SetReadDeadline(time.Now().Add(forwardHandshake))
+	stop := context.AfterFunc(start, func() { _ = att.Conn.SetReadDeadline(time.Unix(1, 0)) })
 	status, err := c.dm.status(prefix)
 	if !stop() {
+		// The program ends when its stdin ends, also when the engine starts it later.
 		att.Close()
-		return nil, "", ctx.Err()
+		return nil, "", context.Cause(start)
 	}
 	if err != nil {
 		att.Close()
 		return nil, "", fmt.Errorf("%s relay: %w", what, err)
 	}
-	_ = att.Conn.SetReadDeadline(time.Time{})
 	return c, status, nil
 }
 
@@ -180,6 +191,7 @@ type forwardConn struct {
 	b         *Backend
 	container string
 	remote    string // RemoteAddr
+	user      string // of the program, and of its kill: the container gives the pid
 	pid       int
 	hj        client.HijackedResponse
 	dm        demux
@@ -214,7 +226,7 @@ func (c *forwardConn) Close() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			_, _ = c.b.Exec(ctx, c.container, backend.ExecOptions{
-				Cmd: []string{"/bin/sh", "-c", forwardKill, "sh", strconv.Itoa(c.pid)}, User: "0",
+				Cmd: []string{"/bin/sh", "-c", forwardKill, "sh", strconv.Itoa(c.pid)}, User: c.user,
 			})
 		}()
 	})
@@ -272,6 +284,9 @@ func (d *demux) status(prefix string) (string, error) {
 				return "", fmt.Errorf("relay ended: %s", strings.TrimSpace(string(d.stderr)))
 			}
 			return "", err
+		}
+		if stream == 1 && len(d.pending)+n > maxEarly {
+			return "", errors.New("the program sent data before its status")
 		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(d.r, buf); err != nil {
