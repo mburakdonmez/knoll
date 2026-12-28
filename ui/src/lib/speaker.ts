@@ -214,10 +214,13 @@ export type SpeakerState =
   | { kind: 'no-server' }
   /** The den has too many listeners. */
   | { kind: 'too-many' }
+  /** The node cannot reach the sound port of the den: an old den on some engines. */
+  | { kind: 'no-port' }
+  /** Another program in the den has the sound port. */
+  | { kind: 'port-busy' }
 
-/** Close codes of the speaker WebSocket (internal/nodeapi/sound.go). */
-const NO_SERVER = 4010
-const TOO_MANY = 4011
+/** Close codes of the speaker WebSocket (internal/nodeapi/sound.go) that wait for the user. */
+const PROBLEMS = { 4010: 'no-server', 4011: 'too-many', 4013: 'no-port', 4014: 'port-busy' } as const
 
 const AUDIO = 1
 const ACK = 3
@@ -526,8 +529,8 @@ export class Speaker {
     const lost = (code = 0) => {
       if (ended) return
       end()
-      if (code === NO_SERVER || code === TOO_MANY) {
-        this.opts.onState({ kind: code === NO_SERVER ? 'no-server' : 'too-many' })
+      if (code in PROBLEMS) {
+        this.opts.onState({ kind: PROBLEMS[code as keyof typeof PROBLEMS] })
         return
       }
       if (started) this.unanswered = 0

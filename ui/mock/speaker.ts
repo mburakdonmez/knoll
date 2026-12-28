@@ -2,11 +2,12 @@ import type { WebSocket } from 'ws'
 
 /**
  * The sound of a mock den: a tone of 1 s, then 1 s of silence, as PCM. mode `none` is a den without a sound server,
- * `many` one with too many listeners (KNOLL_MOCK_SOUND).
+ * `many` one with too many listeners, `port` one without a sound port (KNOLL_MOCK_SOUND).
  */
 export function serveSpeaker(ws: WebSocket, mode?: string) {
   if (mode === 'none') return ws.close(4010, 'no sound server in the den')
   if (mode === 'many') return ws.close(4011, 'too many listeners')
+  if (mode === 'port') return ws.close(4013, 'the node cannot reach the sound port of the den')
   ws.send(JSON.stringify({ codec: 'pcm', rate: 24000, channels: 2, frame_ms: 20 }))
   const start = Date.now()
   let frame = 0

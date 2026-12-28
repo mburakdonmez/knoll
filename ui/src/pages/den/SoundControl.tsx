@@ -37,7 +37,12 @@ const TEXT: Record<Shown, string> = {
   'no-answer': 'The den gives no answer. Knoll tries again after some minutes.',
   'no-server': 'This den has no sound server.',
   'too-many': 'Too many people listen to this den now.',
+  'no-port': 'Knoll cannot reach the sound of this den.',
+  'port-busy': 'Another program in the den uses the TCP port 14713. Knoll needs it for the sound.',
 }
+
+/** The states that wait for the user. */
+const PROBLEMS: Shown[] = ['no-server', 'too-many', 'no-answer', 'no-port', 'port-busy']
 
 /** The short text on the button. */
 const LABEL: Partial<Record<Shown, string>> = {
@@ -47,6 +52,8 @@ const LABEL: Partial<Record<Shown, string>> = {
   'no-answer': 'No sound',
   'no-server': 'No sound',
   'too-many': 'No sound',
+  'no-port': 'No sound',
+  'port-busy': 'No sound',
 }
 
 /** The reason after a refused question for the microphone. */
@@ -122,7 +129,7 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
   }, [active, url, change])
 
   const shown: Shown = active ? state.kind : 'off'
-  const problem = shown === 'no-server' || shown === 'too-many' || shown === 'no-answer'
+  const problem = PROBLEMS.includes(shown)
   if (problem && asked) {
     setAsked(false)
     setOpens(opens + 1)
@@ -191,6 +198,8 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
                   {TEXT[shown]}
                 </p>
                 {shown === 'no-server' && <NoServer />}
+                {shown === 'no-port' && <NoPort den={den.name} />}
+                {shown === 'port-busy' && <p className="small">Stop that program, then select Try again.</p>}
                 {problem && (
                   <button type="button" className="btn small" onClick={() => speaker.current?.again()}>
                     Try again
@@ -245,6 +254,19 @@ function NoServer() {
       <p>Its image is older than the sound support. Run this command in the terminal of the den. All files stay.</p>
       <CopyField label="Command" value={INSTALL} />
       <p>Then select Try again, and start Firefox in the den again.</p>
+    </div>
+  )
+}
+
+function NoPort({ den }: { den: string }) {
+  return (
+    <div className="stack small">
+      <p>
+        The den is older than the sound support, and its container has no port for the sound. A clone of the den has the port and all
+        files. Select Clone… on the page of the den, or run this command on your computer.
+      </p>
+      <CopyField label="Command" value={`knoll den clone ${den}`} />
+      <p>Then open the clone and select Sound there.</p>
     </div>
   )
 }

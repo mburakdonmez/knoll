@@ -330,6 +330,8 @@ describe('Speaker', () => {
   it.each([
     [4010, 'no-server'],
     [4011, 'too-many'],
+    [4013, 'no-port'],
+    [4014, 'port-busy'],
   ])('does not connect again after close code %i, only when the user asks', async (code, kind) => {
     const s = await listen()
     lastSocket().end(code)

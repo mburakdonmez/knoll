@@ -75,6 +75,19 @@ describe('SoundControl', () => {
     expect(screen.queryByLabelText('Command')).toBeNull()
   })
 
+  it('shows the way to a clone for a den without a sound port', async () => {
+    renderControl()
+    await turnOn()
+    act(() => lastSocket().end(4013))
+    expect(screen.getByText('Knoll cannot reach the sound of this den.').closest('details')!.open).toBe(true)
+    expect(screen.getByLabelText('Command').textContent).toBe('knoll den clone dev')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
+    act(() => lastSocket().end(4014))
+    expect(screen.getByText(/Another program in the den uses the TCP port 14713/)).toBeTruthy()
+    expect(screen.queryByLabelText('Command')).toBeNull()
+  })
+
   it('opens the menu one time for each click on Sound, and not after each automatic try', async () => {
     vi.useFakeTimers()
     try {
