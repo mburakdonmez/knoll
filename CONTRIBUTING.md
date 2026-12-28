@@ -1,6 +1,8 @@
 # Contributing to Knoll
 
-Thank you for your help. This page tells you how to report a problem, ask for a feature, and send a change.
+Thank you for your help. This page tells you how to report a problem and ask for a feature.
+
+**Issues are welcome. We do not accept pull requests from outside yet.** The repository lets only collaborators open a pull request. If you have an idea for a fix, write it into an issue.
 
 By taking part, you agree to obey the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -12,8 +14,10 @@ By taking part, you agree to obey the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Send a change
 
+This section is for collaborators.
+
 1. For a large change, open an issue first, so that we can agree on the design.
-2. Fork the repository and make a branch from `main`.
+2. Make a branch from `main`.
 3. Set up the tools. See [docs/development.md](docs/development.md).
 4. Make the change. Keep one topic in each pull request.
 5. Run the tests and the linters on your machine:
@@ -26,11 +30,9 @@ By taking part, you agree to obey the [Code of Conduct](CODE_OF_CONDUCT.md).
 6. Update the documentation and `CHANGELOG.md` (section "Unreleased") when the behavior changes.
 7. Open a pull request and fill in the template.
 
-The GitHub Actions workflows do not run on a pull request from a fork. So the local test run in step 5 is necessary. A maintainer runs the checks before a merge.
-
 ## The development loop
 
-The maintainers use this loop with AI agents, and an outside contributor follows [Send a change](#send-a-change) instead.
+The maintainers use this loop with AI agents.
 
 Every issue, task or goal in this repository goes through this loop. One **manager** subagent owns one item from start to merge.
 

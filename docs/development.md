@@ -1,6 +1,6 @@
 # Development
 
-This page tells you how to build Knoll, run it from source, and test a change. Read [CONTRIBUTING.md](../CONTRIBUTING.md) before you open a pull request, and [Architecture](ARCHITECTURE.md) before you change an interface.
+This page tells you how to build Knoll, run it from source, and test a change. Read [CONTRIBUTING.md](../CONTRIBUTING.md) before you send a change, and [Architecture](ARCHITECTURE.md) before you change an interface.
 
 ## Tools
 
