@@ -242,7 +242,7 @@ export type SpeakerState =
   | { kind: 'port-busy' }
 
 /** Close codes of the speaker WebSocket (internal/nodeapi/sound.go) that wait for the user. */
-const PROBLEMS = { 4010: 'no-server', 4011: 'too-many', 4013: 'no-port', 4014: 'port-busy' } as const
+export const PROBLEMS = { 4010: 'no-server', 4011: 'too-many', 4013: 'no-port', 4014: 'port-busy' } as const
 
 export const AUDIO = 1
 export const ACK = 3

@@ -185,7 +185,7 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
                   {TEXT[shown]}
                 </p>
                 {shown === 'no-server' && <NoServer again="Try again" />}
-                {shown === 'no-port' && <NoPort den={den.name} />}
+                {shown === 'no-port' && <NoPort den={den.name} control="Sound" />}
                 {shown === 'port-busy' && <p className="small">Stop that program, then select Try again.</p>}
                 {problem && (
                   <button type="button" className="btn small" onClick={() => speaker.current?.again()}>
@@ -246,7 +246,8 @@ export function NoServer({ again }: { again: string }) {
   )
 }
 
-function NoPort({ den }: { den: string }) {
+/** The way to a clone with a sound port. control is the name of the control that the user selects there. */
+export function NoPort({ den, control }: { den: string; control: string }) {
   return (
     <div className="stack small">
       <p>
@@ -254,7 +255,7 @@ function NoPort({ den }: { den: string }) {
         files. Select Clone… on the page of the den, or run this command on your computer.
       </p>
       <CopyField label="Command" value={`knoll den clone ${den}`} />
-      <p>Then open the clone and select Sound there.</p>
+      <p>Then open the clone and select {control} there.</p>
     </div>
   )
 }

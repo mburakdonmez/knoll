@@ -9,7 +9,7 @@ import { screenPath, useScreenPoppedOut } from '../../lib/screenWindow'
 import type { OutputDevice as Device } from '../../lib/speaker'
 import { MicrophoneContext, microphoneSign } from './microphoneContext'
 import { endText } from './microphoneText'
-import { NoServer } from './SoundControl'
+import { NoPort, NoServer } from './SoundControl'
 
 interface MicrophoneProviderProps {
   nodeId: string
@@ -118,6 +118,7 @@ export function MicrophoneProvider({ nodeId, den, popout = false, children }: Mi
             <div className="mic-text">
               <strong>Microphone off.</strong> {endText(state.why, name)}
               {state.why === 'no-server' && <NoServer again="Turn on the microphone" />}
+              {state.why === 'no-port' && <NoPort den={den.name} control="Turn on the microphone" />}
             </div>
             <button type="button" className="btn small" onClick={() => setState({ kind: 'off' })}>
               Close

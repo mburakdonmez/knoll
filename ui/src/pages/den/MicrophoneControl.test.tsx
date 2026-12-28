@@ -157,6 +157,21 @@ describe('MicrophoneControl', () => {
     expect(screen.getByLabelText('Command').textContent).toContain('apt-get install -y --no-install-recommends pulseaudio')
   })
 
+  it.each([
+    [4013, 'Knoll cannot reach the sound of this den.', 'knoll den clone dev'],
+    [4014, 'Another program in the den uses the TCP port 14713.', undefined],
+  ])('says what to do when the node has no sound port (%i)', async (code, text, command) => {
+    const computer = stubMicrophone(mics)
+    renderControl()
+    await ready()
+    fireEvent.click(start())
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1))
+    act(() => lastSocket().end(code))
+    expect(screen.getByRole('alert').textContent).toContain(text)
+    expect(screen.queryByLabelText('Command')?.textContent).toBe(command)
+    expect(computer.open()).toEqual([])
+  })
+
   it('names the selected device that is not connected, and starts nothing', async () => {
     const computer = stubMicrophone([mics[0]])
     localStorage.setItem('knoll.microphone', JSON.stringify(mics[1]))

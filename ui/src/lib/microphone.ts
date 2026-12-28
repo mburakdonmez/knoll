@@ -1,4 +1,4 @@
-import { ACK, AUDIO, RATE, SILENT_MS, START_MS, Stretch, type Codec, type OutputDevice as Device } from './speaker'
+import { ACK, AUDIO, PROBLEMS, RATE, SILENT_MS, START_MS, Stretch, type Codec, type OutputDevice as Device } from './speaker'
 // Not inlined: the page may load no script from a data: URL.
 import workletUrl from './microphone.worklet.js?url&no-inline'
 
@@ -41,6 +41,10 @@ export type MicrophoneEnd =
   | 'failed'
   | 'no-server'
   | 'too-many'
+  /** The node cannot reach the sound port of the den: an old den on some engines. */
+  | 'no-port'
+  /** Another program in the den has the sound port. */
+  | 'port-busy'
   | 'den-stopped'
   | 'sound-ended'
   | 'lost'
@@ -55,7 +59,7 @@ export type MicrophoneState =
   | { kind: 'on'; label: string }
 
 /** Close codes of the node (internal/nodeapi/sound.go). */
-const ENDS: Record<number, MicrophoneEnd> = { 4010: 'no-server', 4011: 'too-many', 4003: 'den-stopped', 4012: 'sound-ended' }
+const ENDS: Record<number, MicrophoneEnd> = { ...PROBLEMS, 4003: 'den-stopped', 4012: 'sound-ended' }
 
 /** The desktop app sends this event to a page before its window hides (desktop/internal/launch/closed.go). */
 export const WINDOW_CLOSED = 'knoll:window-closed'

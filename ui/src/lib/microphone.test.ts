@@ -219,6 +219,8 @@ describe('Microphone', () => {
       [4010, 'no-server'],
       [4011, 'too-many'],
       [4012, 'sound-ended'],
+      [4013, 'no-port'],
+      [4014, 'port-busy'],
       [1006, 'lost'],
       [1000, 'lost'],
     ])('at the close code %i', async (code, why) => {

@@ -49,6 +49,10 @@ export function endText(why: MicrophoneEnd, device: string): string {
       return 'This den has no sound server.'
     case 'too-many':
       return 'Too many microphones are on in this den now.'
+    case 'no-port':
+      return 'Knoll cannot reach the sound of this den.'
+    case 'port-busy':
+      return 'Another program in the den uses the TCP port 14713. Knoll needs it for the sound. Stop that program, then turn the microphone on again.'
     case 'den-stopped':
       return 'The den stopped.'
     case 'sound-ended':
