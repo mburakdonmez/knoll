@@ -660,10 +660,13 @@ func TestSoundPortSaysOkLast(t *testing.T) {
 	if err := startSound(t.Context(), p, "c", "", make([]byte, 32)); err == nil || !strings.Contains(err.Error(), "Bad file descriptor") {
 		t.Fatalf("got %v", err)
 	}
-	if c, err := p.Dial(t.Context(), "", 0); err == nil {
-		c.Close()
-		t.Fatal("the port is open after the error")
-	}
+	p.until("the port is open after the error", func() bool { // the kernel can close it a moment after the exec
+		c, err := p.Dial(t.Context(), "", 0)
+		if err == nil {
+			c.Close()
+		}
+		return err != nil
+	})
 	p.program = soundPortProgram
 	key := bytes.Repeat([]byte{5}, 32)
 	p.start(key)
