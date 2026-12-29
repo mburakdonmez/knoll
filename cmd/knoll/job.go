@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -213,8 +214,8 @@ func (p *jobsPrinter) show(jobs []model.Job) {
 	}
 }
 
-// followJobs shows the jobs until they all end. Ctrl-C or the timeout
-// detaches: the jobs go on and the cancel commands are printed (detached true).
+// followJobs shows the jobs until they all end. Ctrl-C, SIGTERM or the timeout detaches: the jobs go on and the cancel
+// commands are printed (detached true). Only Ctrl-C is no error.
 func followJobs(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, n *model.NodeSummary, jobs []model.Job, timeout time.Duration) ([]model.Job, bool, error) {
 	node := apiclient.NodeRef(n)
 	p := newJobsPrinter(cmd)
@@ -224,16 +225,15 @@ func followJobs(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, n 
 		ids[i] = j.ID
 	}
 	last := jobs
-	_, stop, interrupted, err := waitInterruptible(ctx, timeout, func(wctx context.Context) error {
+	s, err := waitInterruptible(ctx, timeout, func(wctx context.Context) error {
 		got, err := c.WaitJobs(wctx, node, ids, pollInterval, p.show)
 		if len(got) == len(ids) {
 			last = got
 		}
 		return err
 	})
-	stop()
 	timedOut := errors.Is(err, context.DeadlineExceeded)
-	if !interrupted && !timedOut {
+	if s == nil && !timedOut {
 		return last, false, err
 	}
 	stderr := cmd.ErrOrStderr()
@@ -248,6 +248,9 @@ func followJobs(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, n 
 	}
 	if timedOut {
 		return last, true, fmt.Errorf("the jobs did not end in %s", timeout)
+	}
+	if s == syscall.SIGTERM {
+		return last, true, errTerminated()
 	}
 	return last, true, nil
 }

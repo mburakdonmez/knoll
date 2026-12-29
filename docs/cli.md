@@ -131,7 +131,9 @@ After the signal, Knoll says what sudo did:
 - sudo was successful: the root helper is set up.
 - sudo ended with an error: parts of the root helper can be there, for example its config or its service. Knoll does not know if the root step started. `knoll root-helper status` shows if the helper answers. To complete the setup, run `knoll root-helper setup` again. To remove the root helper, run `sudo knoll root-helper uninstall`.
 
-Ctrl-C while a runtime installs or starts asks if you want to cancel. At that question, a second Ctrl-C ends the command with exit code 130, and the answer no ends it with exit code 0. In both cases, the install or start goes on in the background. See [Runtimes](runtimes.md).
+Ctrl-C while a runtime installs or starts asks if you want to cancel. At that question, a second Ctrl-C ends the command with exit code 130, and the answer no ends it with exit code 0. In both cases, the install or start goes on in the background. After the answer yes, one more Ctrl-C ends the command with exit code 130, and the cancel can go on in the background. See [Runtimes](runtimes.md).
+
+SIGTERM ends a command that waits for a runtime or for jobs with exit code 143. The install, the start or the jobs go on in the background.
 
 ## Sign in
 

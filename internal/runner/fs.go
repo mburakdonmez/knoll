@@ -138,16 +138,26 @@ if [ -z "$n" ]; then exec tail -c "+$((off+1))" "$p"; fi
 tail -c "+$((off+1))" "$p" | head -c "$n"`
 
 // fsWriteScript makes the parents of $1 and writes stdin to the temp file
-// $2 next to it. A link is written through in place ("inplace" on stdout).
+// $2 next to it. A link is written through in place ("inplace" on stdout), and the exit code is that of the write.
+//
+// Each save that worked sets the time of the file with touch, here or in fsCommitScript. This gives gVisor and its host
+// one time for the file. Without it, gVisor shows the time of the host when the file leaves its cache, and the next save
+// says that the file changed. A touch that fails does not stop the save. After a write that failed, there is no touch.
 const fsWriteScript = fsLib + `f=$1; t=$2; root=$3
 if [ -d "$f" ]; then echo "$f" >&2; exit 11; fi
 fs_dir "$f"; fs_mkdirs "$d" "$root"
-if [ -L "$f" ]; then echo inplace; exec cat > "$f"; fi
+if [ -L "$f" ]; then
+  echo inplace; cat > "$f" || exit
+  touch -c "$f" 2>/dev/null
+  exit 0
+fi
 exec cat > "$t"`
 
 // fsCommitScript puts temp file $2 in place of $1, with the mode (and, as
 // root, the owner) of the old file. A new file made as root takes the owner of its folder.
+// The touch changes only $2 itself (-h), and makes no empty file when $2 is gone (-c). See fsWriteScript.
 const fsCommitScript = fsLib + `f=$1; t=$2; root=$3
+touch -h -c "$t" 2>/dev/null
 if [ -e "$f" ]; then
   m=$(stat -c %a "$f" 2>/dev/null) && chmod "$m" "$t"
   if [ "$root" = 1 ]; then o=$(stat -c %u:%g "$f" 2>/dev/null) && chown "$o" "$t"; fi

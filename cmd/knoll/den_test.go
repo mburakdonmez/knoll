@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -219,37 +220,48 @@ func (s *syncBuffer) String() string {
 }
 
 func TestSendEOFWaitsForQuietOutput(t *testing.T) {
-	out := &activityWriter{w: io.Discard}
-	out.touch()
-	var sent syncBuffer
-	done := make(chan struct{})
-	finished := make(chan struct{})
-	go func() {
-		sendEOFWhenIdle(&sent, out, done)
-		close(finished)
-	}()
+	// The clock of the bubble moves only when each goroutine waits, so a slow computer makes no pause in the output.
+	synctest.Test(t, func(t *testing.T) {
+		out := &activityWriter{w: io.Discard}
+		out.touch()
+		var sent syncBuffer
+		session, end := context.WithCancel(t.Context())
+		defer end()
+		finished := make(chan struct{})
+		go func() {
+			sendEOFWhenIdle(&sent, out, session.Done())
+			close(finished)
+		}()
+		// after checks what the shell got when d is over, and one moment before that.
+		after := func(d time.Duration, before, then, when string) {
+			t.Helper()
+			time.Sleep(d - time.Nanosecond)
+			synctest.Wait()
+			if got := sent.String(); got != before {
+				t.Fatalf("before %s: got %q, want %q", when, got, before)
+			}
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			if got := sent.String(); got != then {
+				t.Fatalf("after %s: got %q, want %q", when, got, then)
+			}
+		}
 
-	busyUntil := time.Now().Add(time.Second)
-	for time.Now().Before(busyUntil) {
+		for range 20 {
+			_, _ = out.Write([]byte("x"))
+			after(50*time.Millisecond, "", "", "the next output")
+		}
 		_, _ = out.Write([]byte("x"))
-		time.Sleep(50 * time.Millisecond)
-	}
-	if sent.String() != "" {
-		t.Fatal("Ctrl-D sent while the shell was still printing")
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for sent.String() == "" && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if sent.String() != "\x04" {
-		t.Fatalf("after quiet output want one Ctrl-D, got %q", sent.String())
-	}
-	close(done)
-	select {
-	case <-finished:
-	case <-time.After(time.Second):
-		t.Fatal("sendEOFWhenIdle must stop when the session ends")
-	}
+		after(500*time.Millisecond, "", "\x04", "500 ms without output")
+		after(2*time.Second, "\x04", "\x04\x04", "2 s without an answer")
+		end()
+		synctest.Wait()
+		select {
+		case <-finished:
+		default:
+			t.Fatal("sendEOFWhenIdle must stop when the session ends")
+		}
+	})
 }
 
 func TestNoRuntimeHint(t *testing.T) {
@@ -263,11 +275,17 @@ func TestNoRuntimeHint(t *testing.T) {
 
 func runRuntime(t *testing.T, hub *apiclienttest.Hub, args ...string) result {
 	t.Helper()
-	return runRuntimeIn(t, context.Background(), hub, strings.NewReader(""), args...)
+	return runRuntimeTo(t, context.Background(), hub, strings.NewReader(""), &bytes.Buffer{}, args...)
 }
 
-// runRuntimeIn is runRuntime with a context and any input.
-func runRuntimeIn(t *testing.T, ctx context.Context, hub *apiclienttest.Hub, stdin io.Reader, args ...string) result {
+// textWriter keeps what a command writes.
+type textWriter interface {
+	io.Writer
+	String() string
+}
+
+// runRuntimeTo is runRuntime with a context, any input and a writer for stderr.
+func runRuntimeTo(t *testing.T, ctx context.Context, hub *apiclienttest.Hub, stdin io.Reader, errOut textWriter, args ...string) result {
 	t.Helper()
 	t.Setenv("KNOLL_HOME", tempDir(t))
 	cli = clientFlags{}
@@ -279,9 +297,9 @@ func runRuntimeIn(t *testing.T, ctx context.Context, hub *apiclienttest.Hub, std
 	}
 	rt.AddCommand(runtimeLsCmd(), runtimeGVisorCmd(), runtimeIsolationCmd())
 	root.AddCommand(rt)
-	var out, errOut bytes.Buffer
+	var out bytes.Buffer
 	root.SetOut(&out)
-	root.SetErr(&errOut)
+	root.SetErr(errOut)
 	root.SetIn(stdin)
 	root.SetArgs(append([]string{"runtime", "--url", hub.URL(), "--token", hub.Token}, args...))
 	err := root.ExecuteContext(ctx)
@@ -390,15 +408,16 @@ func TestRuntimeCtrlCCancels(t *testing.T) {
 		{ID: model.EngineBuiltin, Name: "Built-in (gVisor)", Status: model.EngineNotInstalled, Actions: []string{model.EngineActionInstall, model.EngineActionCancel}},
 	})
 	hub.KeepEnginesBusy()
-	sig := make(chan os.Signal, 1)
-	sig <- os.Interrupt // Ctrl-C at once
-	oldInt, oldAsk := interrupts, askCancel
-	t.Cleanup(func() { interrupts, askCancel = oldInt, oldAsk })
-	interrupts = func() (<-chan os.Signal, func()) { return sig, func() {} }
+	oldAsk := askCancel
+	t.Cleanup(func() { askCancel = oldAsk })
+	install := func() result {
+		interrupt := signalsAt(t, at{"builtin: installing", os.Interrupt})
+		return runRuntimeTo(t, context.Background(), hub, strings.NewReader(""), interrupt, "install", "builtin", "--wait-timeout", "10s")
+	}
 	var asked string
-	askCancel = func(_ *cobra.Command, q string) (bool, error) { asked = q; return true, nil }
+	askCancel = func(_ context.Context, _ *cobra.Command, q string) (bool, error) { asked = q; return true, nil }
 
-	r := runRuntime(t, hub, "install", "builtin")
+	r := install()
 	if r.err != nil || !strings.Contains(asked, "Cancel the install of runtime builtin") || !strings.Contains(r.stderr, "Canceled.") ||
 		!strings.Contains(r.stdout, "not_installed") {
 		t.Fatalf("Ctrl-C: asked %q, %+v", asked, r)
@@ -409,9 +428,8 @@ func TestRuntimeCtrlCCancels(t *testing.T) {
 	}
 
 	// Answer no: the install goes on in the background.
-	sig <- os.Interrupt
-	askCancel = func(*cobra.Command, string) (bool, error) { return false, nil }
-	r = runRuntime(t, hub, "install", "builtin")
+	askCancel = func(context.Context, *cobra.Command, string) (bool, error) { return false, nil }
+	r = install()
 	if r.err != nil || !strings.Contains(r.stderr, "still installing in the background") {
 		t.Fatalf("Ctrl-C, no cancel: %+v", r)
 	}

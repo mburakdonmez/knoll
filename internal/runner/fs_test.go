@@ -269,9 +269,10 @@ func TestCopyTarDropsUnsafeMembers(t *testing.T) {
 // localFS runs the fs scripts of a fake den with the host /bin/sh, with
 // every absolute path argument moved under root.
 type localFS struct {
-	root string
-	mu   sync.Mutex
-	runs []backend.ExecOptions
+	root   string
+	commit func(tmp string) // runs before a save puts its temp file in place
+	mu     sync.Mutex
+	runs   []backend.ExecOptions
 }
 
 func (l *localFS) exec(ctx context.Context, opts backend.ExecOptions) (backend.ExecResult, error) {
@@ -286,6 +287,9 @@ func (l *localFS) exec(ctx context.Context, opts backend.ExecOptions) (backend.E
 		if strings.HasPrefix(args[i], "/") {
 			args[i] = l.root + args[i]
 		}
+	}
+	if l.commit != nil && args[1] == fsCommitScript {
+		l.commit(args[4])
 	}
 	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = opts.Stdin, opts.Stdout, opts.Stderr
@@ -362,10 +366,127 @@ func detail(err error) string {
 	return ""
 }
 
+// A save sets the time of the file. So gVisor and its host have one time, and the next save sees no false change.
+func TestSaveSetsTheTimeOfTheFile(t *testing.T) {
+	r, l, id := fsRunner(t)
+	const p = "/home/knoll/b.txt"
+	l.write(t, p, "old")
+	save := func(data string) error {
+		return r.WriteFile(context.Background(), id, p, strings.NewReader(data), nil, false)
+	}
+
+	early := time.Now().Add(-time.Hour)
+	l.commit = func(tmp string) {
+		if err := os.Chtimes(tmp, early, early); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := save("v1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(filepath.Join(l.root, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ModTime().Sub(early) < 30*time.Minute {
+		t.Errorf("the save kept the time %s of its temp file", st.ModTime())
+	}
+
+	l.commit = func(tmp string) { _ = os.Remove(tmp) }
+	if err := save("v2"); err == nil || l.read(t, p) != "v1" {
+		t.Errorf("a save without its temp file: %v, the file has %q", err, l.read(t, p))
+	}
+
+	l.commit = nil
+	l.touch(t, "exit 1")
+	if err := save("v3"); err != nil || l.read(t, p) != "v3" {
+		t.Errorf("a save whose touch fails: %v, the file has %q", err, l.read(t, p))
+	}
+}
+
+// touch replaces the touch of the scripts with a script.
+func (l *localFS) touch(t *testing.T, script string) {
+	t.Helper()
+	l.write(t, "/bin/touch", "#!/bin/sh\n"+script+"\n")
+	if err := os.Chmod(filepath.Join(l.root, "bin/touch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(l.root, "bin")+":"+os.Getenv("PATH"))
+}
+
+// A save through a link writes the file in place, and then sets its time too.
+func TestSaveThroughALinkSetsTheTime(t *testing.T) {
+	r, l, id := fsRunner(t)
+	const file, link = "/home/knoll/b.txt", "/home/knoll/link.txt"
+	l.write(t, file, "old")
+	for name, target := range map[string]string{link: "b.txt", "/home/knoll/broken.txt": "missing/b.txt"} {
+		if err := os.Symlink(target, filepath.Join(l.root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(p, data string) error {
+		return r.WriteFile(context.Background(), id, p, strings.NewReader(data), nil, false)
+	}
+
+	touch, err := exec.LookPath("touch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.touch(t, "exec '"+touch+"' -d 2001-01-01T00:00:00 \"$@\"") // a write after it would give the time of now
+	if err := save(link, "v1"); err != nil || l.read(t, file) != "v1" {
+		t.Fatalf("a save through a link: %v, the file has %q", err, l.read(t, file))
+	}
+	st, err := os.Stat(filepath.Join(l.root, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if y := st.ModTime().Year(); y > 2001 {
+		t.Errorf("the save did not set the time %s of the file", st.ModTime())
+	}
+	if st, err := os.Lstat(filepath.Join(l.root, link)); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link is gone: %v, %v", st, err)
+	}
+	if err := save("/home/knoll/broken.txt", "v1"); err == nil {
+		t.Error("a save into a missing folder through a link worked")
+	}
+	t.Run("a read-only file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can write a read-only file")
+		}
+		name, written := filepath.Join(l.root, file), time.Now().Add(-time.Hour)
+		if err := errors.Join(os.Chtimes(name, written, written), os.Chmod(name, 0o444)); err != nil {
+			t.Fatal(err)
+		}
+		if err := save(link, "v2"); Code(err) != model.ErrForbidden || l.read(t, file) != "v1" {
+			t.Errorf("a save: %v, the file has %q", err, l.read(t, file))
+		}
+		st, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.ModTime().Equal(written) {
+			t.Errorf("a save that failed changed the time %s of the file to %s", written, st.ModTime())
+		}
+		if err := os.Chmod(name, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	l.touch(t, "exit 1")
+	if err := save(link, "v2"); err != nil || l.read(t, file) != "v2" {
+		t.Errorf("a save whose touch fails: %v, the file has %q", err, l.read(t, file))
+	}
+}
+
 func TestRunnerFiles(t *testing.T) {
 	r, l, id := fsRunner(t)
 	ctx := context.Background()
 	l.write(t, "/home/knoll/b.txt", "hello world")
+	// Set the time of the file. gVisor can show another time for a new file some moments later, with no write in between.
+	written := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(filepath.Join(l.root, "home/knoll/b.txt"), written, written); err != nil {
+		t.Fatal(err)
+	}
 	l.write(t, "/home/knoll/.secret", "s")
 	l.write(t, "/home/knoll/Docs/x", "x")
 

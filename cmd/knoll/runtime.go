@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -276,62 +276,55 @@ func (p *progressPrinter) done() {
 // pollInterval is how often commands poll a long action. Tests shorten it.
 var pollInterval = time.Second
 
-// interrupts delivers Ctrl-C while a command follows a long action. Tests replace it.
-var interrupts = func() (<-chan os.Signal, func()) {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, os.Interrupt)
-	return ch, func() { signal.Stop(ch) }
+// nextSignal is ctx without the signal that ended it. It ends on the next Ctrl-C or SIGTERM.
+func nextSignal(ctx context.Context) (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt, syscall.SIGTERM)
 }
 
-// askCancel asks whether Ctrl-C cancels the action. An earlier Ctrl-C is the reason for the question, so it does not
-// end it. The error is that of a signal at the question. Tests replace it.
-var askCancel = func(cmd *cobra.Command, question string) (bool, error) {
-	err := askYes(context.WithoutCancel(contextOf(cmd)), cmd, question)
+// askCancel asks whether Ctrl-C cancels the action. An earlier Ctrl-C is the reason for the question, so ctx is that of
+// nextSignal. The error is that of a signal in ctx. Tests replace it.
+var askCancel = func(ctx context.Context, cmd *cobra.Command, question string) (bool, error) {
+	err := askYes(ctx, cmd, question)
 	if _, ended := errors.AsType[*exitError](err); ended {
 		return false, err
 	}
 	return err == nil, nil
 }
 
-// waitInterruptible runs wait until it ends, times out or sees Ctrl-C. base outlives Ctrl-C for the cancel request;
-// stop ends the Ctrl-C watch so a second Ctrl-C ends the process.
-func waitInterruptible(ctx context.Context, timeout time.Duration, wait func(context.Context) error) (base context.Context, stop func(), interrupted bool, err error) {
-	sig, stop := interrupts()
-	base = context.WithoutCancel(ctx)
-	wctx, wcancel := context.WithTimeout(base, timeout)
-	defer wcancel()
-	var hit atomic.Bool
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-sig:
-			hit.Store(true)
-			wcancel()
-		case <-done:
-		}
-	}()
-	err = wait(wctx)
-	close(done)
-	return base, stop, hit.Load(), err
+// waitInterruptible runs wait until it ends or times out, or until a signal ends ctx. It returns this signal. ctx is that
+// of commandContext: it sees Ctrl-C and SIGTERM from the start of the command, so a signal from before the wait counts.
+func waitInterruptible(ctx context.Context, timeout time.Duration, wait func(context.Context) error) (os.Signal, error) {
+	wctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := wait(wctx)
+	if err == nil {
+		return nil, nil
+	}
+	return endedBy(ctx), err
 }
 
-// follow waits until the runtime leaves a busy status. On Ctrl-C it asks
-// to cancel an install or start; else, and after a signal at that question, the action goes on in the background.
+// errTerminated is the error of a command that SIGTERM ends while an action goes on.
+func errTerminated() error { return signalError(syscall.SIGTERM, "ended by SIGTERM") }
+
+// follow waits until the runtime leaves a busy status. On Ctrl-C it asks to cancel an install or start. After the answer
+// no, SIGTERM or a signal at that question, the action goes on in the background.
 func follow(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, node string, e *model.Engine, timeout time.Duration, p *progressPrinter) (*model.Engine, error) {
 	last := e
 	p.engine(*e)
-	base, stop, interrupted, err := waitInterruptible(ctx, timeout, func(wctx context.Context) error {
+	s, err := waitInterruptible(ctx, timeout, func(wctx context.Context) error {
 		got, err := c.WaitEngine(wctx, node, e.ID, pollInterval, p.engine)
 		if got != nil {
 			last = got
 		}
 		return err
 	})
-	defer stop()
-	p.done()
-	if !interrupted {
+	if s == nil {
+		p.done()
 		return last, err
 	}
+	next, stop := nextSignal(ctx) // before the next text
+	defer stop()
+	p.done()
 	stderr := cmd.ErrOrStderr()
 	what := "install"
 	if last.Status == model.EngineStarting {
@@ -339,23 +332,30 @@ func follow(ctx context.Context, cmd *cobra.Command, c *apiclient.Client, node s
 	}
 	var yes bool
 	err = nil // the interrupted wait
-	if slices.Contains(last.Actions, model.EngineActionCancel) {
-		yes, err = askCancel(cmd, fmt.Sprintf("Cancel the %s of runtime %s? Downloads stay for the next try.", what, last.ID))
+	if s == syscall.SIGTERM {
+		err = errTerminated()
+	} else if slices.Contains(last.Actions, model.EngineActionCancel) {
+		yes, err = askCancel(next, cmd, fmt.Sprintf("Cancel the %s of runtime %s? Downloads stay for the next try.", what, last.ID))
 	}
 	if !yes {
 		say(stderr, "Runtime %s is still %s in the background. Follow it with: knoll runtime ls\n", last.ID, last.Status)
 		return last, err
 	}
-	stop()
-	got, err := c.EngineAction(base, node, last.ID, model.EngineActionRequest{Action: model.EngineActionCancel})
-	if err != nil {
-		return last, err
+	got, err := c.EngineAction(next, node, last.ID, model.EngineActionRequest{Action: model.EngineActionCancel})
+	if err == nil {
+		p.engine(*got)
+		s, err = waitInterruptible(next, 3*time.Minute, func(wctx context.Context) (err error) {
+			got, err = c.WaitEngine(wctx, node, last.ID, pollInterval, p.engine)
+			return err
+		})
+		p.done()
+	} else {
+		got, s = last, endedBy(next)
 	}
-	cctx, ccancel := context.WithTimeout(base, 3*time.Minute)
-	defer ccancel()
-	p.engine(*got)
-	got, err = c.WaitEngine(cctx, node, last.ID, pollInterval, p.engine)
-	p.done()
+	if s != nil {
+		say(stderr, "The cancel of runtime %s can go on in the background. See the runtime with: knoll runtime ls\n", last.ID)
+		return last, signalError(s, "canceled")
+	}
 	if err == nil {
 		sayln(stderr, "Canceled.")
 	}

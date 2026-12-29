@@ -148,6 +148,7 @@ func TestSilentBuiltinManager(t *testing.T) {
 			m := &silentManager{fakeEngine: &fakeEngine{status: model.EngineRunning}, silent: make(chan struct{}), waits: waits}
 			d.builtin = m
 			r = startRunner(t, home, d)
+			waitEngine(t, r, model.EngineDocker)
 			waitFor(t, "a den that says that its runtime does not answer", func() bool {
 				got := listed(t, r, b.ID)
 				return got.State == model.StateStopped && strings.HasPrefix(got.Error, "The Built-in (gVisor) runtime does not answer.")

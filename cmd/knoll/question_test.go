@@ -63,7 +63,9 @@ func TestCtrlCBeforeTheQuestion(t *testing.T) {
 		<-asked
 		_, _ = io.WriteString(typed, "y\n")
 	}()
-	if yes, err := askCancel(askingCommand(ctx, in), "Cancel?"); !yes || err != nil {
+	next, stopNext := nextSignal(ctx)
+	defer stopNext()
+	if yes, err := askCancel(next, askingCommand(ctx, in), "Cancel?"); !yes || err != nil {
 		t.Fatalf("the cancel question gave %v, %v", yes, err)
 	}
 }

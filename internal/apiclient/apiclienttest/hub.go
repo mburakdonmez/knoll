@@ -52,6 +52,7 @@ type Hub struct {
 	engineTarget map[string]engineTarget    // engine id -> status after busy polls
 	engineReqs   []model.EngineActionRequest
 	enginesBusy  bool // KeepEnginesBusy
+	cancelsBusy  bool // KeepCancelsBusy
 
 	images       map[string]map[string][]*model.ImageStatus // node id -> engine -> rows
 	imageReqs    []model.ImageActionRequest
@@ -564,6 +565,13 @@ func (h *Hub) KeepEnginesBusy() {
 	h.enginesBusy = true
 }
 
+// KeepCancelsBusy makes the cancel of an install or a start never end. Its step is "Canceling".
+func (h *Hub) KeepCancelsBusy() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.enginesBusy, h.cancelsBusy = true, true
+}
+
 // EngineActions returns the engine actions received so far, as "id:action".
 func (h *Hub) EngineActions() []model.EngineActionRequest {
 	h.mu.Lock()
@@ -658,7 +666,9 @@ func (h *Hub) engineAction(w http.ResponseWriter, r *http.Request) {
 	case model.EngineActionRemove:
 		e.Status, e.Default = model.EngineNotInstalled, false
 	case model.EngineActionCancel:
-		if _, ok := h.engineTarget[e.ID]; ok {
+		if _, ok := h.engineTarget[e.ID]; ok && h.cancelsBusy {
+			e.Progress = &model.Progress{Step: "Canceling"}
+		} else if ok {
 			delete(h.engineTarget, e.ID)
 			e.Status, e.Progress = model.EngineNotInstalled, nil
 		}
