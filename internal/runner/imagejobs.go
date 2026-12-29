@@ -167,7 +167,9 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 	}
 	stop()
 	if err != nil {
-		m.undo(be, before, ref, &out)
+		if !errors.Is(err, errLoadLeft) {
+			m.undo(be, before, ref, &out)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -191,7 +193,7 @@ func loadFile(ctx context.Context, r *Runner, be backend.Backend, path, ref stri
 	defer end()
 	if err := be.LoadImage(lctx, &countingReader{ctx: ctx, r: f, moved: moved}, out.add); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return r.loadCanceled(ctx, lctx, ref)
 		}
 		return fmt.Errorf("load %s: %w", ref, err)
 	}
@@ -360,7 +362,7 @@ const stepsEnd = 10 * time.Second
 // undo removes only what a canceled or failed build or load can name as its own: the tag ref and the images of out.
 // Never delete something because it is new: the user works in the same engine (docs/ARCHITECTURE.md, "Jobs").
 func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref string, out *jobOutput) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.r.ctx), cleanupTimeout)
+	ctx, cancel := m.r.undoContext()
 	defer cancel()
 	ctx, end := m.r.whileAnswers(ctx, be)
 	defer end()

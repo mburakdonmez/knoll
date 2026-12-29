@@ -98,6 +98,9 @@ type Runner struct {
 	cancel      context.CancelFunc
 	closeCtx    context.Context // ends at the start of Close, before ctx
 	stopClosing context.CancelFunc
+	loadsCtx    context.Context // ends cleanupTimeout after the start of Close, see untilSilent and undoContext
+	leaveLoads  context.CancelFunc
+	closeOnce   sync.Once
 	wg          sync.WaitGroup
 
 	enqMu     sync.Mutex // an enqueue with the note of its id. Take it before mu. No cleanup of a job runs under it
@@ -201,11 +204,13 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 	}
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	closing, stopClosing := context.WithCancel(rctx)
+	loads, leaveLoads := context.WithCancel(context.Background())
 	r := &Runner{
 		cfg: cfg, nodeID: nodeID, store: st, deps: d, act: act,
 		log:    slog.Default().With("component", "runner"),
 		ctx:    rctx,
 		cancel: cancel, closeCtx: closing, stopClosing: stopClosing,
+		loadsCtx: loads, leaveLoads: leaveLoads,
 		locks: map[string]*denLock{}, creating: map[string]*createOp{}, jobIDs: map[string]bool{},
 		snapshotting: map[string]cloneSnap{}, cloneRuns: map[string]*cloneRun{}, clonesIn: map[string]*cloneIn{}, cloneWhys: map[string]cloneWhy{},
 		cloneMu: make(chan struct{}, 1),
@@ -368,9 +373,14 @@ func (r *Runner) enqueueNoted(s jobs.Spec) (model.Job, error) {
 	return j, nil
 }
 
-// CloseSoon tells that Close comes soon. Work in an engine that does not answer then ends after callWait. knoll serve calls
-// it before it ends the job queue.
-func (r *Runner) CloseSoon() { r.stopClosing() }
+// CloseSoon tells that Close comes soon. Work in an engine that does not answer then ends after callWait, and the wait
+// for an image load that the engine still works on after cleanupTimeout. knoll serve calls it before it ends the job queue.
+func (r *Runner) CloseSoon() {
+	r.closeOnce.Do(func() {
+		r.stopClosing()
+		time.AfterFunc(cleanupTimeout, r.leaveLoads)
+	})
+}
 
 // Close stops background work and closes the store and the engine clients.
 // Dens keep running. Jobs of the runner are canceled: the queue may
@@ -408,19 +418,25 @@ func (r *Runner) Close() error {
 	return errors.Join(r.store.Close(), r.act.Close())
 }
 
-// cancelJobs cancels the active jobs in ids.
+// cancelJobs cancels the active jobs in ids, all at the same time, and waits for them: the clean-up of a job must not lose
+// its time to a load that does not end (undoContext).
 func (r *Runner) cancelJobs(ids map[string]bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	// The extra second is for the end of a load that Knoll leaves to the engine at cleanupTimeout.
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout+time.Second)
 	defer cancel()
+	var wg sync.WaitGroup
 	for _, j := range r.jobs.List() {
 		if !ids[j.ID] || (j.State != model.JobQueued && j.State != model.JobRunning) {
 			continue
 		}
-		var ended *jobs.Error // the job ended after the read, for example a load with its download
-		if _, err := r.jobs.Cancel(ctx, j.ID); err != nil && !errors.As(err, &ended) {
-			r.log.Warn("cancel job at close", "job", j.ID, "err", err)
-		}
+		wg.Go(func() {
+			var ended *jobs.Error // the job ended after the read, for example a load with its download
+			if _, err := r.jobs.Cancel(ctx, j.ID); err != nil && !errors.As(err, &ended) {
+				r.log.Warn("cancel job at close", "job", j.ID, "err", err)
+			}
+		})
 	}
+	wg.Wait()
 }
 
 // busy reports dens with a lifecycle change in progress, without the creations (busyOf).

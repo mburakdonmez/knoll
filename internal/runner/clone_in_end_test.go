@@ -525,38 +525,56 @@ func TestCloneInCallsUseTheirLink(t *testing.T) {
 	}
 }
 
-// The settings change, and Close waits for the job before the clone. The clone starts at that moment, and the next start
-// removes it: the job does not say that the clone is done.
+// The settings change while the finish starts the clone. The source node gets an error, the job does not say that the
+// clone is done, and the next start removes the clone.
 func TestFinishOfACloneInWhileTheRunnerCloses(t *testing.T) {
 	const cid = "aaaaaaaaac01"
-	c, other := newCloneTarget(t, Config{}), newGate(t)
-	if _, err := c.enqueue(jobs.Spec{Kind: model.JobImageLoad, Title: "Load", Run: func(ctx context.Context, _ func(*model.Progress)) error {
-		return other.hook(ctx)
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	within(t, "the load", other.in)
-	c.prepare(t, cid)
-	f := c.sendHome(t, cid)
-	closed := make(chan struct{})
-	c.f.start = func(context.Context) error {
-		go func() { c.Close(); close(closed) }()
-		for !c.Closed() {
-			time.Sleep(time.Millisecond)
+	finish := func(t *testing.T, c *cloneTarget, start func(context.Context) error) {
+		t.Helper()
+		c.prepare(t, cid)
+		f := c.sendHome(t, cid)
+		c.f.start = start
+		if _, err := c.relay.Finish(context.Background(), "l1", cid, f); !errors.Is(err, ErrClosed) {
+			t.Fatalf("the source node gets %v", err)
 		}
-		return nil
 	}
-	if _, err := c.relay.Finish(context.Background(), "l1", cid, f); !errors.Is(err, ErrClosed) {
-		t.Fatalf("the source node gets %v", err)
+	next := func(t *testing.T, c *cloneTarget, closed <-chan struct{}) {
+		t.Helper()
+		within(t, "the end of Close", closed)
+		c.f.start = nil
+		c.Runner = newEngineTestRunner(t, c.home, twoEngines(nil, c.f), Config{})
+		c.nothing(t, cid)
 	}
-	if j := waitJob(t, c.Runner, c.job(t, cid).ID); j.State != model.JobFailed || j.Error != ErrClosed.Error() {
-		t.Fatalf("job %+v", j)
-	}
-	other.open()
-	within(t, "the stop", closed)
-	c.f.start = nil
-	c.Runner = newEngineTestRunner(t, c.home, twoEngines(nil, c.f), Config{})
-	c.nothing(t, cid)
+	t.Run("the finish ends before the cancel of the job", func(t *testing.T) {
+		c, closed := newCloneTarget(t, Config{}), make(chan struct{})
+		cancels := sync.OnceFunc(c.enqMu.Unlock)
+		finish(t, c, func(context.Context) error {
+			c.enqMu.Lock() // Close takes it after it refuses new work, and before it cancels the jobs
+			t.Cleanup(cancels)
+			go func() { c.Close(); close(closed) }()
+			for !c.Closed() {
+				time.Sleep(time.Millisecond)
+			}
+			return nil
+		})
+		if j := waitJob(t, c.Runner, c.job(t, cid).ID); j.State != model.JobFailed || j.Error != ErrClosed.Error() {
+			t.Fatalf("job %+v", j)
+		}
+		cancels()
+		next(t, c, closed)
+	})
+	t.Run("the cancel of the job comes first", func(t *testing.T) {
+		c, closed := newCloneTarget(t, Config{}), make(chan struct{})
+		finish(t, c, func(ctx context.Context) error {
+			go func() { c.Close(); close(closed) }()
+			<-ctx.Done() // the cancel ended the clone
+			return nil   // the engine started it in any case
+		})
+		if j := waitJob(t, c.Runner, c.job(t, cid).ID); j.State != model.JobCanceled {
+			t.Fatalf("job %+v", j)
+		}
+		next(t, c, closed)
+	})
 }
 
 // The idle limit is for a source node that is silent. It does not end a clone while the engine of this node works.

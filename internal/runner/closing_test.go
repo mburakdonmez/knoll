@@ -3,13 +3,16 @@ package runner
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mburakdonmez/knoll/images"
+	"github.com/mburakdonmez/knoll/internal/backend"
 	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
@@ -228,5 +231,215 @@ func TestDeleteAfterTheEndOfAStop(t *testing.T) {
 	m.finish()
 	if err := r.Delete(ctx, b.ID); err != nil || !isGone(r, b.ID) {
 		t.Errorf("delete = %v", err)
+	}
+}
+
+// endlessLoad is an engine that answers each call, but never ends an image load. The load takes the whole upload, and
+// it ends only when the client goes away.
+type endlessLoad struct {
+	*fakeBackend
+	loading, free chan struct{}
+}
+
+func (e *endlessLoad) LoadImage(ctx context.Context, archive io.Reader, _ func(backend.ImageProgress)) error {
+	if _, err := io.Copy(io.Discard, archive); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.images[images.Tag(string(model.KindShell))] = true
+	e.mu.Unlock()
+	close(e.loading)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.free:
+		return nil
+	}
+}
+
+// closeWays are the two ways to close a runner: knoll serve ends the job queue first when it stops.
+var closeWays = map[string]func(q *jobs.Queue, r *Runner) error{
+	"change of the settings": func(_ *jobs.Queue, r *Runner) error { return r.Close() },
+	"stop of Knoll":          func(q *jobs.Queue, r *Runner) error { r.CloseSoon(); q.Close(); return r.Close() },
+}
+
+// Close waits a limited time for a load that the engine never ends. Then it leaves the load to the engine (#121).
+func TestCloseLeavesAnEndlessLoad(t *testing.T) {
+	for name, closes := range closeWays {
+		t.Run(name, func(t *testing.T) {
+			shortLimits(t, time.Minute)
+			setFor(t, &cleanupTimeout, 500*time.Millisecond)
+			logs := captureLog(t)
+			fx := newReleaseFixture(t)
+			e := &endlessLoad{fakeBackend: newFake(), loading: make(chan struct{}), free: make(chan struct{})}
+			d := hangDeps(e, secondEngine())
+			d.release = fx.source
+			q := jobs.New("node")
+			t.Cleanup(q.Close)
+			r := newEngineTestRunner(t, tempHome(t), d, Config{Version: testRelease, Jobs: q})
+			t.Cleanup(func() { close(e.free) }) // before the clean-ups above, for a Close that waits
+			waitEngine(t, r, model.EngineDocker)
+			prepareOn(t, r, model.EngineDocker, model.KindShell, "")
+			load := imageJob(t, r, model.EngineDocker, model.JobImageLoad).ID
+			within(t, "the load", e.loading)
+			start := time.Now()
+			mustInTime(t, name, func(context.Context) error { return closes(q, r) })
+			if took := time.Since(start); took < cleanupTimeout {
+				t.Errorf("Close left the load after %s", took)
+			}
+			if j, _ := q.Get(load); j.State != model.JobCanceled {
+				t.Errorf("the load is %s: %s", j.State, j.Error)
+			}
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if !e.images[images.Tag(string(model.KindShell))] {
+				t.Error("Close undid a load that the engine still works on")
+			}
+			if n := strings.Count(logs.String(), "leaves an image load to the engine"); n != 1 {
+				t.Errorf("%d lines in the log about the load", n)
+			}
+			if ref := images.Tag(string(model.KindShell)); !strings.Contains(logs.String(), "image="+ref) {
+				t.Errorf("the log does not name the image %s: %s", ref, logs)
+			}
+			if s := logs.String(); strings.Contains(s, "cancel job at close") {
+				t.Errorf("a second line about the load: %s", s)
+			}
+		})
+	}
+}
+
+// A load that ends inside the limit is undone, as after a cancel by the user.
+func TestCloseUndoesALoadThatEnds(t *testing.T) {
+	for name, closes := range closeWays {
+		t.Run(name, func(t *testing.T) {
+			fx := newReleaseFixture(t)
+			q := jobs.New("node")
+			t.Cleanup(q.Close)
+			f := newFake()
+			f.loadDelay, f.imageWaiting = 200*time.Millisecond, make(chan string, 1)
+			d := fakeDeps(f, nil, nil)
+			d.release = fx.source
+			r := newEngineTestRunner(t, tempHome(t), d, Config{Version: testRelease, Jobs: q})
+			prepareOn(t, r, model.EngineDocker, model.KindShell, "")
+			within(t, "the load", f.imageWaiting)
+			mustInTime(t, name, func(context.Context) error { return closes(q, r) })
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.images[images.Tag(string(model.KindShell))] || len(f.untagged) != 0 {
+				t.Errorf("the load left %v %v", f.images, f.untagged)
+			}
+		})
+	}
+}
+
+// hangRemoval is an engine that answers, but does not end the removal of an image.
+type hangRemoval struct{ *fakeBackend }
+
+func (h hangRemoval) RemoveImage(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (h hangRemoval) RemoveImageID(ctx context.Context, _ string) error {
+	return h.RemoveImage(ctx, "")
+}
+
+// The undo of a load that ends during a close has the rest of the limit of the close, not a limit of its own.
+func TestCloseHasOneLimitForALoadAndItsUndo(t *testing.T) {
+	loads := map[string]func(t *testing.T, r *Runner){
+		"image": func(t *testing.T, r *Runner) { prepareOn(t, r, model.EngineDocker, model.KindShell, "") },
+		"clone": func(t *testing.T, r *Runner) {
+			src := denIn(t, r, "dev", model.EngineBuiltin)
+			waitState(t, r, src.ID, model.StateRunning)
+			if _, err := r.Clone(context.Background(), src.ID, model.CloneRequest{Engine: model.EngineDocker, Isolation: model.RuntimeRunc}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, closes := range closeWays {
+		for what, load := range loads {
+			t.Run(what+", "+name, func(t *testing.T) {
+				shortLimits(t, time.Minute)
+				setFor(t, &cleanupTimeout, 2*time.Second)
+				f, loading := newFake(), make(chan struct{}, 1)
+				f.loadGate = func() func() {
+					return func() { loading <- struct{}{}; time.Sleep(1500 * time.Millisecond) } // the engine ends the load late
+				}
+				d := hangDeps(hangRemoval{f}, cloneFake())
+				d.release = newReleaseFixture(t).source
+				q := jobs.New("node")
+				t.Cleanup(q.Close)
+				r := newEngineTestRunner(t, tempHome(t), d, Config{Version: testRelease, Jobs: q})
+				waitEngine(t, r, model.EngineDocker)
+				load(t, r)
+				within(t, "the load", loading)
+				start := time.Now()
+				mustInTime(t, name, func(context.Context) error { return closes(q, r) })
+				if took := time.Since(start); took > 3*time.Second {
+					t.Errorf("Close took %s with a limit of %s", took, cleanupTimeout)
+				}
+			})
+		}
+	}
+}
+
+// obeysContext is an engine whose calls fail when their context ended, as those of the client of a real engine.
+type obeysContext struct{ *fakeBackend }
+
+func (o obeysContext) List(ctx context.Context, labels map[string]string) ([]backend.Container, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return o.fakeBackend.List(ctx, labels)
+}
+
+func (o obeysContext) AllImages(ctx context.Context) ([]backend.Image, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return o.fakeBackend.AllImages(ctx)
+}
+
+func (o obeysContext) RemoveImageID(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return o.fakeBackend.RemoveImageID(ctx, id)
+}
+
+// A load that does not end does not take the time of the undo of a build on the other engine.
+func TestCloseUndoesABuildNextToAnEndlessLoad(t *testing.T) {
+	for name, closes := range closeWays {
+		t.Run(name, func(t *testing.T) {
+			shortLimits(t, time.Minute)
+			setFor(t, &cleanupTimeout, 500*time.Millisecond)
+			e := &endlessLoad{fakeBackend: newFake(), loading: make(chan struct{}), free: make(chan struct{})}
+			f := newFake()
+			f.buildMakes = []string{layer1}
+			d := hangDeps(e, f)
+			dial := d.dial
+			d.dial = func(host string) (backend.Backend, error) {
+				if host == fakeBuiltinHost {
+					return obeysContext{f}, nil
+				}
+				return dial(host)
+			}
+			d.release = newReleaseFixture(t).source
+			q := jobs.New("node")
+			t.Cleanup(q.Close)
+			r := newEngineTestRunner(t, tempHome(t), d, Config{Version: testRelease, Jobs: q})
+			t.Cleanup(func() { close(e.free) }) // before the clean-ups above, for a Close that waits
+			waitEngine(t, r, model.EngineDocker)
+			waitEngine(t, r, model.EngineBuiltin)
+			prepareOn(t, r, model.EngineDocker, model.KindShell, "")
+			within(t, "the load", e.loading)
+			blockHeavy(t, r, f, model.EngineBuiltin) // the build of the desktop image, after the load
+			mustInTime(t, name, func(context.Context) error { return closes(q, r) })
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.untagged) != 0 {
+				t.Errorf("the build left %v", f.untagged)
+			}
+		})
 	}
 }

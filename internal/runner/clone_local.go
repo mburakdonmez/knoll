@@ -51,10 +51,10 @@ func (r *Runner) runCloneLocal(ctx context.Context, report func(*model.Progress)
 	err := r.cloneLocalSteps(ctx, clone, p, run, d, steps)
 	if err != nil {
 		r.log.Warn("clone failed", "clone", clone.ID, "source", run.source, "err", err, "steps", steps.times)
-		if r.ctx.Err() != nil {
+		if r.ctx.Err() != nil || errors.Is(err, errLoadLeft) {
 			return err // Knoll stops: the recovery at the next start ends the clone
 		}
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cleanupTimeout)
+		cctx, cancel := r.undoContext()
 		defer cancel()
 		if rerr := r.recoverCloneID(cctx, clone.ID); rerr != nil {
 			r.log.Warn("clean up a failed clone", "clone", clone.ID, "err", rerr)
@@ -451,7 +451,7 @@ func (r *Runner) copyImage(ctx context.Context, from, to backend.Backend, ref st
 		defer rc.Close()
 		return loadStream(ctx, r, to, rc, ref, &out, moved)
 	}()
-	if err != nil {
+	if err != nil && !errors.Is(err, errLoadLeft) {
 		r.img.undo(to, before, ref, &out)
 	}
 	return err
@@ -464,7 +464,7 @@ func loadStream(ctx context.Context, r *Runner, be backend.Backend, archive io.R
 	defer end()
 	if err := be.LoadImage(lctx, &countingReader{ctx: ctx, r: archive, moved: moved}, out.add); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return r.loadCanceled(ctx, lctx, ref)
 		}
 		return fmt.Errorf("load %s: %w", ref, err)
 	}
