@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { accept, acknowledge, FakeCapture, said, say, stall, stubMicrophone, type FakeMic } from '../test/microphone'
+import { accept, acknowledge, FakeCapture, heard, said, say, stall, stubMicrophone, type FakeMic } from '../test/microphone'
 import { FakeSocket, lastSocket } from '../test/sound'
 import { loadMicrophone, Microphone, microphones, noMicrophone, pcmEncoder, saveMicrophone, type MicrophoneState } from './microphone'
 import { Stretch, type OutputDevice } from './speaker'
@@ -478,6 +478,124 @@ describe('Microphone', () => {
     list.mockReturnValue(new Promise(() => {})) // Firefox answers only in a visible page
     expect(await speak(10_000)).toBe(1)
     expect(state().kind).toBe('on')
+  })
+
+  // On Linux, the system moves the stream of Chrome to another microphone, and the page hears of it later.
+  describe('where the system can move the stream', () => {
+    /** Each question for the list gets its answer from the test. A question sees the devices of its own time. */
+    const slowList = (computer: ReturnType<typeof stubMicrophone>) => {
+      const real = computer.media.enumerateDevices.getMockImplementation()!
+      const answers: (() => void)[] = []
+      computer.media.enumerateDevices.mockImplementation(async () => {
+        const list = await real()
+        await new Promise<void>((r) => answers.push(r))
+        return list
+      })
+      return async () => {
+        await settle()
+        expect(answers).toHaveLength(1)
+        answers.pop()!()
+        await settle()
+      }
+    }
+    /** The person speaks. The value of the sound goes up by 0.001 for each 10 ms. */
+    let told = 0
+    const speak = async (ms: number) => {
+      for (let i = 0; i < ms / 10; i++) {
+        vi.setSystemTime(Date.now() + 10)
+        say(10, ++told / 1000)
+        if (i % 50 === 0) lastSocket().heartbeat()
+        acknowledge(1e6)
+        await settle()
+      }
+    }
+    /** How much of the newest sound is still in the page, in ms. */
+    const delay = () => told * 10 - Math.round(heard()[heard().length - 1] * 1000) * 10
+    beforeEach(() => (told = 0))
+
+    const start = async (mics = [headset, builtin], device = headset) => {
+      const computer = stubMicrophone(mics, 'linux')
+      FakeCapture.rate = 24_000 // the rate of the frames
+      await on(device)
+      return computer
+    }
+
+    it('gives the den only sound that came before two looks at the devices', async () => {
+      const answer = slowList(await start())
+      await speak(300)
+      expect(heard()).toEqual([])
+      await answer() // it began in the first 50 ms
+      expect(heard()).toEqual([])
+      await speak(100)
+      await answer()
+      expect(Math.max(...heard()) * 1000).toBeLessThanOrEqual(5)
+      await speak(100)
+      await answer()
+      const newest = Math.max(...heard()) * 1000
+      expect(newest).toBeGreaterThan(20)
+      expect(newest).toBeLessThanOrEqual(31) // the second look began here
+    })
+
+    it.each(['the next look', 'a slow look after an old answer'])('gives the den no sound of another microphone, when %s says it', async (look) => {
+      const computer = await start()
+      await speak(1010)
+      expect(heard().length).toBeGreaterThan(30)
+      const change = told
+      const list = computer.media.enumerateDevices
+      const real = list.getMockImplementation()!
+      const old = await real()
+      computer.change([builtin], true)
+      if (look !== 'the next look') {
+        // Chromium can answer with a search that began before the change.
+        let answer = () => {}
+        list.mockResolvedValueOnce(old).mockImplementationOnce(async () => {
+          await new Promise<void>((r) => (answer = r))
+          return real()
+        })
+        await speak(400)
+        answer()
+      }
+      await speak(100)
+      expect(Math.max(...heard()) * 1000).toBeLessThanOrEqual(change + 0.5)
+      await expectOff(computer, 'unplugged')
+    })
+
+    it('throws the sound away that waits when the track ends', async () => {
+      const computer = await start()
+      await speak(1000)
+      const before = lastSocket().sent.length
+      computer.tracks[computer.tracks.length - 1].onended!()
+      await settle()
+      expect(lastSocket().sent).toHaveLength(before)
+      await expectOff(computer, 'unplugged')
+    })
+
+    it('adds about 150 ms, and no more after a slow answer', async () => {
+      const computer = await start()
+      await speak(2000)
+      expect(delay()).toBeGreaterThanOrEqual(130)
+      expect(delay()).toBeLessThanOrEqual(170)
+      const quick = computer.media.enumerateDevices.getMockImplementation()!
+      const answer = slowList(computer)
+      const before = lastSocket().sent.length
+      await speak(3000)
+      expect(lastSocket().sent.length - before).toBeLessThan(10)
+      computer.media.enumerateDevices.mockImplementation(quick)
+      await answer()
+      await speak(200)
+      expect(delay()).toBeLessThanOrEqual(170)
+      // Of the sound in the slow time, at most the last 500 ms came late. The rest is gone.
+      expect(lastSocket().sent.length - before).toBeLessThan(45)
+      expect(state().kind).toBe('on')
+    })
+  })
+
+  it.each(['chrome', 'firefox', 'safari'] as const)('gives the sound to the den at once in %s, where no stream moves', async (browser) => {
+    const computer = stubMicrophone([builtin], browser)
+    await on()
+    computer.media.enumerateDevices.mockReturnValue(new Promise(() => {}))
+    say(20)
+    expect(said()).toHaveLength(1)
   })
 
   // Firefox gives two equal devices the same id, and opens one of them.

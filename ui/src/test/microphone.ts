@@ -72,6 +72,13 @@ class FakeWorklet {
   connect() {}
 }
 
+const AGENTS = {
+  chrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36',
+  linux: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36',
+  firefox: 'Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0',
+  safari: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15',
+}
+
 /**
  * A computer with microphones and a browser that works as `browser`:
  * - chrome lists the default also as "default", and opens it with this id. linux is Chrome on Linux, which does not name it.
@@ -109,7 +116,8 @@ export function stubMicrophone(first: FakeMic[], browser: 'chrome' | 'linux' | '
       return { getTracks: () => [track], getAudioTracks: () => [track] }
     }),
   })
-  vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as object, { mediaDevices: media }))
+  const own = (value: unknown) => ({ value, configurable: true })
+  vi.stubGlobal('navigator', Object.create(navigator, { mediaDevices: own(media), userAgent: own(AGENTS[browser]) }))
   vi.stubGlobal('AudioContext', FakeCapture)
   vi.stubGlobal('AudioWorkletNode', FakeWorklet)
   return {
@@ -150,6 +158,9 @@ export function acknowledge(seq: number, ws: FakeSocket = lastSocket()) {
   v.setUint32(1, seq)
   ws.onmessage?.({ data: v.buffer })
 }
+
+/** The first sample of each frame that went to the node as PCM, as say gave it. */
+export const heard = (ws: FakeSocket = lastSocket()) => ws.sent.map((m) => new DataView(new Uint8Array(m).buffer).getInt16(9, true) / 32767)
 
 /** The numbers and times of the sound that went to the node. */
 export const said = (ws: FakeSocket = lastSocket()) =>
