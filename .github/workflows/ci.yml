@@ -84,8 +84,12 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
       - run: go test ./desktop/internal/...
-      # The updater lock is a lock of the operating system (LockFileEx on Windows).
-      - run: go test -run Lock ./internal/configfile ./internal/update
+      # The updater lock is a lock of the operating system (LockFileEx on Windows). OnWindows: the process of a new
+      # version, because Windows has no exec.
+      - run: go test -run 'Lock|OnWindows' ./internal/configfile ./internal/update
+      # An update to a version that hangs, with real processes. The other tests of this package need a unix terminal or
+      # send signals to themselves.
+      - run: go test -run OnWindows ./cmd/knoll
       # The app window has the build tag desktop, so no other step compiles it. Windows needs no C toolchain for it.
       - run: go vet -tags desktop,production ./desktop
 

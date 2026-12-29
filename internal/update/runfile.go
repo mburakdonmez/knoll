@@ -164,7 +164,7 @@ func WriteRun(home string, f *RunFile) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	if err := os.Rename(tmp.Name(), RunPath(home, f.Run.ID)); err != nil {
+	if err := whenNotRead(func() error { return os.Rename(tmp.Name(), RunPath(home, f.Run.ID)) }); err != nil {
 		os.Remove(tmp.Name())
 		return err
 	}
@@ -342,7 +342,8 @@ func olderUpdater(home string, pid int) error {
 	return nil
 }
 
-// whenNotRead runs op on lockPath. On Windows, op fails while another process reads the file: then it tries again.
+// whenNotRead runs op, which replaces or removes a file in RunDir. On Windows, op fails while another process reads the
+// file: then it tries again.
 func whenNotRead(op func() error) error {
 	err := op()
 	for i := 0; err != nil && runtime.GOOS == "windows" && i < 10; i++ {
