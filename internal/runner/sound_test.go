@@ -651,6 +651,43 @@ func TestSoundHelperCompletesTheDevices(t *testing.T) {
 	}
 }
 
+// waitDriver runs sound.py with no sound server. Its last argument says where the connection of the node closes: when the
+// helper waits for the lock of another one, or when it waits for the sound server that it started.
+const waitDriver = fakePulse + `
+import fcntl
+where = sys.argv.pop()
+stdin, node = os.pipe()
+os.dup2(stdin, 0)
+def close(*args, **kw):
+    os.close(node)
+if where == "lock":
+    held, flock = open(os.environ["XDG_RUNTIME_DIR"] + "/knoll-sound.lock", "w"), fcntl.flock
+    flock(held, fcntl.LOCK_EX)
+    fcntl.flock = lambda *args: (close(), flock(*args))
+subprocess.run = lambda args, **kw: subprocess.CompletedProcess(args, 1, b"")
+subprocess.Popen = close
+run(pulse(pa_context_get_state=lambda c: 5))`
+
+// The limits of the node count connections. So a helper that only waits ends with its connection, also when the sound
+// server cannot start.
+func TestSoundHelperThatWaitsEndsWithItsConnection(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs python3")
+	}
+	for _, where := range []string{"lock", "server"} {
+		t.Run(where, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // less than the wait for the server
+			defer cancel()
+			cmd := exec.CommandContext(ctx, python, "-c", waitDriver, soundProgram, CodecPCM, images.SoundConfig, soundSpeaker, where)
+			cmd.Env = []string{"PATH=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()}
+			if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+				t.Fatalf("the helper did not end with its connection: %v, output %q", err, out)
+			}
+		})
+	}
+}
+
 // When the default device of the den changes, PulseAudio moves the other streams. A listener could then hear the
 // microphone, also when the microphone moves into the speaker.
 func TestSoundStreamsStayOnTheirDevice(t *testing.T) {

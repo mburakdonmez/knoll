@@ -95,11 +95,13 @@ def prepare():
                    and (name := re.search(r"\b(?:sink|source)_name=(\S+)", line)) and name[1] not in have]
         if not missing:
             return
-        for line in missing:
-            pactl("load-module", *line.split(None, 2)[1:])
-        for line in conf.splitlines():
-            if line.startswith("set-default-"):
-                pactl(*line.split())
+        # Not for the waits above: the node does not count a helper whose connection closed, so it must end there.
+        with preparing:
+            for line in missing:
+                pactl("load-module", *line.split(None, 2)[1:])
+            for line in conf.splitlines():
+                if line.startswith("set-default-"):
+                    pactl(*line.split())
 
 
 class Spec(C.Structure):
@@ -217,8 +219,7 @@ class Stream:
 stream = Stream()
 try:
     if not stream.open or mode == "microphone" and all(row[1] != "knoll_microphone" for row in rows("sources")):
-        with preparing:
-            prepare()
+        prepare()
         if not stream.open:
             stream = Stream()
 except FileNotFoundError:  # no pactl or no pulseaudio
