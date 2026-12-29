@@ -11,6 +11,7 @@ import (
 const (
 	readTermios  = unix.TIOCGETA
 	writeTermios = unix.TIOCSETA
+	unreadBytes  = 0x4004667f // FIONREAD
 )
 
 // openPTY opens a pseudo terminal: the side of the user, and the side of the command.

@@ -77,7 +77,7 @@ func readPassphrase(cmd *cobra.Command, file, label string, confirm bool) ([]byt
 		p = bytes.Clone(bytes.TrimSuffix(line, []byte("\r")))
 		clear(raw)
 	} else if !inputIsTerminal(cmd) {
-		line, err := bufio.NewReader(io.LimitReader(cmd.InOrStdin(), 4096)).ReadBytes('\n')
+		line, err := bufio.NewReader(io.LimitReader(newInput(contextOf(cmd), cmd), 4096)).ReadBytes('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("read the passphrase from stdin: %w", err)
 		}

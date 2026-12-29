@@ -520,7 +520,7 @@ func denCpCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, msg, err := runCp(ctx, c, src, dst, cmd.InOrStdin(), cmd.OutOrStdout())
+			n, msg, err := runCp(ctx, c, src, dst, newInput(ctx, cmd), cmd.OutOrStdout())
 			if err != nil {
 				return err
 			}
@@ -541,7 +541,7 @@ func denCpCmd() *cobra.Command {
 
 // runCp copies src to dst. It returns the byte count (-1 when the den
 // copied the files itself) and a destination label ("" for stdout).
-func runCp(ctx context.Context, c *apiclient.Client, src, dst cpEndpoint, stdin io.Reader, stdout io.Writer) (int64, string, error) {
+func runCp(ctx context.Context, c *apiclient.Client, src, dst cpEndpoint, stdin *signalInput, stdout io.Writer) (int64, string, error) {
 	if src.den == "" && dst.den == "" {
 		return 0, "", errors.New("one side must be a den path, written <den>:<path>")
 	}
@@ -627,7 +627,7 @@ func localDest(p, name string) string {
 }
 
 // cpFromLocal copies a local file, a local folder or stdin ("-") to a den.
-func cpFromLocal(ctx context.Context, c *apiclient.Client, src string, b denFS, dst string, stdin io.Reader) (int64, string, error) {
+func cpFromLocal(ctx context.Context, c *apiclient.Client, src string, b denFS, dst string, stdin *signalInput) (int64, string, error) {
 	if src == "-" {
 		to, err := denDest(ctx, c, b, dst, "")
 		if err != nil {
@@ -635,7 +635,7 @@ func cpFromLocal(ctx context.Context, c *apiclient.Client, src string, b denFS, 
 		}
 		cr := &countingReader{r: stdin}
 		if err := c.WriteFile(ctx, b.node, b.id, to, cr, -1, fsAsRoot); err != nil {
-			return 0, "", err
+			return 0, "", stdin.sendError(err, "the new file")
 		}
 		return cr.n, b.label(to), nil
 	}

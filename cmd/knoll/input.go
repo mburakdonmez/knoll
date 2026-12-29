@@ -78,12 +78,12 @@ Ctrl-C stops the typing or the move at once.`,
   knoll den input dev scroll 640 400 down --steps 5`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			req, err := inputRequest(args[1:], f, cmd.Flags().Changed, cmd.InOrStdin())
+			ctx, cancel := commandContext(cmd)
+			defer cancel()
+			req, err := inputRequest(args[1:], f, cmd.Flags().Changed, newInput(ctx, cmd))
 			if err != nil {
 				return err
 			}
-			ctx, cancel := commandContext(cmd)
-			defer cancel()
 			c, err := newClient(ctx)
 			if err != nil {
 				return err

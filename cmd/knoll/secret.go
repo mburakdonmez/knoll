@@ -270,7 +270,7 @@ func readValue(cmd *cobra.Command, file string, required bool) (value []byte, ok
 			return nil, false, fmt.Errorf("read the value: %w", err)
 		}
 	default:
-		value, err = io.ReadAll(io.LimitReader(cmd.InOrStdin(), model.SecretMaxValue+2))
+		value, err = io.ReadAll(io.LimitReader(newInput(contextOf(cmd), cmd), model.SecretMaxValue+2))
 		if err != nil {
 			return nil, false, fmt.Errorf("read the value from stdin: %w", err)
 		}
