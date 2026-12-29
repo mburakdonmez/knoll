@@ -133,8 +133,9 @@ function Off({ device, onSelect, onTurnOn, blocked, usable }: OffProps) {
             <span>Input</span>
             <select value={selected?.id ?? ''} onChange={(e) => onSelect(list.find((d) => d.id === e.target.value) ?? null)}>
               <option value="">System default</option>
-              {list.map((d) => (
-                <option key={d.id} value={d.id}>
+              {/* In Firefox, two devices can have the same id. */}
+              {list.map((d, i) => (
+                <option key={i} value={d.id}>
                   {d.label}
                   {d === device && devices.length > 0 && ' (not connected)'}
                 </option>

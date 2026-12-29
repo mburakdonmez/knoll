@@ -10,8 +10,8 @@ export interface FakeMic {
 export class FakeTrack {
   stopped = 0
   onended: (() => void) | null = null
-  readonly id: string
-  readonly label: string
+  id: string
+  label: string
   constructor(id: string, label: string) {
     this.id = id
     this.label = label
@@ -28,6 +28,10 @@ export class FakeTrack {
 export class FakeCapture {
   static all: FakeCapture[] = []
   static rate = 48_000
+  /** The sound flows at once. If not, the test gives it with say. */
+  static flows = true
+  /** How many sources it made for the stream. */
+  sources = 0
   state = 'suspended'
   sampleRate = FakeCapture.rate
   destination = {}
@@ -42,10 +46,12 @@ export class FakeCapture {
     FakeCapture.all.push(this)
   }
   createMediaStreamSource() {
-    return { connect: () => {} }
+    this.sources++
+    return { connect: () => {}, disconnect: () => {} }
   }
   async resume() {
     this.state = 'running'
+    if (FakeCapture.flows) say(510, 0)
   }
   async close() {
     this.state = 'closed'
@@ -58,8 +64,8 @@ export class FakeCapture {
 }
 
 class FakeWorklet {
-  static last: FakeWorklet
-  port: { onmessage: ((e: { data: Float32Array }) => void) | null } = { onmessage: null }
+  static last: FakeWorklet | undefined
+  port: { onmessage: ((e: { data: { piece: Float32Array; at: number } }) => void) | null } = { onmessage: null }
   constructor() {
     FakeWorklet.last = this
   }
@@ -75,6 +81,8 @@ export function stubMicrophone(first: FakeMic[], browser: 'chrome' | 'linux' | '
   stubSound()
   FakeCapture.all = []
   FakeCapture.rate = 48_000
+  FakeCapture.flows = true
+  FakeWorklet.last = undefined
   const chrome = browser === 'chrome' || browser === 'linux'
   let mics = first
   let named = browser !== 'safari'
@@ -110,23 +118,30 @@ export function stubMicrophone(first: FakeMic[], browser: 'chrome' | 'linux' | '
     tracks,
     /** The microphones that are open now. */
     open: () => tracks.filter((t) => t.stopped === 0).map((t) => t.label),
-    /** Another list: a plug, an unplug or a new default. */
-    change(next: FakeMic[]) {
+    /** Another list: a plug, an unplug or a new default. quiet: the browser tells nothing. */
+    change(next: FakeMic[], quiet = false) {
       mics = next
-      media.dispatchEvent(new Event('devicechange'))
+      if (!quiet) media.dispatchEvent(new Event('devicechange'))
     },
   }
 }
 
+/** The clock of the thread of the sound. */
+let clock = 0
+
 /** The capture gives ms of sound. */
 export function say(ms: number, value = 0.5) {
   const samples = FakeCapture.rate / 100
-  for (let i = 0; i < ms / 10; i++) FakeWorklet.last.port.onmessage?.({ data: new Float32Array(samples).fill(value) })
+  for (let i = 0; i < ms / 10; i++) FakeWorklet.last?.port.onmessage?.({ data: { piece: new Float32Array(samples).fill(value), at: (clock += 10) } })
 }
 
-/** The node takes the microphone. */
+/** The browser gives no sound for ms, for example because its output device wakes. */
+export const stall = (ms: number) => void (clock += ms)
+
+/** The node takes the microphone. The next sound turns it on. */
 export function accept(codec: 'opus' | 'pcm' = 'pcm') {
   lastSocket().onmessage?.({ data: JSON.stringify({ codec, rate: codec === 'pcm' ? 24_000 : 48_000, channels: 1, frame_ms: 20 }) })
+  if (FakeCapture.flows) say(10, 0)
 }
 
 export function acknowledge(seq: number, ws: FakeSocket = lastSocket()) {

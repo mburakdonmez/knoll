@@ -20,7 +20,7 @@ export type MicrophoneEnd =
   | 'busy'
   /** The selected device is not connected. */
   | 'gone'
-  /** The browser does not know the id of the selected device, but a device with the same name is connected. */
+  /** Only the name of the selected device is connected, with another id, or two devices have its id. */
   | 'unclear'
   /** The browser opened another device than the selected one. */
   | 'other'
@@ -39,6 +39,8 @@ export type MicrophoneEnd =
   /** No sound came from the browser for some time. */
   | 'asleep'
   | 'failed'
+  /** The node sent something that is not in the protocol. */
+  | 'wrong-message'
   | 'no-server'
   | 'too-many'
   /** The node cannot reach the sound port of the den: an old den on some engines. */
@@ -71,6 +73,17 @@ const IN_FLIGHT = 25
 const ASLEEP_MS = 3000
 /** The time between two calls of onWatch. */
 const WATCH_MS = 5000
+/** The time between two questions for the list of the devices. */
+const LOOK_MS = 500
+// Chromium runs the capture on the clock of the output device. When that one wakes, or the browser stops for some time, the
+// capture stands still. After BREAK_MS, sound is lost, and the source keeps the rest of it as a delay.
+const BREAK_MS = 200
+/** The sound flows after this time without a break. */
+const STEADY_MS = 500
+/** A browser with a break again and again starts after this time. */
+const UNSTEADY_MS = 5000
+/** The microphone ends when no sound comes in this time after the header. */
+const NO_SOUND_MS = 10_000
 
 const CLEAN = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
 
@@ -217,19 +230,33 @@ export class Microphone {
   private closed = false
   private stream?: MediaStream
   private ctx?: AudioContext
+  private source?: MediaStreamAudioSourceNode
   private ws?: WebSocket
   private encoder?: Encoder
+  private stretch?: Stretch
   private watch?: number
   /** The device that runs, and whether it runs because it is the system default. */
   private running = ''
   private standard = false
+  /** What the track says about its device. */
+  private records = ''
+  private looking = false
+  private looked = 0
   /** The last message of the node. */
   private heard = Date.now()
-  /** The last sound of the capture, or the last run of the timer before the capture runs. */
+  /** The last sound of the capture, or the last run of the timer before the microphone is on. */
   private awake = 0
   private watched = 0
-  private capturing = false
-  private header = false
+  /** The time of the header of the node. */
+  private header = 0
+  /** The sound goes to the den. */
+  private live = false
+  /** Times of the thread of the sound: the first sound, the first one after the last break, and the last one. */
+  private began = 0
+  private flows = 0
+  private last = 0
+  /** The source can have old sound. */
+  private behind = false
   /** The frame that fills now. */
   private frame = new Float32Array(0)
   private filled = 0
@@ -300,11 +327,16 @@ export class Microphone {
     if (this.closed) return
     navigator.mediaDevices.addEventListener?.('devicechange', this.devices)
     this.stream!.getAudioTracks()[0].onended = () => this.end('unplugged')
-    this.devices() // a change before the listener
+    this.records = this.device()
+    await this.devices() // a change before the listener, or two devices with this id
+    if (this.closed) return
     this.opts.onState({ kind: 'connecting' })
     const codec = await bestCodec()
     if (this.closed) return
-    await this.connect(codec, label)
+    // The sample rate of the system: Firefox connects a microphone to no other rate.
+    this.ctx = new AudioContext({ latencyHint: 'interactive' })
+    this.connect(codec)
+    await this.capture(this.ctx, label)
   }
 
   /** Opens the selected device, and never another one. Only the id decides: two devices can have the same name. */
@@ -347,11 +379,30 @@ export class Microphone {
     return this.stream!.getAudioTracks()[0].label
   }
 
-  private readonly devices = () => {
-    void inputs().then(({ list, standard, none }) => {
-      if (none || (list.length > 0 && !list.some((d) => d.id === this.running))) this.end('unplugged')
-      else if (this.standard && standard && standard.id !== this.running) this.end('default-changed')
-    })
+  private device(): string {
+    const track = this.stream!.getAudioTracks()[0]
+    return JSON.stringify([track.getSettings().deviceId, track.label])
+  }
+
+  private readonly devices = async () => {
+    const { list, standard, none } = await inputs()
+    if (this.closed) return
+    const same = list.filter((d) => d.id === this.running).length
+    if (none || (list.length > 0 && same === 0) || this.device() !== this.records) this.end('unplugged')
+    // Firefox gives two equal devices the same id. So nobody can say which one runs.
+    else if (same > 1) this.end('unclear')
+    else if (this.standard && standard && standard.id !== this.running) this.end('default-changed')
+  }
+
+  /**
+   * Asks for the devices. On Linux, the system records another microphone at once when the device goes away. Chromium can
+   * tell it seconds later, or only after this question.
+   */
+  private look(now: number) {
+    if (this.looking || now - this.looked < LOOK_MS) return
+    this.looked = now
+    this.looking = true
+    void this.devices().finally(() => (this.looking = false))
   }
 
   /** Ends after a sleep or without a message of the node. A browser slows the timers of a hidden page, so the sound and the messages call it too. */
@@ -360,53 +411,58 @@ export class Microphone {
     else if (now - this.heard > (this.header ? SILENT_MS : START_MS)) this.end('lost')
   }
 
-  private connect(codec: Codec, label: string): Promise<void> {
-    return new Promise((_, reject) => {
-      const ws = new WebSocket(this.opts.url(codec))
-      this.ws = ws
-      ws.binaryType = 'arraybuffer'
-      this.heard = this.awake = Date.now()
-      this.watch = window.setInterval(() => {
-        const now = Date.now()
-        this.check(now)
-        if (!this.capturing) this.awake = now
-      }, 1000)
-      ws.onclose = (e) => this.end(ENDS[e.code] ?? 'lost')
-      ws.onmessage = (e: MessageEvent<string | ArrayBuffer>) => {
-        this.heard = Date.now()
-        if (typeof e.data === 'string') {
-          // The node is not trusted: one header starts one capture.
-          if (this.header) return this.end('failed')
-          this.header = true
-          try {
-            this.capture(readCodec(e.data), label).catch(reject)
-          } catch {
-            this.end('failed')
-          }
-          return
+  private connect(codec: Codec) {
+    const ws = new WebSocket(this.opts.url(codec))
+    this.ws = ws
+    ws.binaryType = 'arraybuffer'
+    this.heard = this.awake = Date.now()
+    this.watch = window.setInterval(() => {
+      const now = Date.now()
+      this.check(now)
+      if (this.live) return
+      this.awake = now
+      if (this.header && now - this.header > NO_SOUND_MS) this.end('asleep')
+    }, 1000)
+    ws.onclose = (e) => this.end(ENDS[e.code] ?? 'lost')
+    ws.onmessage = (e: MessageEvent<string | ArrayBuffer>) => {
+      this.heard = Date.now()
+      if (typeof e.data === 'string') {
+        // The node is not trusted: it sends one header.
+        if (this.header) return this.end('wrong-message')
+        this.header = this.heard
+        let used: Codec
+        try {
+          used = readCodec(e.data)
+        } catch {
+          return this.end('wrong-message')
         }
-        // The header is the first message. Another one must not move the time limit of the start.
-        if (!this.header) return this.end('failed')
-        if (this.capturing) this.check(this.heard)
-        if (this.closed) return
-        const v = new DataView(e.data)
-        if (v.getUint8(0) === ACK) this.acked(v.getUint32(1))
+        this.encode(used)
+        return
       }
-    })
+      // The header is the first message. Another one must not move the time limit of the start.
+      if (!this.header) return this.end('wrong-message')
+      if (this.live) this.check(this.heard)
+      if (this.closed) return
+      const v = new DataView(e.data)
+      if (v.getUint8(0) === ACK) this.acked(v.getUint32(1))
+    }
   }
 
-  private async capture(codec: Codec, label: string) {
-    // The sample rate of the system: Firefox connects a microphone to no other rate.
-    const ctx = (this.ctx = new AudioContext({ latencyHint: 'interactive' }))
-    await ctx.audioWorklet.addModule(workletUrl)
-    if (this.closed) return
+  private encode(codec: Codec) {
     const rate = codec === 'opus' ? RATE : RATE / 2
-    const speed = ctx.sampleRate / rate
-    const stretch = speed === 1 ? undefined : new Stretch(speed > 1 ? 0.92 / speed : 1)
+    const speed = this.ctx!.sampleRate / rate
+    this.stretch = speed === 1 ? undefined : new Stretch(speed > 1 ? 0.92 / speed : 1)
     this.frame = new Float32Array((rate * FRAME_MS) / 1000)
     this.encoder = codec === 'opus' ? opusEncoder(this.send, () => this.end('failed')) : pcmEncoder(this.send)
+  }
+
+  /** Runs while the den starts its helper, so that both wait at the same time. The sound goes nowhere before the sign. */
+  private async capture(ctx: AudioContext, label: string) {
+    await ctx.audioWorklet.addModule(workletUrl)
+    if (this.closed) return
     const node = new AudioWorkletNode(ctx, 'knoll-microphone', { channelCount: 1, channelCountMode: 'explicit' })
-    node.port.onmessage = (e: MessageEvent<Float32Array<ArrayBuffer>>) => {
+    this.watched = this.looked = Date.now()
+    node.port.onmessage = ({ data: { piece, at } }: MessageEvent<{ piece: Float32Array<ArrayBuffer>; at: number }>) => {
       if (this.closed) return
       const now = Date.now()
       this.check(now)
@@ -416,29 +472,50 @@ export class Microphone {
         this.watched = now
         this.opts.onWatch()
       }
-      let piece = e.data
-      if (stretch) {
-        const out = new Float32Array(stretch.count(piece.length, speed))
-        stretch.write(piece, 0, speed, out)
-        stretch.next(piece.length, out.length, speed)
-        piece = out
-      }
-      this.add(piece)
+      this.look(now)
+      this.flow(at, ctx, node)
+      if (this.live) return this.add(piece)
+      if (!this.encoder || (this.behind && at - this.began < UNSTEADY_MS)) return
+      this.live = true
+      this.opts.onState({ kind: 'on', label })
     }
     node.onprocessorerror = () => this.end('failed')
-    ctx.createMediaStreamSource(this.stream!).connect(node)
+    this.listenWith(ctx, node)
     node.connect(ctx.destination) // it plays nothing, but only a connected node runs in each browser
     await ctx.resume()
     if (this.closed) return
     ctx.onstatechange = () => {
       if (ctx.state !== 'running') this.end('asleep')
     }
-    this.capturing = true
-    this.awake = this.watched = Date.now()
-    this.opts.onState({ kind: 'on', label })
   }
 
-  private add(piece: Float32Array<ArrayBuffer>) {
+  private listenWith(ctx: AudioContext, node: AudioNode) {
+    this.source?.disconnect()
+    this.source = ctx.createMediaStreamSource(this.stream!)
+    this.source.connect(node)
+  }
+
+  /** Looks for a break before the sound of the time at. When the sound flows again, a new source starts without old sound. */
+  private flow(at: number, ctx: AudioContext, node: AudioNode) {
+    this.began ||= at
+    if (at - this.last > BREAK_MS) {
+      this.flows = at
+      this.behind = true
+    }
+    this.last = at
+    if (!this.behind || at - this.flows < STEADY_MS) return
+    this.behind = false
+    this.listenWith(ctx, node)
+  }
+
+  private add(sound: Float32Array<ArrayBuffer>) {
+    let piece = sound
+    if (this.stretch) {
+      const speed = this.ctx!.sampleRate / (this.frame.length * (1000 / FRAME_MS))
+      piece = new Float32Array(this.stretch.count(sound.length, speed))
+      this.stretch.write(sound, 0, speed, piece)
+      this.stretch.next(sound.length, piece.length, speed)
+    }
     for (let from = 0; from < piece.length; ) {
       const part = piece.subarray(from, from + this.frame.length - this.filled)
       this.frame.set(part, this.filled)

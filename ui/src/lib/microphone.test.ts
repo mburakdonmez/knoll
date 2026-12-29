@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { accept, acknowledge, FakeCapture, said, say, stubMicrophone, type FakeMic } from '../test/microphone'
+import { accept, acknowledge, FakeCapture, said, say, stall, stubMicrophone, type FakeMic } from '../test/microphone'
 import { FakeSocket, lastSocket } from '../test/sound'
 import { loadMicrophone, Microphone, microphones, noMicrophone, pcmEncoder, saveMicrophone, type MicrophoneState } from './microphone'
 import { Stretch, type OutputDevice } from './speaker'
@@ -69,7 +69,8 @@ describe('Microphone', () => {
     await turnOn()
     expect(states.map((s) => s.kind)).toEqual(['asking', 'connecting'])
     expect(lastSocket().url).toContain('codec=pcm')
-    expect(FakeCapture.all).toHaveLength(0) // nothing listens yet
+    say(100)
+    expect(lastSocket().sent).toEqual([])
     accept()
     await settle()
     expect(state()).toEqual({ kind: 'on', label: 'Built-in' })
@@ -202,7 +203,7 @@ describe('Microphone', () => {
       await on()
       lastSocket().onmessage!({ data: header })
       expect(FakeCapture.all).toHaveLength(1)
-      await expectOff(computer, 'failed')
+      await expectOff(computer, 'wrong-message')
     })
 
     it.each(['no json', 'null', '{}', '{"codec":"mp3"}'])('at the header %s', async (header) => {
@@ -210,8 +211,7 @@ describe('Microphone', () => {
       await turnOn()
       lastSocket().onmessage!({ data: header })
       await settle()
-      expect(FakeCapture.all).toHaveLength(0)
-      await expectOff(computer, 'failed')
+      await expectOff(computer, 'wrong-message')
     })
 
     it.each([
@@ -234,7 +234,7 @@ describe('Microphone', () => {
       const computer = stubMicrophone([builtin])
       await turnOn()
       lastSocket().heartbeat()
-      await expectOff(computer, 'failed')
+      await expectOff(computer, 'wrong-message')
     })
 
     it('when the header does not come in 40 s', async () => {
@@ -326,6 +326,56 @@ describe('Microphone', () => {
       await expectOff(computer, 'unplugged')
     })
 
+    // Chromium on Linux told it seconds later, or only after a question for the list. The system records another one then.
+    it('within 1 s after the device went away, when the browser tells nothing', async () => {
+      const computer = stubMicrophone([builtin, headset])
+      await on(headset)
+      computer.change([builtin], true)
+      const gone = Date.now()
+      while (state().kind === 'on' && Date.now() < gone + 5000) {
+        vi.setSystemTime(Date.now() + 20)
+        say(20)
+        await settle()
+      }
+      expect(Date.now() - gone).toBeLessThanOrEqual(1000)
+      await expectOff(computer, 'unplugged')
+    })
+
+    it.each(['id', 'label'] as const)('when the track says that it records another device now (%s)', async (what) => {
+      const computer = stubMicrophone([builtin, headset])
+      await on(headset)
+      computer.tracks[0][what] = builtin[what]
+      vi.setSystemTime(Date.now() + 1000)
+      say(20)
+      await settle()
+      await expectOff(computer, 'unplugged')
+    })
+
+    it('when a device with the same id comes', async () => {
+      const computer = stubMicrophone([headset, builtin])
+      await on(headset)
+      computer.change([headset, builtin, headset])
+      await settle()
+      await expectOff(computer, 'unclear')
+    })
+
+    it('when the browser gives no steady sound for 10 s after the header', async () => {
+      const computer = stubMicrophone([builtin])
+      FakeCapture.flows = false
+      await turnOn()
+      accept()
+      for (let i = 0; i < 9; i++) {
+        await vi.advanceTimersByTimeAsync(1000)
+        lastSocket().heartbeat()
+      }
+      expect(state().kind).toBe('connecting')
+      for (let i = 0; i < 2 && state().kind !== 'off'; i++) {
+        await vi.advanceTimersByTimeAsync(1000)
+        lastSocket().heartbeat()
+      }
+      await expectOff(computer, 'asleep')
+    })
+
     it('when the device goes away while it opens', async () => {
       const computer = stubMicrophone([builtin, headset])
       computer.ask.mockImplementation(async () => computer.change([builtin]))
@@ -355,6 +405,90 @@ describe('Microphone', () => {
     await settle()
     expect(FakeSocket.all).toHaveLength(0)
     await expectOff(computer)
+  })
+
+  // Chromium runs the capture on the clock of the output device. When that one slept, the sound stops for up to 2 s
+  // after its first moment.
+  it('is on only when the sound flows, so the first words arrive', async () => {
+    stubMicrophone([builtin])
+    FakeCapture.flows = false
+    await turnOn()
+    accept()
+    say(390)
+    expect(state().kind).toBe('connecting')
+    stall(1500)
+    say(490)
+    expect(state().kind).toBe('connecting')
+    expect(lastSocket().sent).toEqual([])
+    say(20, 0)
+    expect(state()).toEqual({ kind: 'on', label: 'Built-in' })
+    say(20)
+    expect(said()).toEqual([[1, 0]])
+  })
+
+  it('is on after 5 s in a browser that never gives steady sound', async () => {
+    stubMicrophone([builtin])
+    FakeCapture.flows = false
+    await turnOn()
+    accept()
+    for (let i = 0; i < 12; i++) {
+      say(100)
+      stall(300)
+    }
+    expect(state().kind).toBe('connecting')
+    for (let i = 0; i < 2; i++) {
+      say(100)
+      stall(300)
+    }
+    expect(state().kind).toBe('on')
+  })
+
+  // The source of the browser keeps the sound of a stop as a delay. A new one starts without it.
+  it('takes a new source after the sound stood still, and never in normal use', async () => {
+    stubMicrophone([builtin])
+    await on()
+    const { sources } = FakeCapture.all[0]
+    for (let i = 0; i < 60; i++) {
+      say(1000)
+      stall(150)
+    }
+    expect(FakeCapture.all[0].sources).toBe(sources)
+    stall(1000)
+    say(490)
+    expect(FakeCapture.all[0].sources).toBe(sources)
+    say(60_000)
+    expect(FakeCapture.all[0].sources).toBe(sources + 1)
+  })
+
+  it('asks for the devices two times a second, and never before the last answer', async () => {
+    const computer = stubMicrophone([builtin])
+    await on()
+    const list = computer.media.enumerateDevices
+    const speak = async (ms: number) => {
+      list.mockClear()
+      for (let i = 0; i < ms / 20; i++) {
+        vi.setSystemTime(Date.now() + 20)
+        say(20)
+        await settle()
+        if (i % 50 === 0) lastSocket().heartbeat()
+      }
+      return list.mock.calls.length
+    }
+    expect(await speak(10_000)).toBe(20)
+    list.mockReturnValue(new Promise(() => {})) // Firefox answers only in a visible page
+    expect(await speak(10_000)).toBe(1)
+    expect(state().kind).toBe('on')
+  })
+
+  // Firefox gives two equal devices the same id, and opens one of them.
+  it.each([[{ id: 'x', label: 'USB' }], [null]])('starts nothing when two devices have the same id (selected: %o)', async (device) => {
+    const computer = stubMicrophone([
+      { id: 'x', label: 'USB' },
+      { id: 'x', label: 'USB' },
+    ])
+    await turnOn(device)
+    expect(FakeSocket.all).toHaveLength(0)
+    await expectOff(computer, 'unclear')
   })
 
   it('opens the default of Chrome as a fixed device', async () => {
@@ -483,14 +617,14 @@ describe('the worklet', () => {
 
   it('gives all sound in pieces of about 10 ms, and silence without a channel', async () => {
     type Processor = { process(inputs: Float32Array[][]): boolean }
-    const got: Float32Array[] = []
+    const got: { piece: Float32Array; at: number }[] = []
     let make = (): Processor => ({ process: () => false })
     vi.stubGlobal('sampleRate', 44_100)
     vi.stubGlobal(
       'AudioWorkletProcessor',
       class {
         // The page gets the memory, as in a browser.
-        port = { postMessage: (x: Float32Array, transfer: ArrayBuffer[]) => got.push(structuredClone(x, { transfer })) }
+        port = { postMessage: (x: { piece: Float32Array; at: number }, transfer: ArrayBuffer[]) => got.push(structuredClone(x, { transfer })) }
       },
     )
     vi.stubGlobal('registerProcessor', (_: string, c: new () => Processor) => (make = () => new c()))
@@ -498,11 +632,12 @@ describe('the worklet', () => {
     await import('./microphone.worklet.js')
     const p = make()
     for (let i = 0; i < 9; i++) expect(p.process(i === 4 ? [[]] : [[new Float32Array(128).fill(i + 1)]])).toBe(true)
-    expect(got.map((x) => [x.length, x[0], x[128], x[383]])).toEqual([
+    expect(got.map(({ piece: x }) => [x.length, x[0], x[128], x[383]])).toEqual([
       [384, 1, 2, 3],
       [384, 4, 0, 6],
       [384, 7, 8, 9],
     ])
+    expect(got.every((x) => Math.abs(x.at - Date.now()) < 5000)).toBe(true)
   })
 })
 

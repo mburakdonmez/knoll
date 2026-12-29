@@ -61,6 +61,16 @@ const isOn = () => screen.queryByText('Microphone on') !== null
 afterEach(() => vi.unstubAllGlobals())
 
 describe('MicrophoneControl', () => {
+  it('does not blame the browser for a wrong message of the node', async () => {
+    stubMicrophone(mics)
+    renderControl()
+    await turnOn()
+    act(() => accept()) // a second header
+    const sign = await screen.findByRole('alert')
+    expect(sign.textContent).toContain('The node sent a message')
+    expect(sign.textContent).not.toContain('browser')
+  })
+
   it('starts only after a click, with any saved state', async () => {
     const computer = stubMicrophone(mics)
     const saved = JSON.stringify({ on: true, enabled: true, id: 'b2', label: 'The headset', device: { id: 'b2', label: 'The headset' } })

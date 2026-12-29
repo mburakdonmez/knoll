@@ -26,7 +26,7 @@ export function endText(why: MicrophoneEnd, device: string): string {
     case 'gone':
       return `${device} is not connected. Connect it, or select another microphone.`
     case 'unclear':
-      return `Knoll does not know if the connected ${device} is the one that you selected. Select the microphone again.`
+      return `${device}: Knoll cannot tell which microphone this is. Select the microphone again. If two microphones have the same name, disconnect one of them.`
     case 'other':
       return `The browser opened another microphone than ${device}, so Knoll stopped it. Select the microphone again.`
     case 'unknown-default':
@@ -45,6 +45,8 @@ export function endText(why: MicrophoneEnd, device: string): string {
       return 'The browser gave no sound for some seconds, for example because the computer slept.'
     case 'failed':
       return 'The browser could not record the microphone. Try again.'
+    case 'wrong-message':
+      return 'The node sent a message that Knoll does not know, so the microphone stopped. Turn it on again.'
     case 'no-server':
       return 'This den has no sound server.'
     case 'too-many':
