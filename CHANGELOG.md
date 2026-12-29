@@ -17,9 +17,12 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 - Only one Knoll server can use a state folder (`KNOLL_HOME`). A second one waits at most 10 seconds for the first one to end, then it stops with a clear error. Before, two servers with two ports shared one database.
 - macOS does not slow the desktop app down any more while its window is hidden (App Nap).
+- The terminal of a gVisor den does not use a TTY of the engine any more. It needs `script` of util-linux in the den, as in the Knoll images. A den from an own image without it has no terminal on OrbStack: Knoll says so and gives the other ways. On other engines nothing changes for such a den. See `docs/runtimes.md`, "Terminals in gVisor dens".
 
 ### Fixed
 
+- A terminal in a gVisor den can block OrbStack 2.3.2. Then no container of that engine accepts a command or a start until OrbStack restarts. Knoll now opens these terminals in a way that does not have this effect.
+- A closed terminal does not leave its shell in the den any more. The shell and the program in front get a hangup, as with a closed terminal window, also when Knoll stops or the client leaves while the terminal opens. A new node name or default runtime does not end it. Programs with `nohup` or `setsid` and tmux sessions stay. Before, the shell ran until the den stopped.
 - Knoll reads the keys `routes_url`, `relay_ports` and `builtin_engine` of `config.json`. Before, it ignored them, although the docs name them. Look at these keys in your file before you update, because they apply now.
 - A change on the Settings page does not write the value of a flag or an environment variable into `config.json` any more. It also does not start the relay again when no option of the relay changed.
 - **Update to vX…** and **Share this machine with a team…** in the tray menu open their section of the Settings page. Before, the page opened at its top.

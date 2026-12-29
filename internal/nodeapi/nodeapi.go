@@ -612,6 +612,10 @@ func (a *api) terminal(w http.ResponseWriter, req *http.Request) {
 	}
 	// The PTY opens before the upgrade so errors are plain HTTP errors.
 	pty, err := a.r.Terminal(req.Context(), req.PathValue("id"), cols, rows)
+	if errors.Is(err, runner.ErrNoTerminal) && activity.CallerFrom(req.Context()).Actor.Client == "ui" {
+		a.refuseTerminal(w, req, err)
+		return
+	}
 	if err != nil {
 		a.fail(w, req, err)
 		return
@@ -629,6 +633,7 @@ func (a *api) terminal(w http.ResponseWriter, req *http.Request) {
 	defer term.Close()
 
 	go func() {
+		defer pty.Close() // ends a Write that waits: the loop below does not see the end of the output then
 		defer cancel()
 		buf := make([]byte, 32<<10)
 		for {
@@ -666,6 +671,20 @@ func (a *api) terminal(w http.ResponseWriter, req *http.Request) {
 				rcancel()
 			}
 		}
+	}
+}
+
+// refuseTerminal shows err in the terminal of a browser: a page cannot read the HTTP error of a WebSocket.
+// It accepts each Origin, as the terminal does: the API takes only a token from the header or the query, never a cookie.
+// Thus a page of another origin cannot use the login of the user.
+func (a *api) refuseTerminal(w http.ResponseWriter, req *http.Request, err error) {
+	c, aerr := websocket.Accept(w, req, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if aerr != nil {
+		return
+	}
+	defer c.CloseNow()
+	if c.Write(req.Context(), websocket.MessageBinary, []byte(err.Error()+"\r\n")) == nil {
+		_ = c.Close(websocket.StatusPolicyViolation, runner.ErrNoTerminal.Error())
 	}
 }
 

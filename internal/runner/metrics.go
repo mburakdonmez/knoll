@@ -475,7 +475,10 @@ func (c *vncConn) Close() error {
 // openVNC wraps a VNC connection of den id: each write is a use of the
 // den, and the connection counts in vncClients until it closes.
 func (r *Runner) openVNC(id string, conn net.Conn) net.Conn {
-	end := r.addSession(id, conn)
+	end, ok := r.sessions.Add(id, conn)
+	if !ok {
+		_ = conn.Close()
+	}
 	r.mu.Lock()
 	r.vnc[id]++
 	r.mu.Unlock()

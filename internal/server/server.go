@@ -87,6 +87,7 @@ type Server struct {
 	stopRemovals context.CancelFunc
 	gate         *runner.LinkGate // refuses new dens of links that this process removes or removed
 	cleaned      chan struct{}    // closed when the start deleted the dens of removed links. Tests wait for it
+	sessions     runner.Sessions  // open terminals and VNC connections, also of a runner that this process stopped
 	engineBack   chan struct{}    // an engine answers again: the dens of removed links that waited for it can go
 
 	opMu   sync.Mutex // serializes reconfiguration
@@ -352,6 +353,7 @@ func (s *Server) Close() error {
 	}
 	s.tunnels.Close()
 	s.stopHost(ctx)
+	s.sessions.Close() // the shells of the terminals end only here, not when the runner starts again
 	err := s.stopNode()
 	s.cancel()
 	return err
@@ -474,7 +476,7 @@ func (s *Server) applyNode(cfg Config) {
 	}
 	h, c, err := startNode(s.ctx, NodeConfig{
 		Home: s.home, NodeID: s.nodeID, NodeName: cfg.NodeName, BuiltinOff: cfg.BuiltinEngine == "off",
-		DefaultRuntime: cfg.Runtime, Version: buildinfo.Version, Jobs: s.jobs, PortIdleTimeout: cfg.PortIdleTimeout, Updater: nodeUpdater{s},
+		DefaultRuntime: cfg.Runtime, Version: buildinfo.Version, Jobs: s.jobs, Sessions: &s.sessions, PortIdleTimeout: cfg.PortIdleTimeout, Updater: nodeUpdater{s},
 		Secrets: secretResolver{s}, Entrances: entranceRelay{s}, Clones: cloneRelay{s}, MetricsOff: cfg.Metrics == "off", MetricsHistoryDays: cfg.MetricsHistoryDays,
 		LinkGate: s.gate,
 		EngineBack: func() {

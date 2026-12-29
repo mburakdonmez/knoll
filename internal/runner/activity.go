@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mburakdonmez/knoll/internal/backend"
@@ -41,33 +42,60 @@ func (r *Runner) forget(id string) {
 	r.mu.Unlock()
 }
 
-// sessions are the open terminals and VNC connections of each den.
-type sessions map[string]map[io.Closer]bool
-
-// addSession keeps c until end runs.
-func (r *Runner) addSession(id string, c io.Closer) (end func()) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.sessions[id] == nil {
-		r.sessions[id] = map[io.Closer]bool{}
-	}
-	r.sessions[id][c] = true
-	return func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if delete(r.sessions[id], c); len(r.sessions[id]) == 0 {
-			delete(r.sessions, id)
-		}
-	}
+// Sessions are the open terminals and VNC connections of each den. The zero value is ready.
+type Sessions struct {
+	mu     sync.Mutex
+	open   map[string]map[io.Closer]bool
+	closed bool
 }
 
-// closeSessions closes the terminals, the VNC connections and the video streams of a den whose container stays.
-func (r *Runner) closeSessions(id string) {
-	r.mu.Lock()
-	open := slices.Collect(maps.Keys(r.sessions[id]))
-	r.mu.Unlock()
+// Add keeps c until end runs. It returns false after Close: the caller closes c.
+func (s *Sessions) Add(id string, c io.Closer) (end func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return func() {}, false
+	}
+	if s.open == nil {
+		s.open = map[string]map[io.Closer]bool{}
+	}
+	if s.open[id] == nil {
+		s.open[id] = map[io.Closer]bool{}
+	}
+	s.open[id][c] = true
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if delete(s.open[id], c); len(s.open[id]) == 0 {
+			delete(s.open, id)
+		}
+	}, true
+}
+
+// Close closes all sessions and waits: a terminal closes when its shell ended, see backend.PTY.
+func (s *Sessions) Close() {
+	s.mu.Lock()
+	s.closed = true
+	var open []io.Closer
+	for _, den := range s.open {
+		open = slices.AppendSeq(open, maps.Keys(den))
+	}
+	s.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, c := range open {
-		_ = c.Close()
+		wg.Go(func() { _ = c.Close() })
+	}
+	wg.Wait()
+}
+
+// closeSessions closes the terminals, the VNC connections and the video streams of a den whose container stays. It does
+// not wait.
+func (r *Runner) closeSessions(id string) {
+	r.sessions.mu.Lock()
+	open := slices.Collect(maps.Keys(r.sessions.open[id]))
+	r.sessions.mu.Unlock()
+	for _, c := range open {
+		go func() { _ = c.Close() }()
 	}
 	r.recMu.Lock()
 	defer r.recMu.Unlock()
@@ -98,7 +126,7 @@ type activePTY struct {
 }
 
 func (p activePTY) Close() error {
-	p.end()
+	defer p.end() // last: Sessions.Close waits for the hangup of the shell
 	return p.PTY.Close()
 }
 

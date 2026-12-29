@@ -24,6 +24,8 @@ var (
 	ErrRefused = errors.New("connection refused")
 	// ErrNoRelay: the container image has no program to relay a port with.
 	ErrNoRelay = errors.New("no relay program in the image")
+	// ErrNoTerminal: this engine cannot open a terminal in the container.
+	ErrNoTerminal = errors.New("no terminal in this den")
 	// ErrNoUDPRelay: the container image has no perl or python3 for UDP.
 	ErrNoUDPRelay = errors.New("no UDP relay program in the image")
 	// ErrAddrInUse: a listener cannot bind its address in the container.
@@ -324,9 +326,9 @@ type ExecResult struct {
 	TimedOut bool
 }
 
-// PTYOptions starts an interactive process on a pseudo terminal.
+// PTYOptions starts a login shell (bash, else sh) on a pseudo terminal.
 type PTYOptions struct {
-	Cmd     []string
+	GVisor  bool // the container runs under gVisor: see PTY
 	User    string
 	Workdir string
 	Env     map[string]string
@@ -334,8 +336,9 @@ type PTYOptions struct {
 	Rows    int
 }
 
-// PTY is an interactive process. Read returns terminal output, Write sends input.
-// Close ends the session; the process gets a hangup.
+// PTY is an interactive shell. Read returns terminal output, Write sends input.
+// Close gives the shell a hangup and waits some seconds until it ended.
+// Resize can return before the terminal has its new size.
 type PTY interface {
 	io.ReadWriteCloser
 	Resize(ctx context.Context, cols, rows int) error

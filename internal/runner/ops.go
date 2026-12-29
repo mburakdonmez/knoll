@@ -1373,8 +1373,7 @@ func (r *Runner) Terminal(ctx context.Context, id string, cols, rows int) (backe
 	if err != nil {
 		return nil, err
 	}
-	opts := backend.PTYOptions{Cols: cols, Rows: rows, Env: map[string]string{"TERM": "xterm-256color"}}
-	opts.Cmd = terminalCmd(rec.Managed, rec.Isolation == model.RuntimeRunsc)
+	opts := backend.PTYOptions{Cols: cols, Rows: rows, Env: map[string]string{"TERM": "xterm-256color"}, GVisor: rec.Isolation == model.RuntimeRunsc}
 	if rec.Managed {
 		opts.User, opts.Workdir = knollUser, knollHome
 		opts.Env["USER"], opts.Env["LOGNAME"] = knollUser, knollUser
@@ -1384,21 +1383,12 @@ func (r *Runner) Terminal(ctx context.Context, id string, cols, rows int) (backe
 		return nil, err
 	}
 	r.touch(rec.ID)
-	return activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }, end: r.addSession(rec.ID, pty)}, nil
-}
-
-// terminalCmd is the login shell of a terminal. Under gVisor the engine's
-// terminal is a host tty without a /dev/pts name (tty, sudo and ssh need one),
-// so util-linux script opens a pty inside the sandbox and forwards resizes.
-func terminalCmd(managed, gvisor bool) []string {
-	shell := "if [ -x /bin/bash ]; then exec /bin/bash -l; fi; exec /bin/sh -l"
-	if managed {
-		shell = "exec /bin/bash -l"
+	end, ok := r.sessions.Add(rec.ID, pty)
+	if !ok {
+		_ = pty.Close()
+		return nil, ErrClosed
 	}
-	if gvisor {
-		shell = "if command -v script >/dev/null 2>&1; then exec script -qfc '" + shell + "' /dev/null; fi; " + shell
-	}
-	return []string{"/bin/sh", "-c", shell}
+	return activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }, end: end}, nil
 }
 
 // DialVNC connects to the VNC server of a running desktop den. The

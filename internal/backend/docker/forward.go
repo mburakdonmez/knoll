@@ -17,6 +17,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/model"
 )
 
 // forwardScript picks the first relay program of the image (see docs/ports.md). $1 is the port.
@@ -82,7 +83,17 @@ os._exit(0)`
 // forwardKill ends a relay and its child when the node closed first.
 const forwardKill = `kill -TERM -- "-$1" 2>/dev/null || kill -TERM "$1" 2>/dev/null; exit 0`
 
-const forwardHandshake = 30 * time.Second
+// forwardHandshake is the time limit from the first engine call to the status line. A variable for the tests.
+var forwardHandshake = 30 * time.Second
+
+// errEnded: a program ended before its status line.
+var errEnded = errors.New("the program ended before its status")
+
+// maxEarly is the limit of the stdout bytes before the status line. stdout can overtake stderr, but only by some reads.
+const maxEarly = 256 << 10
+
+// maxNoise is the limit of all stderr bytes of a program. The programs of Knoll write only some lines there.
+const maxNoise = 64 << 10
 
 func (b *Backend) Forward(ctx context.Context, id string, port int) (backend.Conn, error) {
 	if port < 1 || port > 65535 {
@@ -128,34 +139,42 @@ func (b *Backend) startRelayTo(ctx context.Context, id, what, remote string, cmd
 // line: the first stderr line that starts with prefix. It returns the line
 // without the prefix.
 func (b *Backend) execRelay(ctx context.Context, id, what, remote, prefix string, cmd []string) (*forwardConn, string, error) {
-	cr, err := b.cli.ExecCreate(ctx, id, client.ExecCreateOptions{
-		User:         "0",
-		Cmd:          cmd,
-		AttachStdin:  true,
-		AttachStdout: true,
-		AttachStderr: true,
-	})
+	start, cancel := context.WithTimeoutCause(ctx, forwardHandshake, fmt.Errorf("%s relay: no answer in %s", what, forwardHandshake))
+	defer cancel()
+	return b.execStatus(start, id, what+" relay", remote, prefix, client.ExecCreateOptions{User: "0", Cmd: cmd})
+}
+
+// execStatus is execRelay with the user, the folder and the environment of opts. The exec has no TTY. start limits the
+// time until the status line.
+func (b *Backend) execStatus(start context.Context, id, what, remote, prefix string, opts client.ExecCreateOptions) (*forwardConn, string, error) {
+	opts.AttachStdin, opts.AttachStdout, opts.AttachStderr = true, true, true
+	cr, err := b.cli.ExecCreate(start, id, opts)
+	if start.Err() != nil {
+		return nil, "", context.Cause(start)
+	}
 	if err != nil {
 		return nil, "", mapErr(err)
 	}
-	att, err := b.cli.ExecAttach(ctx, cr.ID, client.ExecAttachOptions{})
+	att, err := b.cli.ExecAttach(start, cr.ID, client.ExecAttachOptions{})
 	if err != nil {
+		if start.Err() != nil {
+			return nil, "", context.Cause(start)
+		}
 		return nil, "", mapErr(err)
 	}
 	c := &forwardConn{b: b, container: id, remote: remote, hj: att.HijackedResponse}
 	c.dm.r = att.Reader
-	stop := context.AfterFunc(ctx, func() { _ = att.Conn.SetReadDeadline(time.Unix(1, 0)) })
-	_ = att.Conn.SetReadDeadline(time.Now().Add(forwardHandshake))
+	stop := context.AfterFunc(start, func() { _ = att.Conn.SetReadDeadline(time.Unix(1, 0)) })
 	status, err := c.dm.status(prefix)
 	if !stop() {
+		// A relay ends when its stdin ends, also when the engine starts it later.
 		att.Close()
-		return nil, "", ctx.Err()
+		return nil, "", context.Cause(start)
 	}
 	if err != nil {
 		att.Close()
-		return nil, "", fmt.Errorf("%s relay: %w", what, err)
+		return nil, "", fmt.Errorf("%s: %w", what, err)
 	}
-	_ = att.Conn.SetReadDeadline(time.Time{})
 	return c, status, nil
 }
 
@@ -224,6 +243,7 @@ type demux struct {
 	left    int    // stdout bytes left in the current frame
 	pending []byte // stdout bytes that came before the status line
 	stderr  []byte
+	noise   int // stderr bytes so far, frame headers included
 
 	mu  sync.Mutex
 	eof bool
@@ -240,6 +260,7 @@ const relayEOF = "knoll-fwd eof "
 // status reads frames until the relay's status line on stderr: the first
 // line that starts with prefix.
 func (d *demux) status(prefix string) (string, error) {
+	var other strings.Builder // the lines before it. count limits them
 	for {
 		if i := bytes.IndexByte(d.stderr, '\n'); i >= 0 {
 			line := strings.TrimSpace(string(d.stderr[:i]))
@@ -248,14 +269,27 @@ func (d *demux) status(prefix string) (string, error) {
 				d.stderr = nil
 				return s, nil
 			}
+			other.WriteString(line + "\n")
 			continue
 		}
 		stream, n, err := d.header()
 		if err != nil {
-			if len(d.stderr) > 0 {
-				return "", fmt.Errorf("relay ended: %s", strings.TrimSpace(string(d.stderr)))
+			// An engine writes the reason of a failed start to stdout or stderr.
+			if text := strings.TrimSpace(other.String() + string(d.stderr) + string(d.pending)); text != "" {
+				return "", fmt.Errorf("%w: %s", errEnded, model.Quoted(text, 200))
+			}
+			if errors.Is(err, io.EOF) {
+				err = errEnded
 			}
 			return "", err
+		}
+		if stream == 1 && len(d.pending)+n > maxEarly {
+			return "", errors.New("the program sent data before its status")
+		}
+		if stream != 1 {
+			if err := d.count(n); err != nil {
+				return "", err
+			}
 		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(d.r, buf); err != nil {
@@ -270,6 +304,14 @@ func (d *demux) status(prefix string) (string, error) {
 			}
 		}
 	}
+}
+
+// count adds a stderr frame of n bytes to the noise, and fails above the limit.
+func (d *demux) count(n int) error {
+	if d.noise += 8 + n; d.noise > maxNoise {
+		return errors.New("the program wrote too much to stderr")
+	}
+	return nil
 }
 
 func (d *demux) header() (stream byte, n int, err error) {
@@ -309,6 +351,9 @@ func (d *demux) Read(p []byte) (int, error) {
 		if stream == 1 {
 			d.left = n
 			continue
+		}
+		if err := d.count(n); err != nil {
+			return 0, err
 		}
 		if n > 64 {
 			if _, err := d.r.Discard(n); err != nil {
