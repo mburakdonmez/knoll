@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/engine"
+	"github.com/mburakdonmez/knoll/internal/jobs"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
 )
@@ -21,8 +23,11 @@ type gvisorEngine struct {
 	gmu     sync.Mutex
 	release string // installed gVisor
 	fail    error  // UpdateGVisor fails with it
-	updates int
-	tested  int // test calls that passed
+	// canceled makes UpdateGVisor wait for a cancel and gives its error. It sends to running first.
+	canceled func(ctx context.Context) error
+	running  chan struct{}
+	updates  int
+	tested   int // test calls that passed
 }
 
 func newGVisorEngine() *gvisorEngine {
@@ -49,9 +54,14 @@ func (g *gvisorEngine) GVisorUpdateSteps() []engine.Step {
 func (g *gvisorEngine) UpdateGVisor(ctx context.Context, t *engine.Tracker, test func(context.Context) error) (engine.GVisorUpdate, error) {
 	g.gmu.Lock()
 	g.updates++
-	res, fail := engine.GVisorUpdate{From: g.release, To: engine.GVisorRelease()}, g.fail
+	res, fail, canceled := engine.GVisorUpdate{From: g.release, To: engine.GVisorRelease()}, g.fail, g.canceled
 	g.gmu.Unlock()
 	t.Begin("swap")
+	if canceled != nil {
+		g.running <- struct{}{}
+		<-ctx.Done()
+		return res, canceled(ctx)
+	}
 	if fail != nil {
 		return res, fail
 	}
@@ -254,5 +264,122 @@ func TestAutoGVisorUpdateSetting(t *testing.T) {
 	}
 	if u, _ := g.count(); u != 0 {
 		t.Fatal("updated with the setting off")
+	}
+}
+
+// A canceled gVisor update shows as canceled. When Knoll interrupted it, the next start does it again. When the user
+// canceled it, it counts as done for this version, as an image update (#108).
+func TestAutoGVisorUpdateCanceled(t *testing.T) {
+	errs := map[string]func(ctx context.Context) error{
+		"download": func(ctx context.Context) error { return fmt.Errorf("download runsc: %w", ctx.Err()) },
+		"command": func(context.Context) error {
+			return errors.New("place gVisor: signal: killed. Knoll put gVisor 20261019.0 back")
+		},
+	}
+	ways := map[string]func(q *jobs.Queue, r *Runner, id string) error{
+		"user": func(q *jobs.Queue, _ *Runner, id string) error {
+			_, err := q.Cancel(context.Background(), id)
+			return err
+		},
+	}
+	for name, closes := range closeWays {
+		ways[name] = func(q *jobs.Queue, r *Runner, _ string) error { return closes(q, r) }
+	}
+	for way, cancel := range ways {
+		for what, err := range errs {
+			t.Run(way+", "+what, func(t *testing.T) {
+				home := t.TempDir()
+				g := newGVisorEngine()
+				g.canceled, g.running = err, make(chan struct{}, 1)
+				q := jobs.New("node")
+				t.Cleanup(q.Close)
+				d := fakeDeps(nil, seedImages(newFake()), nil)
+				d.builtin = g
+				r := newEngineTestRunner(t, home, d, Config{Version: "0.2.25", Jobs: q})
+				within(t, "the update", g.running)
+				id := q.List()[0].ID
+				if err := cancel(q, r, id); err != nil {
+					t.Fatal(err)
+				}
+				if j, _ := q.Get(id); j.State != model.JobCanceled {
+					t.Errorf("the job is %s: %s", j.State, j.Error)
+				}
+				last := r.lastGVisorUpdate()
+				r.Close()
+				g.gmu.Lock()
+				g.canceled = nil
+				g.gmu.Unlock()
+				r2 := newGVisorRunner(t, home, "0.2.25", g)
+				if way == "user" {
+					if last == nil || !last.Auto || !strings.Contains(last.Error, "canceled") {
+						t.Errorf("recorded %+v", last)
+					}
+					waitEngine(t, r2, model.EngineBuiltin)
+					if id, err := r2.autoUpdateGVisor(context.Background()); id != "" || err != nil {
+						t.Errorf("the next start updates again: %q %v", id, err)
+					}
+					return
+				}
+				if last != nil {
+					t.Fatalf("an interrupted update is recorded: %+v", last)
+				}
+				if run := waitRun(t, r2, "0.2.25"); run.Error != "" || !run.Auto {
+					t.Errorf("the update of the next start: %+v", run)
+				}
+			})
+		}
+	}
+}
+
+// slowEngine is a built-in engine whose start ends only with its context: at the call, or at the look after it.
+type slowEngine struct {
+	*fakeEngine
+	at      string        // "do" or "info"
+	started chan struct{} // closed by Do
+}
+
+func (e *slowEngine) Do(ctx context.Context, req model.EngineActionRequest) error {
+	if req.Action != model.EngineActionStart {
+		return e.fakeEngine.Do(ctx, req)
+	}
+	close(e.started)
+	if e.at == "do" {
+		<-ctx.Done()
+		return fmt.Errorf("look at the engine: %w", ctx.Err())
+	}
+	return nil
+}
+
+func (e *slowEngine) Info(ctx context.Context) model.Engine {
+	out := e.fakeEngine.Info(ctx)
+	select {
+	case <-e.started:
+	default:
+		return out
+	}
+	if e.at == "info" {
+		<-ctx.Done()
+		out.Status = model.EngineError // as the probe of the engine with an ended context
+	}
+	return out
+}
+
+// A canceled start of the built-in engine shows as canceled too.
+func TestRuntimeJobCanceled(t *testing.T) {
+	for _, at := range []string{"do", "info"} {
+		t.Run(at, func(t *testing.T) {
+			e := &slowEngine{fakeEngine: &fakeEngine{status: model.EngineStopped}, at: at, started: make(chan struct{})}
+			d := fakeDeps(newFake(), nil, nil)
+			d.builtin = e
+			r := newEngineTestRunner(t, tempHome(t), d, Config{})
+			j, err := r.enqueueRuntime(model.EngineBuiltin, model.EngineActionStart, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			within(t, "the start", e.started)
+			if j, err = r.Jobs().Cancel(context.Background(), j.ID); err != nil || j.State != model.JobCanceled {
+				t.Errorf("the job is %s: %s, %v", j.State, j.Error, err)
+			}
+		})
 	}
 }

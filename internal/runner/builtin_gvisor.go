@@ -96,7 +96,9 @@ func (r *Runner) enqueueBuiltinGVisor(ctx context.Context, auto bool) (string, e
 	return j.ID, err
 }
 
-// runBuiltinGVisor runs the update with a test container on the built-in engine, and records the result.
+// runBuiltinGVisor runs the update with a test container on the built-in engine, and records the result. A cancel by the
+// user is a result, as for the auto image update. When Knoll or the runner stops, it records nothing, and the next start
+// updates again.
 func (r *Runner) runBuiltinGVisor(ctx context.Context, u gvisorUpdater, from string, auto bool, report func(*model.Progress)) error {
 	t := engine.NewTracker(u.GVisorUpdateSteps())
 	stop := reportLoop(ctx, report, t.Snapshot)
@@ -105,7 +107,16 @@ func (r *Runner) runBuiltinGVisor(ctx context.Context, u gvisorUpdater, from str
 	r.log.Info("gvisor job", "engine", model.EngineBuiltin, "from", from, "to", to, "auto", auto)
 	res, err := u.UpdateGVisor(ctx, t, func(ctx context.Context) error { return r.testRunsc(ctx, model.EngineBuiltin) })
 	run := model.EngineUpdateRun{From: cmp.Or(res.From, from), To: to, At: time.Now().UTC(), Auto: auto, Version: r.cfg.Version}
-	if err != nil {
+	switch {
+	case err == nil:
+	case ctx.Err() != nil: // a command that the cancel ended can give another error
+		r.log.Info("gvisor update of the built-in runtime canceled", "from", run.From, "to", to, "auto", auto, "err", err)
+		if r.shuttingDown() {
+			return ctx.Err()
+		}
+		run.Error = "the job was canceled (" + err.Error() + ")"
+		err = ctx.Err()
+	default:
 		t.FailActive()
 		err = engineErr(err)
 		run.Error = err.Error()
@@ -114,7 +125,9 @@ func (r *Runner) runBuiltinGVisor(ctx context.Context, u gvisorUpdater, from str
 		r.log.Warn("record the gVisor update", "err", serr)
 	}
 	if err != nil {
-		r.log.Warn("gvisor update of the built-in runtime failed", "from", run.From, "to", to, "auto", auto, "err", err)
+		if ctx.Err() == nil {
+			r.log.Warn("gvisor update of the built-in runtime failed", "from", run.From, "to", to, "auto", auto, "err", err)
+		}
 		return err
 	}
 	r.log.Info("gvisor of the built-in runtime updated", "from", run.From, "to", to, "auto", auto)
