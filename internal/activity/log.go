@@ -1,6 +1,7 @@
 package activity
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -116,6 +117,7 @@ type denState struct {
 	deleted  time.Time
 	paused   string
 	chains   [numChains]chainState
+	unswept  bool  // rows up to the anchors can be left (sweep)
 	dropped  int64 // detailed events dropped while the writer queue was full
 }
 
@@ -143,6 +145,7 @@ type Log struct {
 
 	ops     chan op
 	done    chan struct{}
+	ended   chan struct{} // closed when the writer ended
 	closing atomic.Bool
 	wg      sync.WaitGroup
 
@@ -167,7 +170,7 @@ type op struct {
 func Open(o Options) (*Log, error) {
 	l := &Log{
 		now: o.Now, diskBytes: o.DiskBytes, log: o.Logger,
-		ops: make(chan op, 8192), done: make(chan struct{}),
+		ops: make(chan op, 8192), done: make(chan struct{}), ended: make(chan struct{}),
 		dens: map[string]*denState{}, defaults: Defaults, waiters: map[string]chan struct{}{},
 		diskPct: 100,
 	}
@@ -277,7 +280,7 @@ func (l *Log) load() error {
 	for rows.Next() {
 		var id, settings string
 		var deleted int64
-		b := &denState{}
+		b := &denState{unswept: true}
 		if err := rows.Scan(&id, &b.name, &b.link, &settings, &b.seq, &deleted, &b.paused, &b.linkSeq); err != nil {
 			rows.Close()
 			return err
@@ -505,22 +508,46 @@ func (l *Log) Flush() {
 		return
 	}
 	ch := make(chan struct{})
-	l.ops <- op{sync: ch}
-	<-ch
+	select {
+	case l.ops <- op{sync: ch}:
+	case <-l.ended:
+		return
+	}
+	select {
+	case <-ch:
+	case <-l.ended:
+	}
 }
+
+var errClosed = errors.New("activity log is closed")
 
 // do runs fn in the writer, in one transaction, after the queued entries.
 func (l *Log) do(fn func(tx *sql.Tx) error) error {
 	if l.closing.Load() {
-		return errors.New("activity log is closed")
+		return errClosed
 	}
 	res := make(chan error, 1)
-	l.ops <- op{fn: fn, res: res}
-	return <-res
+	select {
+	case l.ops <- op{fn: fn, res: res}:
+	case <-l.ended:
+		return errClosed
+	}
+	select {
+	case err := <-res:
+		return err
+	case <-l.ended:
+	}
+	select {
+	case err := <-res: // the last work of the writer
+		return err
+	default:
+		return errClosed
+	}
 }
 
 func (l *Log) writer() {
 	defer l.wg.Done()
+	defer close(l.ended)
 	batch := make([]op, 0, 256)
 	for {
 		select {
@@ -602,20 +629,10 @@ func (l *Log) reload() {
 
 // write appends entries in one transaction and wakes the followers.
 func (l *Log) write(evs []*model.ActivityEvent) {
-	touched := map[string]bool{}
-	err := l.tx(func(tx *sql.Tx) error {
-		ins, err := tx.Prepare(`INSERT INTO events (den, seq, chain, cseq, ts, grp, action, actor, session, body, size, hash, fmt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-		if err != nil {
-			return err
-		}
-		defer ins.Close()
-		for _, e := range evs {
-			if err := l.append(tx, ins, e); err != nil {
-				return err
-			}
-			touched[e.Den] = true
-		}
-		return l.saveHeads(tx, touched)
+	var touched map[string]bool
+	err := l.tx(func(tx *sql.Tx) (err error) {
+		touched, err = l.insert(tx, evs)
+		return err
 	})
 	if err != nil {
 		l.log.Warn("cannot write activity entries", "count", len(evs), "err", err)
@@ -623,6 +640,23 @@ func (l *Log) write(evs []*model.ActivityEvent) {
 	}
 	l.wake(touched)
 	l.checkCaps(touched)
+}
+
+// insert appends entries and saves the state of their dens. The caller holds the writer.
+func (l *Log) insert(tx *sql.Tx, evs []*model.ActivityEvent) (touched map[string]bool, err error) {
+	ins, err := tx.Prepare(`INSERT INTO events (den, seq, chain, cseq, ts, grp, action, actor, session, body, size, hash, fmt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return nil, err
+	}
+	defer ins.Close()
+	touched = map[string]bool{}
+	for _, e := range evs {
+		if err := l.append(tx, ins, e); err != nil {
+			return nil, err
+		}
+		touched[e.Den] = true
+	}
+	return touched, l.saveHeads(tx, touched)
 }
 
 // append writes one entry. The caller holds the writer.
@@ -866,31 +900,31 @@ func (e *BadRequest) Error() string { return e.Msg }
 
 // SetSettings changes the settings of den id and logs the change as c.
 func (l *Log) SetSettings(id string, req model.ActivitySettingsRequest, c Caller) (model.ActivityStatus, error) {
-	l.mu.RLock()
-	b := l.dens[id]
-	var old model.ActivitySettings
-	if b != nil {
+	var old, s model.ActivitySettings
+	var refused error // not an error of the transaction, which would read the state of all dens again
+	err := l.do(func(tx *sql.Tx) (err error) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		b := l.dens[id]
+		if b == nil {
+			refused = ErrUnknown
+			return nil
+		}
 		old = b.settings
-	}
-	l.mu.RUnlock()
-	if b == nil {
-		return model.ActivityStatus{}, ErrUnknown
-	}
-	s, err := apply(old, req)
-	if err != nil {
-		return model.ActivityStatus{}, &BadRequest{err.Error()}
-	}
-	raw, _ := json.Marshal(s)
-	err = l.do(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE dens SET settings = ? WHERE id = ?`, string(raw), id)
-		return err
+		if s, err = apply(old, req); err != nil {
+			refused = &BadRequest{err.Error()}
+			return nil
+		}
+		raw, _ := json.Marshal(s)
+		if _, err := tx.Exec(`UPDATE dens SET settings = ? WHERE id = ?`, string(raw), id); err != nil {
+			return err
+		}
+		b.settings = s
+		return nil
 	})
-	if err != nil {
+	if err = cmp.Or(refused, err); err != nil {
 		return model.ActivityStatus{}, err
 	}
-	l.mu.Lock()
-	b.settings = s
-	l.mu.Unlock()
 	if s.Mode != old.Mode {
 		text := "Turned on detailed activity logging"
 		if s.Mode == model.ActivityBasic {
