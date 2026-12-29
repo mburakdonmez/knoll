@@ -120,7 +120,7 @@ type state struct {
 	on      bool // the service is installed, not off
 	options launchd.Options
 	now     answer
-	appOpen bool // Knoll 0.3.2 and older do not tell it
+	appOpen bool // Knoll 0.3.3 and older do not tell it
 }
 
 // look finds the state, and fails when no move is possible.
@@ -210,7 +210,7 @@ func (m *serverMove) call(ctx context.Context, method, path string, out any) err
 	}
 	if !runs {
 		if err := m.refused(); err != nil {
-			return fmt.Errorf("%w, and it does not lock the folder %s. When it is Knoll 0.3.2 or older, update it first", err, m.home)
+			return fmt.Errorf("%w, and it does not lock the folder %s. When it is Knoll 0.3.3 or older, update it first", err, m.home)
 		}
 		return errNoServer
 	}

@@ -829,7 +829,7 @@ type Settings struct {
 	NodeName    string `json:"node_name"`
 	RelayHost   *bool  `json:"relay_host,omitempty"` // this process also runs a relay
 	RelayListen string `json:"relay_listen,omitempty"`
-	// PublicURL, RoutesURL and TrustedProxy are options of the relay in this process. PUT "" clears one. Not in Knoll 0.3.2.
+	// PublicURL, RoutesURL and TrustedProxy are options of the relay in this process. PUT "" clears one. Not in Knoll 0.3.3 and older.
 	PublicURL    *string `json:"public_url,omitempty"`
 	RoutesURL    *string `json:"routes_url,omitempty"`
 	TrustedProxy *string `json:"trusted_proxy,omitempty"`

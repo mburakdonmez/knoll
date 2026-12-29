@@ -677,7 +677,7 @@ export interface Settings {
   node_name: string
   relay_host?: boolean
   relay_listen?: string
-  /** Options of the relay in this process; "" clears one. A server of Knoll 0.3.2 and older does not send them. */
+  /** Options of the relay in this process; "" clears one. A server of Knoll 0.3.3 and older does not send them. */
   public_url?: string
   routes_url?: string
   trusted_proxy?: string

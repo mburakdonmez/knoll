@@ -14,10 +14,10 @@ import (
 // lockWait is how long a start waits for the server that has the lock: it can be about to end. Tests change it.
 var lockWait = 10 * time.Second
 
-// LockPath is the file that a running server locks. Knoll 0.3.2 and older do not know it.
+// LockPath is the file that a running server locks. Knoll 0.3.3 and older do not know it.
 func LockPath(home string) string { return filepath.Join(home, "server.lock") }
 
-// DesktopLockPath is the file that the desktop app locks while it is open. Knoll 0.3.2 and older do not know it.
+// DesktopLockPath is the file that the desktop app locks while it is open. Knoll 0.3.3 and older do not know it.
 func DesktopLockPath(home string) string { return filepath.Join(home, "desktop.lock") }
 
 // HomeInUseError is a start with the state folder of a server that runs.
