@@ -74,7 +74,7 @@ The sign then says why, if you did not do it yourself. After the end of your ses
 
 Knoll opens only the microphone that you selected, and never another one with the same name. A browser can forget the device, for example after you delete the data of the site. Then Knoll starts nothing and tells you to select the microphone again.
 
-You need the permission `use` on the den, as for the keyboard and the mouse. At most 4 microphones can be on in one den at a time. The [activity log](activity.md) of the den shows who used a microphone and when. The microphone needs Knoll v0.3.3 on the node and on the relay.
+You need the permission `use` on the den, as for the keyboard and the mouse. At most 4 microphones can be on in one den at a time. The [activity log](activity.md) of the den shows who used a microphone and when. The microphone needs Knoll v0.3.4 on the node and on the relay.
 
 | Message | What you do |
 |---|---|
