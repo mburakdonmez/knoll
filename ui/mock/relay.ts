@@ -243,6 +243,7 @@ export class MockRelay {
         'entrance_limits',
         'manage',
         'metrics',
+        'microphone',
         'relay_identity',
         'relay_ports',
         'routes',

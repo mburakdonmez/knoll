@@ -4,7 +4,9 @@ import { ApiClient } from '../../api/client'
 import type { Den } from '../../api/types'
 import { AppContext } from '../../app-context'
 import { reconnectDelay } from '../../lib/displayPrefs'
+import { accept, stubMicrophone } from '../../test/microphone'
 import { FakeSocket, lastSocket, stubSound } from '../../test/sound'
+import { MicrophoneProvider } from './MicrophoneProvider'
 import { VncViewer } from './VncViewer'
 
 class FakeRFB extends EventTarget {
@@ -49,7 +51,9 @@ function renderViewer(b: Den = den, props: { popout?: boolean; forceViewOnly?: b
   const state = { client, me: { context: 'local' as const, version: 'test' }, reloadMe: async () => {}, signOut: async () => {}, relay: null, relayInfo: null, switchTeam: async () => {} }
   return render(
     <AppContext.Provider value={state}>
-      <VncViewer nodeId="n1" den={b} {...props} />
+      <MicrophoneProvider nodeId="n1" den={b} popout={props.popout}>
+        <VncViewer nodeId="n1" den={b} {...props} />
+      </MicrophoneProvider>
     </AppContext.Provider>,
   )
 }
@@ -165,7 +169,7 @@ describe('VncViewer', () => {
 
   it('syncs the clipboard both ways, and not into the den in View only', async () => {
     const clip = { text: 'from mac', readText: vi.fn(async () => clip.text), writeText: vi.fn(async (t: string) => void (clip.text = t)) }
-    vi.stubGlobal('navigator', { ...navigator, clipboard: clip })
+    vi.stubGlobal('navigator', { ...navigator, userAgent: navigator.userAgent, clipboard: clip })
     renderViewer()
     await connected()
     fireEvent.click(screen.getByRole('switch', { name: 'Sync clipboard' }))
@@ -188,7 +192,7 @@ describe('VncViewer', () => {
   })
 
   it('shows a hint when the browser blocks the clipboard', async () => {
-    vi.stubGlobal('navigator', { ...navigator, clipboard: { readText: vi.fn(async () => Promise.reject(new Error('denied'))), writeText: vi.fn() } })
+    vi.stubGlobal('navigator', { ...navigator, userAgent: navigator.userAgent, clipboard: { readText: vi.fn(async () => Promise.reject(new Error('denied'))), writeText: vi.fn() } })
     renderViewer()
     await connected()
     fireEvent.click(screen.getByRole('switch', { name: 'Sync clipboard' }))
@@ -227,6 +231,28 @@ describe('VncViewer', () => {
     expect(screen.getByText('This den has no sound server.')).toBeTruthy()
     expect(screen.getByText('Connected to dev')).toBeTruthy()
     expect(FakeRFB.all).toHaveLength(1)
+  })
+
+  it.each<[string, boolean, () => void]>([
+    ['View only', false, () => fireEvent.click(screen.getByRole('switch', { name: 'View only' }))],
+    ['View only', true, () => fireEvent.click(screen.getByRole('switch', { name: 'View only' }))],
+    ['Pop out', false, () => fireEvent.click(screen.getByRole('button', { name: 'Pop out' }))],
+  ])('turns the microphone off at %s (in the pop-out window: %s)', async (_, popout, act_) => {
+    const computer = stubMicrophone([{ id: 'a1', label: 'Built-in' }])
+    vi.stubGlobal('open', () => ({}) as Window)
+    renderViewer(den, { popout })
+    await connected()
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Turn on the microphone', hidden: true })
+    await waitFor(() => expect(start.disabled).toBe(false))
+    fireEvent.click(start)
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1))
+    act(() => accept())
+    await screen.findByText('Microphone on')
+    act_()
+    await waitFor(() => expect(screen.queryByText('Microphone on')).toBeNull())
+    expect(computer.open()).toEqual([])
+    expect(lastSocket().closed).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('has no Pop out in the pop-out window', async () => {

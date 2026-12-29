@@ -2,10 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Den } from '../../api/types'
 import { useApp } from '../../app-context'
 import { CopyField } from '../../components/CopyButton'
-import { NeedsUpgrade } from '../../components/fleet/Upgrade'
 import { SoundIcon } from '../../components/Icons'
 import { Menu } from '../../components/Menu'
-import { hasFeature, RELAY_FEATURE_SINCE, relayHasFeature } from '../../lib/features'
 import {
   allowOutputNames,
   canSelectOutput,
@@ -21,8 +19,8 @@ import {
   type SoundPrefs,
   type SpeakerState,
 } from '../../lib/speaker'
-import { versionLabel } from '../../lib/updates'
-import { usePortsEnv } from './ports/usePortsEnv'
+import { OldPeer } from './OldPeer'
+import { useSoundPeers } from './useSoundPeers'
 
 const INSTALL = 'sudo apt-get update && sudo apt-get install -y --no-install-recommends pulseaudio'
 
@@ -85,7 +83,7 @@ function outputText(output: OutputState, label: string): string | null {
  */
 export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den; narrow: boolean }) {
   const { client } = useApp()
-  const { env, node, nodes } = usePortsEnv(nodeId, den)
+  const peers = useSoundPeers(nodeId, den, 'audio')
   const [prefs, setPrefs] = useState(loadSoundPrefs)
   const [state, setState] = useState<SpeakerState>({ kind: 'connecting' })
   const [output, setOutput] = useState<OutputState>('ok')
@@ -98,11 +96,7 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
   const latest = useRef(prefs)
   const wasBlocked = useRef(false)
 
-  const oldNode = !!node && !hasFeature(node, 'audio')
-  const oldRelay = env.relay && !!env.relayInfo && !relayHasFeature(env.relayInfo, 'audio')
-  // Without the node list or the relay info, the connection itself tells.
-  const known = nodes.error !== undefined || (!!nodes.data && (!env.relay || !!env.relayInfo || env.relayError !== undefined))
-  const usable = known && !oldNode && !oldRelay
+  const { usable, old } = peers
   const running = den.state === 'running'
   const active = prefs.on && usable && running
   const denId = den.id
@@ -171,7 +165,7 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
         className={`btn small${problem ? ' warn-text' : ''}`}
         aria-pressed={prefs.on}
         aria-label={shown === 'blocked' ? label : 'Sound'}
-        title={oldNode || oldRelay ? 'This needs a newer Knoll. See the sound settings.' : TEXT[shown]}
+        title={old ? 'This needs a newer Knoll. See the sound settings.' : TEXT[shown]}
         disabled={!usable || !running}
         onPointerDown={note}
         onKeyDown={note}
@@ -183,22 +177,15 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
       <Menu key={opens} defaultOpen={opens > 0} label="" ariaLabel="Sound settings" className="sound-menu">
         {() => (
           <div className="sound-panel">
-            {oldNode ? (
-              <p className="small">
-                <NeedsUpgrade node={node} feature="audio" onStarted={nodes.reload} /> The node cannot send the sound of a den.
-              </p>
-            ) : oldRelay ? (
-              <p className="small">
-                <span className="chip warn-chip">Needs Knoll {versionLabel(RELAY_FEATURE_SINCE.audio)} on the relay</span> The relay
-                cannot pass the sound of a den.
-              </p>
+            {old ? (
+              <OldPeer peers={peers} feature="audio" what="the sound of a den" />
             ) : (
               <>
                 <p className="small" role="status">
                   {TEXT[shown]}
                 </p>
-                {shown === 'no-server' && <NoServer />}
-                {shown === 'no-port' && <NoPort den={den.name} />}
+                {shown === 'no-server' && <NoServer again="Try again" />}
+                {shown === 'no-port' && <NoPort den={den.name} control="Sound" />}
                 {shown === 'port-busy' && <p className="small">Stop that program, then select Try again.</p>}
                 {problem && (
                   <button type="button" className="btn small" onClick={() => speaker.current?.again()}>
@@ -248,17 +235,19 @@ export function SoundControl({ nodeId, den, narrow }: { nodeId: string; den: Den
   )
 }
 
-function NoServer() {
+/** The way to a sound server for an old den. again is the name of the control that tries again. */
+export function NoServer({ again }: { again: string }) {
   return (
     <div className="stack small">
       <p>Its image is older than the sound support. Run this command in the terminal of the den. All files stay.</p>
       <CopyField label="Command" value={INSTALL} />
-      <p>Then select Try again, and start Firefox in the den again.</p>
+      <p>Then select {again}, and start Firefox in the den again.</p>
     </div>
   )
 }
 
-function NoPort({ den }: { den: string }) {
+/** The way to a clone with a sound port. control is the name of the control that the user selects there. */
+export function NoPort({ den, control }: { den: string; control: string }) {
   return (
     <div className="stack small">
       <p>
@@ -266,7 +255,7 @@ function NoPort({ den }: { den: string }) {
         files. Select Clone… on the page of the den, or run this command on your computer.
       </p>
       <CopyField label="Command" value={`knoll den clone ${den}`} />
-      <p>Then open the clone and select Sound there.</p>
+      <p>Then open the clone and select {control} there.</p>
     </div>
   )
 }

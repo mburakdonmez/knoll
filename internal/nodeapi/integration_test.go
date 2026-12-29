@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -392,6 +393,7 @@ func testDesktop(t *testing.T, c *client, base string, b model.Den, out string) 
 	t.Logf("vnc banner %q", strings.TrimSpace(string(banner)))
 
 	testSpeaker(t, c, base, id)
+	testMicrophone(t, c, base, id)
 
 	c.do("POST", "/api/v1/dens/"+id+"/input", model.InputRequest{Action: "click", X: 640, Y: 400}, 200, nil)
 	if res := c.exec(id, model.ExecRequest{Shell: "DISPLAY=:1 xdotool getmouselocation --shell | head -2 | tr '\\n' ' '"}); res.Stdout != "X=640 Y=400 " {
@@ -493,6 +495,69 @@ func testSpeaker(t *testing.T, c *client, base, id string) {
 	// The program of the sound port left the exec that started it.
 	if res := c.exec(id, model.ExecRequest{Shell: "ps -o ppid= -p $(cat /run/user/1000/knoll-sound.pid)"}); strings.TrimSpace(res.Stdout) != "1" {
 		t.Fatalf("the parent of the sound port is %q: %s", res.Stdout, res.Stderr)
+	}
+}
+
+// testMicrophone speaks for some seconds. A program in the den records it, and the speaker of the den stays silent.
+func testMicrophone(t *testing.T, c *client, base, id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL(base, "/api/v1/dens/"+id+"/audio/microphone?codec=pcm"), nil)
+	if err != nil {
+		t.Fatalf("microphone dial: %v", err)
+	}
+	defer conn.CloseNow()
+	if _, head, err := conn.Read(ctx); err != nil || !strings.Contains(string(head), `"channels":1`) {
+		t.Fatalf("microphone header %q: %v", head, err)
+	}
+	go func() {
+		for { // acks and heartbeats
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		msg := bytes.Repeat([]byte{0x11}, 9+960)
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for i := uint32(1); ; i++ {
+			msg[0] = 1
+			binary.BigEndian.PutUint32(msg[1:], i)
+			binary.BigEndian.PutUint32(msg[5:], i*20)
+			if conn.Write(ctx, websocket.MessageBinary, msg) != nil {
+				return
+			}
+			<-tick.C
+		}
+	}()
+	record := func(device string) string {
+		return "timeout 4 parec --device=" + device + " --channels=1 --rate=48000 --format=s16le | tr -d '\\000' | wc -c"
+	}
+	// The noise of testSpeaker has an end.
+	res := c.exec(id, model.ExecRequest{Shell: "while pgrep -x pacat >/dev/null; do sleep 0.2; done; " + record("@DEFAULT_SOURCE@") + "; " + record("knoll.monitor")})
+	var microphone, speaker int
+	if _, err := fmt.Sscan(res.Stdout, &microphone, &speaker); err != nil || microphone < 100_000 || speaker != 0 {
+		t.Fatalf("the den recorded %d bytes of the microphone and %d of the speaker: %+v", microphone, speaker, res)
+	}
+
+	// PulseAudio moves streams when the default device changes. A listener stays on the speaker, and the microphone out of it.
+	listener, _, err := websocket.Dial(ctx, wsURL(base, "/api/v1/dens/"+id+"/audio/speaker"), nil)
+	if err != nil {
+		t.Fatalf("speaker dial: %v", err)
+	}
+	defer listener.CloseNow()
+	if _, _, err := listener.Read(ctx); err != nil {
+		t.Fatalf("speaker header: %v", err)
+	}
+	c.exec(id, model.ExecRequest{Shell: "for d in knoll.monitor knoll_microphone; do pactl set-default-source $d; sleep 0.5; done; " +
+		"for d in knoll_mic knoll; do pactl set-default-sink $d; sleep 0.5; done"})
+	for beats := 0; beats < 5; {
+		_, msg, err := listener.Read(ctx)
+		if err != nil || msg[0] == 1 {
+			t.Fatalf("the listener got %v, %v after %d heartbeats", msg[:min(len(msg), 9)], err, beats)
+		}
+		beats++
 	}
 }
 

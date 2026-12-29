@@ -208,9 +208,16 @@ func run() int {
 				return
 			}
 			e.Cancel()
+			launch.TellClosed(d.window)
 			d.window.Hide()
 		})
 	}
+	// Hide Knoll (Cmd+H) hides each window. Minimize does not count: the Dock shows the window.
+	d.app.Event.OnApplicationEvent(events.Mac.ApplicationWillHide, func(*application.ApplicationEvent) {
+		for _, w := range d.app.Window.GetAll() {
+			launch.TellClosed(w)
+		}
+	})
 	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.showWindow() })
 	d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go d.start(cfg, cfgErr)

@@ -34,6 +34,8 @@ export const FEATURE_SINCE: Record<string, string> = {
   den_forget: '0.3.2',
   /** GET dens/{id}/audio/speaker: the sound of a desktop den. */
   audio: '0.3.4',
+  /** GET dens/{id}/audio/microphone: the microphone of a user in a desktop den. */
+  microphone: '0.3.4',
 }
 
 /** First Knoll version of each relay feature. */
@@ -75,6 +77,8 @@ export const RELAY_FEATURE_SINCE: Record<string, string> = {
   relay_identity: '0.3.2',
   /** View on a den is enough for its audio/speaker. An older relay wants manage on the node. */
   audio: '0.3.4',
+  /** Use on a den is enough for its audio/microphone. An older relay wants manage on the node. */
+  microphone: '0.3.4',
 }
 
 /** First Knoll version of each local hub feature (api_features of GET /api/v1/me). */

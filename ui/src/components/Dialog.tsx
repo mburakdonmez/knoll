@@ -16,15 +16,26 @@ export function Dialog({ open, title, onClose, children, wide }: DialogProps) {
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    // Old webviews and test DOMs lack showModal: fall back to a non-modal open dialog.
-    if (open && !el.open) {
-      if (typeof el.showModal === 'function') el.showModal()
-      else el.setAttribute('open', '')
+    // An open modal dialog in a hidden tab does not show, but it takes the clicks of the page. So the element closes with
+    // its tab and opens again with it. The dialog keeps its content and its question.
+    const panel = el.closest<HTMLElement>('[role="tabpanel"]')
+    const update = () => {
+      const show = open && !panel?.hidden
+      // Old webviews and test DOMs lack showModal: fall back to a non-modal open dialog.
+      if (show && !el.open) {
+        if (typeof el.showModal === 'function') el.showModal()
+        else el.setAttribute('open', '')
+      }
+      if (!show && el.open) {
+        if (typeof el.close === 'function') el.close()
+        else el.removeAttribute('open')
+      }
     }
-    if (!open && el.open) {
-      if (typeof el.close === 'function') el.close()
-      else el.removeAttribute('open')
-    }
+    update()
+    if (!open || !panel) return
+    const watch = new MutationObserver(update)
+    watch.observe(panel, { attributeFilter: ['hidden'] })
+    return () => watch.disconnect()
   }, [open])
 
   return (

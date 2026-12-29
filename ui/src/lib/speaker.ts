@@ -29,24 +29,45 @@ type PlayerContext = Pick<BaseAudioContext, 'currentTime' | 'createBuffer' | 'cr
 
 const clamp = (v: number, max: number) => Math.max(-max, Math.min(max, v))
 
-const TAPS = 16
 const PHASES = 512
-/** Row p has the weights of TAPS samples for the position p / PHASES after the middle one: a sinc with a Hann window. */
-const SINC = new Float32Array((PHASES + 1) * TAPS)
-for (let p = 0; p <= PHASES; p++) {
-  const row = SINC.subarray(p * TAPS, (p + 1) * TAPS)
-  for (let i = 0; i < TAPS; i++) {
-    const d = p / PHASES - i + TAPS / 2 - 1
-    row[i] = Number.isInteger(d) ? Number(d === 0) : (Math.sin(Math.PI * d) / (Math.PI * d)) * (0.5 + 0.5 * Math.cos((2 * Math.PI * d) / TAPS))
+
+/**
+ * Row p has the weights of taps samples for the position p / PHASES after the middle one: a sinc with a Hann window.
+ * cut is the part of the frequencies that stays.
+ */
+function sinc(cut: number) {
+  const taps = 2 * Math.ceil(8 / cut)
+  const weights = new Float32Array((PHASES + 1) * taps)
+  for (let p = 0; p <= PHASES; p++) {
+    const row = weights.subarray(p * taps, (p + 1) * taps)
+    for (let i = 0; i < taps; i++) {
+      const d = p / PHASES - i + taps / 2 - 1
+      const x = cut * d
+      row[i] = cut * (Number.isInteger(x) ? Number(x === 0) : (Math.sin(Math.PI * x) / (Math.PI * x)) * (0.5 + 0.5 * Math.cos((2 * Math.PI * d) / taps)))
+    }
   }
+  return { taps, weights }
 }
 
-/** Changes the speed of a stream of pieces, also across the joints, so a joint makes no click. Speed 1 changes no sample. */
-class Stretch {
-  /** The last TAPS - 1 samples of each channel. */
+const ALL = sinc(1)
+
+/**
+ * Changes the speed of a stream of pieces, also across the joints, so a joint makes no click. Speed 1 changes no sample.
+ * A speed of 2 also gives half of the sample rate: cut then removes the frequencies that the lower rate does not have.
+ */
+export class Stretch {
+  private readonly taps: number
+  private readonly weights: Float32Array
+  /** The last taps - 1 samples of each channel. */
   private readonly tail: Float32Array<ArrayBuffer>[] = []
   /** The position of the next output sample in the piece, in samples. */
   private at = 0
+
+  constructor(cut = 1) {
+    const { taps, weights } = cut === 1 ? ALL : sinc(cut)
+    this.taps = taps
+    this.weights = weights
+  }
 
   /** The number of samples that the next piece of n samples gives. */
   count(n: number, speed: number): number {
@@ -55,16 +76,17 @@ class Stretch {
 
   /** Writes channel ch of a piece to out, which has count() samples. */
   write(piece: Float32Array<ArrayBuffer>, ch: number, speed: number, out: Float32Array<ArrayBuffer>) {
+    const { taps, weights } = this
     const n = piece.length
-    const x = new Float32Array(n + TAPS - 1)
+    const x = new Float32Array(n + taps - 1)
     if (this.tail[ch]) x.set(this.tail[ch])
-    x.set(piece, TAPS - 1)
+    x.set(piece, taps - 1)
     for (let i = 0; i < out.length; i++) {
       const pos = this.at + i * speed
       const k = Math.min(Math.floor(pos), n - 1)
-      const row = Math.round((pos - k) * PHASES) * TAPS
+      const row = Math.round((pos - k) * PHASES) * taps
       let sum = 0
-      for (let j = 0; j < TAPS; j++) sum += x[k + j] * SINC[row + j]
+      for (let j = 0; j < taps; j++) sum += x[k + j] * weights[row + j]
       out[i] = sum
     }
     this.tail[ch] = x.subarray(n)
@@ -137,7 +159,7 @@ export class Player {
   }
 }
 
-type Codec = 'opus' | 'pcm'
+export type Codec = 'opus' | 'pcm'
 type Sink = (channels: Float32Array<ArrayBuffer>[]) => void
 
 interface Decoder {
@@ -220,13 +242,13 @@ export type SpeakerState =
   | { kind: 'port-busy' }
 
 /** Close codes of the speaker WebSocket (internal/nodeapi/sound.go) that wait for the user. */
-const PROBLEMS = { 4010: 'no-server', 4011: 'too-many', 4013: 'no-port', 4014: 'port-busy' } as const
+export const PROBLEMS = { 4010: 'no-server', 4011: 'too-many', 4013: 'no-port', 4014: 'port-busy' } as const
 
-const AUDIO = 1
-const ACK = 3
+export const AUDIO = 1
+export const ACK = 3
 /** The helper in the den can need this long for its start. After it, a heartbeat comes each second. */
-const START_MS = 40_000
-const SILENT_MS = 5000
+export const START_MS = 40_000
+export const SILENT_MS = 5000
 /** A connection that lived this long starts the waits before a reconnect again at 1 s. */
 const STEADY_MS = 10_000
 /** The wait after a start without an answer, which took longer than STEADY_MS. It doubles up to the maximum. Each start
@@ -238,7 +260,7 @@ const BLOCKED_MS = 1000
 /** The same after a click or a key on the page: then the browser permits the sound, but Firefox needs up to 2 s to start. */
 const SLOW_START_MS = 4000
 
-/** An output device of this computer. */
+/** A sound device of this computer. */
 export interface OutputDevice {
   id: string
   label: string

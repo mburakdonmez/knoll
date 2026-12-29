@@ -30,7 +30,7 @@ The apps are not signed yet. On macOS, Gatekeeper can say that Knoll is damaged 
 - It opens the UI. On the first start, the UI shows the setup flow: choose a runtime, connect to relays, done.
 - It adds a tray icon (the menu bar on macOS). The tray menu shows the profiles, the relay host status, the teams this machine is shared with (select one, or **Share this machine with a team…**, to open Settings → This machine), the runtime status, **Update to vX…** (when a new version is available), **Check for updates…**, **Open logs folder** and **Quit Knoll**.
 - Only one copy runs. A second start shows the window of the first copy. A second start with `--background` does not show it.
-- When you close the window, the app stays in the tray on macOS and Windows. On Linux it quits, because not every Linux desktop shows tray icons.
+- When you close the window, the app stays in the tray on macOS and Windows. On Linux it quits, because not every Linux desktop shows tray icons. The [microphone](audio.md#turn-the-microphone-on) goes off when the window closes. The sound of a den goes on.
 - The log file is `~/.knoll/logs/desktop.log`.
 
 ## Settings
@@ -50,7 +50,7 @@ The **Settings** page of the app controls the local node and the app.
 
 ## Sound devices
 
-The [sound](audio.md) of a den plays on the output device that you select in the menu next to **Sound**. The names of the devices need the permission for the microphone. The app asks for nothing before you select **Show the devices** or **Use** with the name of your device, and it does not record.
+The [sound](audio.md) of a den plays on the output device that you select in the menu next to **Sound**. The names of the devices need the permission for the microphone. The app asks for nothing before you select **Show the devices**, **Use** with the name of your device, or **Turn on the microphone**. It records only while the sign **Microphone on** shows. See [Turn the microphone on](audio.md#turn-the-microphone-on).
 
 | OS | What asks |
 |---|---|

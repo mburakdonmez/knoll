@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/mburakdonmez/knoll/desktop/internal/launch"
 )
@@ -62,6 +63,7 @@ func (d *desktop) screenWindowHandler() http.Handler {
 			Permissions:      windowPermissions(),
 		})
 		watchMicrophone(win)
+		win.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) { launch.TellClosed(win) })
 		win.Show()
 		w.WriteHeader(http.StatusNoContent)
 	})

@@ -46,7 +46,7 @@ type portKey struct {
 	proto string
 }
 
-// portConns tracks the open connections of every den port, and the speaker connections (port 0, see soundProto).
+// portConns tracks the open connections of every den port, and the sound connections (port 0, see soundSpeaker).
 type portConns struct {
 	mu    sync.Mutex
 	conns map[portKey]map[*portConn]struct{}

@@ -59,6 +59,8 @@ const (
 	FeatureDenForget = "den_forget"
 	// FeatureAudio: GET /api/v1/dens/{id}/audio/speaker, the sound of a desktop den.
 	FeatureAudio = "audio"
+	// FeatureMicrophone: GET /api/v1/dens/{id}/audio/microphone, the microphone of a user in a desktop den.
+	FeatureMicrophone = "microphone"
 )
 
 // API features of a relay (RelayInfo.APIFeatures).
@@ -112,6 +114,9 @@ const (
 	// RelayFeatureAudio: view on a den is enough for GET /api/v1/dens/{id}/audio/speaker of a node. An older relay
 	// wants manage on the node.
 	RelayFeatureAudio = "audio"
+	// RelayFeatureMicrophone: use on a den is enough for GET /api/v1/dens/{id}/audio/microphone of a node. An older
+	// relay wants manage on the node.
+	RelayFeatureMicrophone = "microphone"
 )
 
 // NodeFeatureSince is the first Knoll version that has each node feature.
@@ -143,6 +148,7 @@ var NodeFeatureSince = map[string]string{
 	FeatureUpdateWaits:  "0.3.2",
 	FeatureDenForget:    "0.3.2",
 	FeatureAudio:        "0.3.4",
+	FeatureMicrophone:   "0.3.4",
 }
 
 // RelayFeatureSince is NodeFeatureSince for relays.
@@ -165,6 +171,7 @@ var RelayFeatureSince = map[string]string{
 	RelayFeatureClone:          "0.2.29",
 	RelayFeatureIdentity:       "0.3.2",
 	RelayFeatureAudio:          "0.3.4",
+	RelayFeatureMicrophone:     "0.3.4",
 }
 
 // lastUnreported is the newest version that did not report api_features.
@@ -269,6 +276,9 @@ func FeatureForPath(nodeAPIPath string) string {
 		}
 		if parts[2] == "ports" && len(parts) == 5 && parts[4] == "udp" {
 			return FeatureUDP
+		}
+		if parts[2] == "audio" && len(parts) == 4 && parts[3] == "microphone" {
+			return FeatureMicrophone
 		}
 		return denFeaturePaths[parts[2]]
 	}

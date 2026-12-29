@@ -4,6 +4,7 @@ import { ErrorNote } from '../components/ErrorNote'
 import { usePoll } from '../hooks/usePoll'
 import { can } from '../lib/allowed'
 import { screenPath, useScreenHeartbeat } from '../lib/screenWindow'
+import { MicrophoneProvider } from './den/MicrophoneProvider'
 import { VncViewer } from './den/VncViewer'
 
 /** The pop-out window: only the screen of one den, no app chrome. */
@@ -22,21 +23,23 @@ export default function ScreenPage({ nodeRef, denId }: { nodeRef: string; denId:
     <div className="screen-page">
       {!b && <ErrorNote error={den.error} onRetry={den.reload} />}
       {b && (
-        <VncViewer
-          nodeId={nodeRef}
-          den={b}
-          forceViewOnly={!can(b.allowed, 'use')}
-          popout
-          onStart={
-            can(b.allowed, 'use') && !(b.state === 'error' && b.delete_on_stop)
-              ? () =>
-                  void client.startDen(nodeRef, denId).then(
-                    () => den.reload(),
-                    () => den.reload(),
-                  )
-              : undefined
-          }
-        />
+        <MicrophoneProvider key={`${nodeRef}/${denId}`} nodeId={nodeRef} den={b} popout>
+          <VncViewer
+            nodeId={nodeRef}
+            den={b}
+            forceViewOnly={!can(b.allowed, 'use')}
+            popout
+            onStart={
+              can(b.allowed, 'use') && !(b.state === 'error' && b.delete_on_stop)
+                ? () =>
+                    void client.startDen(nodeRef, denId).then(
+                      () => den.reload(),
+                      () => den.reload(),
+                    )
+                : undefined
+            }
+          />
+        </MicrophoneProvider>
       )}
     </div>
   )
