@@ -13,6 +13,7 @@ import { useSoundPeers } from './useSoundPeers'
 const WHO_HEARS =
   'While the microphone is on, every person who may use this den and every program in it can record it. If a program in the den plays it, the listeners hear it too.'
 // No browser tells each change: the user selects another default, or a headset and the internal microphone are one device.
+const UNPLUG = 'Turn the microphone off before you unplug a headset.'
 const MOVES =
   'On Linux, the system can change to another microphone, and the browser does not always tell Knoll. Turn the microphone off before you unplug a headset or change the sound settings.'
 
@@ -157,7 +158,7 @@ function Off({ device, onSelect, onTurnOn, blocked, usable }: OffProps) {
             </>
           )}
           <p>{WHO_HEARS}</p>
-          {systemMovesMicrophone() && <p className="warn-text">{MOVES}</p>}
+          <p className="warn-text">{systemMovesMicrophone() ? MOVES : UNPLUG}</p>
           {blocked && <p className="warn-text">{blocked}</p>}
           <button type="button" className="btn small primary" disabled={!usable} onClick={onTurnOn}>
             Turn on the microphone

@@ -67,7 +67,7 @@ describe('Microphone', () => {
     const computer = stubMicrophone([builtin])
     FakeCapture.rate = 24_000 // the rate of the frames
     await turnOn()
-    expect(states.map((s) => s.kind)).toEqual(['asking', 'connecting'])
+    expect(states.map((s) => s.kind)).toEqual(['connecting', 'asking', 'connecting'])
     expect(lastSocket().url).toContain('codec=pcm')
     say(100)
     expect(lastSocket().sent).toEqual([])
@@ -396,11 +396,11 @@ describe('Microphone', () => {
   })
 
   // Firefox gives the list only to a window with the focus.
-  it.each([[headset], [null]])('stops the device when the list does not come in 10 s in the start (selected: %o)', async (device) => {
+  it.each([[headset], [null]])('opens no device when the list does not come in 10 s in the start (selected: %o)', async (device) => {
     const computer = stubMicrophone([builtin, headset])
     computer.media.enumerateDevices.mockReturnValue(new Promise(() => {}))
     await turnOn(device)
-    expect(computer.open()).toHaveLength(1)
+    expect(computer.tracks).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(9_900)
     expect(state().kind).not.toBe('off')
     await vi.advanceTimersByTimeAsync(200)
@@ -628,6 +628,108 @@ describe('Microphone', () => {
       await expectOff(computer, 'new-device')
     })
 
+    // The start of the recording can make the new device: WirePlumber 0.4 gives a Bluetooth headset its microphone then.
+    describe('when a new device appears in the start', () => {
+      const bluetooth: FakeMic = { id: 'c3', label: 'Bluetooth' }
+      const openings = (computer: ReturnType<typeof stubMicrophone>) => computer.tracks.map((t) => [t.id, t.stopped])
+      const starts = (computer: ReturnType<typeof stubMicrophone>) => {
+        accept()
+        expect(state().kind).toBe('connecting')
+        expect(lastSocket().sent).toEqual([])
+        return speak(600).then(() => expect(computer.open()).toEqual(['The headset']))
+      }
+
+      // The system can have moved the first stream before the first look, and no later look tells it.
+      it.each(LINUX)('opens the same device again when it came while the device opened, in %s', async (browser) => {
+        const computer = stubMicrophone([headset, builtin], browser)
+        computer.ask.mockImplementationOnce(async () => computer.change([bluetooth, headset, builtin], true))
+        await turnOn(headset)
+        await starts(computer)
+        expect(openings(computer)).toEqual([
+          ['b2', 1],
+          ['b2', 0],
+        ])
+        await speak(1200)
+        expect(state()).toEqual({ kind: 'on', label: 'The headset' })
+        expect(lastSocket().sent.length).toBeGreaterThan(0)
+        expect(FakeSocket.all).toHaveLength(1)
+      })
+
+      it('takes the list after the permission, and not after the last opening', async () => {
+        const computer = stubMicrophone([headset, builtin], 'linux', false)
+        computer.ask.mockImplementationOnce(async () => {}).mockImplementationOnce(async () => computer.change([bluetooth, headset, builtin], true))
+        await turnOn(headset)
+        await starts(computer)
+        expect(openings(computer)).toEqual([
+          ['default', 1],
+          ['b2', 1],
+          ['b2', 0],
+        ])
+      })
+
+      it.each(LINUX)('opens the same device again when it comes before the sign, and then the default changes, in %s', async (browser) => {
+        const computer = stubMicrophone([headset, builtin], browser)
+        await turnOn(headset)
+        computer.change([headset, builtin, bluetooth])
+        await settle()
+        accept()
+        await speak(300)
+        computer.change([bluetooth, headset, builtin])
+        await speak(2000)
+        expect(state()).toEqual({ kind: 'on', label: 'The headset' })
+        expect(openings(computer)).toEqual([
+          ['b2', 1],
+          ['b2', 0],
+        ])
+      })
+
+      it('shows no sign while the device opens again', async () => {
+        const computer = stubMicrophone([headset, builtin], 'linux')
+        await turnOn(headset)
+        computer.ask.mockReturnValue(new Promise(() => {}))
+        computer.change([headset, builtin, bluetooth])
+        await settle()
+        accept()
+        await speak(3000)
+        expect(state().kind).toBe('connecting')
+        expect(lastSocket().sent).toEqual([])
+      })
+
+      it('ends when a second one appears', async () => {
+        const computer = stubMicrophone([headset, builtin], 'linux')
+        await turnOn(headset)
+        computer.change([headset, builtin, bluetooth])
+        await settle()
+        accept()
+        await speak(600)
+        computer.change([headset, builtin, bluetooth, { id: 'd4', label: 'USB' }])
+        await speak(100)
+        expect(computer.tracks).toHaveLength(2)
+        await expectOff(computer, 'new-device')
+      })
+
+      it('opens nothing after off', async () => {
+        const computer = stubMicrophone([headset, builtin], 'linux')
+        const m = await turnOn(headset)
+        computer.change([headset, builtin, bluetooth])
+        await settle()
+        await vi.advanceTimersByTimeAsync(100)
+        m.close()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(computer.tracks).toHaveLength(1)
+        await expectOff(computer)
+      })
+    })
+
+    // Firefox throws its old list away at once, but sends the event and ends the track 200 ms later or more.
+    it('finds a lost device in Firefox before any event of the browser', async () => {
+      const computer = await start('firefox-linux')
+      await speak(1010)
+      computer.change([builtin], true)
+      await speak(100)
+      await expectOff(computer, 'unplugged')
+    })
+
     it('stays on in Firefox when a new output comes, which Firefox lists with its monitor', async () => {
       const computer = await start('firefox-linux')
       await speak(500)
@@ -813,13 +915,20 @@ describe('Microphone', () => {
     await expectOff(computer, 'unclear')
   })
 
-  it('opens the default of Chrome as a fixed device', async () => {
-    const computer = stubMicrophone([builtin, headset], 'chrome')
+  // The first opening is only for the permission, which gives the names.
+  it.each([
+    [true, [['a1', 0]]],
+    [
+      false,
+      [
+        ['default', 1],
+        ['a1', 0],
+      ],
+    ],
+  ])('opens the default of Chrome as a fixed device (names before the permission: %s)', async (named, opened) => {
+    const computer = stubMicrophone([builtin, headset], 'chrome', named)
     await on()
-    expect(computer.tracks.map((t) => [t.id, t.stopped])).toEqual([
-      ['default', 1],
-      ['a1', 0],
-    ])
+    expect(computer.tracks.map((t) => [t.id, t.stopped])).toEqual(opened)
   })
 
   it('opens the right one of two devices with the same name', async () => {
@@ -830,7 +939,7 @@ describe('Microphone', () => {
       { kind: 'audioinput', deviceId: 'x2', label: 'USB', groupId: 'g2' },
     ])
     await on()
-    expect(computer.tracks.map((t) => t.id)).toEqual(['default', 'x2'])
+    expect(computer.tracks.map((t) => t.id)).toEqual(['x2'])
   })
 
   it('stays off when the browser does not say which device is the default', async () => {
@@ -840,6 +949,23 @@ describe('Microphone', () => {
     await expectOff(computer, 'unknown-default')
     await on(builtin)
     expect(computer.open()).toEqual(['Built-in'])
+  })
+
+  // On some Macs, the headset in the audio jack and the internal microphone are one device. Chrome changes only its name.
+  it.each([true, false])('ends when the device has another name in the list (names before the permission: %s)', async (named) => {
+    const computer = stubMicrophone([{ id: 'j1', label: 'External microphone' }, headset], 'chrome', named)
+    await on()
+    computer.change([{ id: 'j1', label: 'Internal microphone' }, headset])
+    await settle()
+    await expectOff(computer, 'unplugged')
+  })
+
+  it('stays on when another device gets a new name', async () => {
+    const computer = stubMicrophone([builtin, headset], 'chrome')
+    await on(headset)
+    computer.change([{ ...builtin, label: 'External microphone' }, headset])
+    await settle()
+    expect(state()).toEqual({ kind: 'on', label: 'The headset' })
   })
 
   it('keeps the selected device when another one comes or the default changes', async () => {

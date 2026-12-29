@@ -99,20 +99,22 @@ describe('MicrophoneControl', () => {
     expect(text.compareDocumentPosition(start()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  // No browser on Linux tells each change of the system.
+  // No browser on Linux tells each change of the system. A headset in the audio jack can be one device with the internal
+  // microphone on each system.
   it.each([
     ['linux', true],
     ['firefox-linux', true],
     ['webkitgtk', true],
     ['chrome', false],
     ['safari', false],
-  ] as const)('warns before the click that the system can change the microphone (%s: %s)', async (browser, warns) => {
+  ] as const)('warns before the click that the microphone can change (%s, by the system: %s)', async (browser, warns) => {
     stubMicrophone(mics, browser)
     renderControl()
     await ready()
-    const text = screen.queryByText(/^On Linux, the system can change to another microphone.* Turn the microphone off before you unplug a headset or change the sound settings\.$/)
-    expect(text !== null).toBe(warns)
-    if (text) expect(text.compareDocumentPosition(start()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const text = screen.getByText(/Turn the microphone off before you unplug a headset/)
+    if (warns) expect(text.textContent).toMatch(/^On Linux, the system can change to another microphone.* unplug a headset or change the sound settings\.$/)
+    else expect(text.textContent).toBe('Turn the microphone off before you unplug a headset.')
+    expect(text.compareDocumentPosition(start()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('shows a sign with a level, and one click turns it off', async () => {
@@ -272,7 +274,7 @@ describe('MicrophoneControl', () => {
     const asked = computer.media.getUserMedia.mock.calls.length
     fireEvent.click(start())
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Select the microphone again.'))
-    expect(computer.media.getUserMedia.mock.calls.slice(asked)).toEqual([[{ audio: expect.objectContaining({ deviceId: { exact: 'x1' } }) }]])
+    expect(computer.media.getUserMedia).toHaveBeenCalledTimes(asked) // the list says that it is not there
     expect(JSON.parse(localStorage.getItem('knoll.microphone')!)).toEqual(x1)
     expect(select().value).toBe('x1')
   })

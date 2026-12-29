@@ -36,7 +36,7 @@ export function endText(why: MicrophoneEnd, device: string): string {
     case 'default-changed':
       return 'The system changed its default microphone, and it can change yours too. Turn the microphone on again.'
     case 'new-device':
-      return 'You connected a new microphone, and the system can switch to it by itself. Turn the microphone on again to go on.'
+      return 'A new microphone appeared, and the system can switch to it by itself. Turn the microphone on again. With a Bluetooth headset, first select its profile for calls in the sound settings of the system.'
     case 'slow':
       return `${app} did not say in time which microphones are connected. Turn the microphone on again. In Firefox, stay in this window until it is on.`
     case 'window-closed':

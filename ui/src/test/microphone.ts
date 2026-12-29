@@ -88,8 +88,9 @@ const AGENTS = {
  * - chrome lists the default also as "default", and opens it with this id. linux is Chrome on Linux, which does not name it.
  * - firefox, firefox-linux, webkitgtk and safari list the default first. safari gives new ids and no names before the
  *   permission.
+ * named: the browser gives the names already before the permission.
  */
-export function stubMicrophone(first: FakeMic[], browser: keyof typeof AGENTS = 'firefox') {
+export function stubMicrophone(first: FakeMic[], browser: keyof typeof AGENTS = 'firefox', named = browser !== 'safari') {
   stubSound()
   FakeCapture.all = []
   FakeCapture.rate = 48_000
@@ -97,7 +98,6 @@ export function stubMicrophone(first: FakeMic[], browser: keyof typeof AGENTS = 
   FakeWorklet.last = undefined
   const chrome = browser === 'chrome' || browser === 'linux'
   let mics = first
-  let named = browser !== 'safari'
   const tracks: FakeTrack[] = []
   /** Runs in place of the next questions; it can refuse. */
   const ask = vi.fn(async () => {})
