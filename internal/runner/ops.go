@@ -1383,12 +1383,12 @@ func (r *Runner) Terminal(ctx context.Context, id string, cols, rows int) (backe
 		return nil, err
 	}
 	r.touch(rec.ID)
-	t := activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }, end: r.addSession(rec.ID, pty)}
-	if r.Closed() { // Close can have missed it
-		_ = t.Close()
+	end, ok := r.sessions.Add(rec.ID, pty)
+	if !ok {
+		_ = pty.Close()
 		return nil, ErrClosed
 	}
-	return t, nil
+	return activePTY{PTY: pty, touch: func() { r.touch(rec.ID) }, end: end}, nil
 }
 
 // DialVNC connects to the VNC server of a running desktop den. The

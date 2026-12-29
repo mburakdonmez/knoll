@@ -357,7 +357,8 @@ func TestLogOfADenThatCameBack(t *testing.T) {
 // ptyBackend is an engine with terminals.
 type ptyBackend struct {
 	fakeSocket
-	open *pipePTY
+	open    *pipePTY
+	opening func() // runs while a terminal opens
 }
 
 type pipePTY struct {
@@ -374,6 +375,9 @@ func (p *pipePTY) Close() error {
 }
 
 func (b *ptyBackend) PTY(context.Context, string, backend.PTYOptions) (backend.PTY, error) {
+	if b.opening != nil {
+		b.opening()
+	}
 	b.open = &pipePTY{Reader: strings.NewReader(""), Writer: io.Discard, closed: make(chan struct{})}
 	return b.open, nil
 }
@@ -442,6 +446,45 @@ func TestForgetClosesConnections(t *testing.T) {
 	}
 	if denContainer(own, b.ID) == nil {
 		t.Error("forget removed the container")
+	}
+}
+
+// The terminals go on when the runner closes, for example for a new node name. They close with Sessions, also one that
+// opens at the same time.
+func TestTerminalsOutliveTheRunner(t *testing.T) {
+	ctx := context.Background()
+	socket := &ptyBackend{fakeSocket: newSocket(seedImages(newFake()))}
+	open := &Sessions{}
+	home := tempHome(t)
+	r := newEngineTestRunner(t, home, twoEngines(nil, socket), Config{Sessions: open})
+	b := shellDen(t, r, "keep")
+	isClosed := func(p *pipePTY) bool {
+		select {
+		case <-p.closed:
+			return true
+		default:
+			return false
+		}
+	}
+	if _, err := r.Terminal(ctx, b.ID, 80, 24); err != nil {
+		t.Fatal(err)
+	}
+	first := socket.open
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if isClosed(first) {
+		t.Fatal("the terminal closed with the runner")
+	}
+
+	r = newEngineTestRunner(t, home, twoEngines(nil, socket), Config{Sessions: open})
+	waitState(t, r, b.ID, model.StateRunning)
+	socket.opening = open.Close
+	if _, err := r.Terminal(ctx, b.ID, 80, 24); !errors.Is(err, ErrClosed) {
+		t.Errorf("a terminal at the stop: %v", err)
+	}
+	if !isClosed(first) || !isClosed(socket.open) {
+		t.Errorf("still open: first %v, last %v", !isClosed(first), !isClosed(socket.open))
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -57,6 +58,7 @@ type fakeNode struct {
 	id     string
 	jobs   *jobs.Queue // NodeConfig.Jobs
 	back   func()      // NodeConfig.EngineBack
+	open   *runner.Sessions
 	mu     sync.Mutex
 	dens   map[string]string // den id -> link id
 	seq    int
@@ -283,7 +285,7 @@ func fakeNodes(t *testing.T) *fakeNodeList {
 	startNode = func(_ context.Context, cfg NodeConfig) (http.Handler, io.Closer, error) {
 		list.mu.Lock()
 		defer list.mu.Unlock()
-		n := &fakeNode{id: cfg.NodeID, jobs: cfg.Jobs, back: cfg.EngineBack, home: cfg.Home, gate: cfg.LinkGate, dens: map[string]string{}}
+		n := &fakeNode{id: cfg.NodeID, jobs: cfg.Jobs, back: cfg.EngineBack, open: cfg.Sessions, home: cfg.Home, gate: cfg.LinkGate, dens: map[string]string{}}
 		if len(list.nodes) > 0 {
 			prev := list.nodes[len(list.nodes)-1]
 			prev.mu.Lock()
@@ -483,6 +485,29 @@ func TestSettingsNullKeep(t *testing.T) {
 	st = s2.Settings()
 	if !*st.Onboarded || !*st.NotchView || *st.InstallCLI || *st.RunnerEnabled || st.NodeName != "other" {
 		t.Fatalf("after restart = %+v", st)
+	}
+}
+
+type flagCloser struct{ closed atomic.Bool }
+
+func (c *flagCloser) Close() error { c.closed.Store(true); return nil }
+
+// A terminal goes on when the runner starts again for a new node name, and closes when the process stops.
+func TestTerminalsOutliveARunnerRestart(t *testing.T) {
+	nodes := fakeNodes(t)
+	s := start(t, testConfig(t))
+	term := &flagCloser{}
+	if _, ok := nodes.last().open.Add("0123456789ab", term); !ok {
+		t.Fatal("no terminal")
+	}
+	if code := do(t, "PUT", s.LocalURL()+"/api/v1/settings", s.LocalToken(), map[string]any{"node_name": "other"}, nil); code != 200 {
+		t.Fatalf("put = %d", code)
+	}
+	if nodes.count() != 2 || term.closed.Load() {
+		t.Fatalf("%d runners, terminal closed: %v", nodes.count(), term.closed.Load())
+	}
+	if s.Close(); !term.closed.Load() {
+		t.Fatal("the terminal is open after the stop")
 	}
 }
 

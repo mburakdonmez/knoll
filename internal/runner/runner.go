@@ -36,6 +36,9 @@ type Config struct {
 	Version    string // empty uses buildinfo.Version
 	// Jobs is the node job queue. Nil: the runner makes one and closes it on Close.
 	Jobs *jobs.Queue
+	// Sessions are the open terminals and VNC connections. They stay open when the runner closes. Nil: the runner
+	// makes its own and closes them on Close.
+	Sessions *Sessions
 	// PortIdleTimeout closes port connections without traffic (0: the default, negative: never).
 	PortIdleTimeout time.Duration
 	// Updater updates this node's Knoll. Nil: the node does not update itself.
@@ -112,7 +115,7 @@ type Runner struct {
 	late      chan struct{}         // wakes watchLate
 	now       func() time.Time
 	vnc       map[string]int // den -> open VNC connections (see openVNC)
-	sessions  sessions       // open terminals and VNC connections of each den (see closeSessions)
+	sessions  *Sessions      // Config.Sessions
 	metrics   *metrics
 	act       *activity.Log
 
@@ -210,9 +213,12 @@ func newRunner(ctx context.Context, cfg Config, d deps) (*Runner, error) {
 		jobs:    cfg.Jobs,
 		touched: map[string]time.Time{}, started: map[string]time.Time{}, gone: map[string]goneDen{}, late: make(chan struct{}, 1), now: time.Now,
 		recs: map[string]*liveRec{}, streams: map[string]chan struct{}{}, resumed: make(chan struct{}),
-		vnc: map[string]int{}, sessions: sessions{}, inputs: map[string]*inputLock{}, metrics: newMetrics(),
+		vnc: map[string]int{}, sessions: cfg.Sessions, inputs: map[string]*inputLock{}, metrics: newMetrics(),
 	}
 	r.initEntrances()
+	if r.sessions == nil {
+		r.sessions = &Sessions{}
+	}
 	if r.jobs == nil {
 		r.jobs, r.ownJobs = jobs.New(nodeID), true
 	}
@@ -385,6 +391,9 @@ func (r *Runner) Close() error {
 	r.mu.Lock() // no look starts after this, see trackLook
 	r.cancel()
 	r.mu.Unlock()
+	if r.cfg.Sessions == nil {
+		r.sessions.Close()
+	}
 	r.closeEntrances()
 	if r.ownJobs {
 		r.jobs.Close()
