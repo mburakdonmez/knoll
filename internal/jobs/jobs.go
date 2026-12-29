@@ -30,6 +30,14 @@ type Spec struct {
 	Key string
 	// OnCancel is an optional cleanup after a cancel.
 	OnCancel func()
+	// File is a file that several jobs use, for example the image that a download writes and two engines load. Jobs that
+	// Write the same File run one at a time.
+	File  string
+	Write bool
+	// Unused is an optional cleanup of File after the job is done or canceled. The last queued or running job with this
+	// File calls it. It runs under the lock of the queue, so no other job can start to use the file meanwhile: only
+	// remove the file there.
+	Unused func(state string)
 	// NoRetry: a failed or canceled job offers no retry (recordings).
 	NoRetry bool
 	// DenID is set on Job.DenID (recordings).
@@ -96,7 +104,8 @@ type Queue struct {
 	entries map[string]*entry
 	seq     uint64
 	closed  bool
-	holds   int // updates between their last check and the restart (Hold)
+	holds   int      // updates between their last check and the restart (Hold)
+	left    []*entry // jobs that ended and whose Unused did not run yet, see dropFiles
 }
 
 // New returns a Queue for the node nodeID.
@@ -273,7 +282,9 @@ func (q *Queue) Cancel(ctx context.Context, id string) (model.Job, error) {
 
 // Retry puts a failed or canceled job back at the end of the queue with the
 // same id. Its failed or canceled deps and the jobs that ended because of it
-// are queued again too, in their old order.
+// are queued again too: each job after its deps, else in their old order.
+// A done dep that wrote the File of a job of the retry runs again as well: the
+// file can be gone. It refuses a retry that gives two active jobs with one Key.
 func (q *Queue) Retry(id string) (model.Job, error) {
 	q.mu.Lock()
 	e, ok := q.entries[id]
@@ -305,7 +316,7 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 		}
 		set[x.job.ID] = x
 		for _, d := range x.spec.After {
-			if de, ok := q.entries[d]; ok && ended(de.job.State) {
+			if de, ok := q.entries[d]; ok && (ended(de.job.State) || wroteFile(de, x)) {
 				addDeps(de)
 			}
 		}
@@ -325,8 +336,27 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 		retry = append(retry, x)
 	}
 	sort.Slice(retry, func(i, j int) bool { return retry[i].seq < retry[j].seq })
-	now := q.now()
+	keys := map[string]string{} // Key -> id of its job
+	for _, x := range q.entries {
+		if active(x.job.State) {
+			keys[x.spec.Key] = x.job.ID
+		}
+	}
 	for _, x := range retry {
+		if x.spec.Key == "" {
+			continue
+		}
+		if other, ok := keys[x.spec.Key]; ok {
+			if other == id { // two jobs of the retry
+				other = x.job.ID
+			}
+			q.mu.Unlock()
+			return model.Job{}, conflict("The job %s cannot start again, because the job %s does the same work. Use that job.", id, other)
+		}
+		keys[x.spec.Key] = x.job.ID
+	}
+	now := q.now()
+	for _, x := range depsFirst(retry, set) {
 		q.seq++
 		x.seq = q.seq
 		x.cause = ""
@@ -343,6 +373,33 @@ func (q *Queue) Retry(id string) (model.Job, error) {
 	q.mu.Unlock()
 	runAll(cleanups)
 	return j, nil
+}
+
+// wroteFile reports whether d is done and wrote the File of x.
+func wroteFile(d, x *entry) bool {
+	return d.job.State == model.JobDone && d.spec.Write && d.spec.File == x.spec.File
+}
+
+// depsFirst is jobs with each job after the deps of it that are in set. A heavy job that waits blocks the heavy jobs
+// after it, so a job must not come before a job that it waits for.
+func depsFirst(jobs []*entry, set map[string]*entry) []*entry {
+	out := make([]*entry, 0, len(jobs))
+	placed := map[*entry]bool{}
+	var place func(*entry)
+	place = func(x *entry) {
+		if x == nil || placed[x] {
+			return
+		}
+		placed[x] = true
+		for _, d := range x.spec.After {
+			place(set[d])
+		}
+		out = append(out, x)
+	}
+	for _, x := range jobs {
+		place(x)
+	}
+	return out
 }
 
 // Dismiss drops the failed and canceled jobs that match from the queue, and
@@ -398,9 +455,29 @@ func (q *Queue) Close() {
 	runAll(cleanups)
 }
 
-// schedule settles deps and starts every job that can run. It returns the
+// schedule settles deps, starts every job that can run and drops the files that no job uses now. It returns the
 // OnCancel hooks of jobs it canceled; call them without the lock.
 func (q *Queue) schedule() []func() {
+	cleanups := q.settle()
+	q.dropFiles()
+	return cleanups
+}
+
+// dropFiles calls Unused of the jobs that ended, when no queued or running job has their File.
+func (q *Queue) dropFiles() {
+	for _, e := range q.left {
+		used := false
+		for _, x := range q.entries {
+			used = used || x.spec.File == e.spec.File && active(x.job.State)
+		}
+		if !used {
+			e.spec.Unused(e.job.State)
+		}
+	}
+	q.left = nil
+}
+
+func (q *Queue) settle() []func() {
 	var cleanups []func()
 	if q.closed {
 		for _, e := range q.entries {
@@ -414,18 +491,20 @@ func (q *Queue) schedule() []func() {
 		changed = false
 		queued := make([]*entry, 0, len(q.entries))
 		heavyRunning := map[string]bool{}
+		writing := map[string]bool{} // files
 		for _, e := range q.entries {
-			switch {
-			case e.job.State == model.JobQueued:
+			switch e.job.State {
+			case model.JobQueued:
 				queued = append(queued, e)
-			case e.job.State == model.JobRunning && e.spec.Heavy:
-				heavyRunning[e.spec.Engine] = true
+			case model.JobRunning:
+				heavyRunning[e.spec.Engine] = heavyRunning[e.spec.Engine] || e.spec.Heavy
+				writing[e.spec.File] = writing[e.spec.File] || e.spec.Write
 			}
 		}
 		sort.Slice(queued, func(i, j int) bool { return queued[i].seq < queued[j].seq })
 		heavyWaits := map[string]bool{}
 		for _, e := range queued {
-			ready := true
+			ready := !e.spec.Write || !writing[e.spec.File]
 		deps:
 			for _, d := range e.spec.After {
 				de, ok := q.entries[d]
@@ -459,6 +538,7 @@ func (q *Queue) schedule() []func() {
 			} else if !ready {
 				continue
 			}
+			writing[e.spec.File] = writing[e.spec.File] || e.spec.Write
 			q.start(e)
 		}
 	}
@@ -512,6 +592,9 @@ func (q *Queue) run(ctx context.Context, e *entry, done chan struct{}) {
 func (q *Queue) finish(e *entry, state, msg string) (cleanup func()) {
 	if state == model.JobCanceled {
 		cleanup = e.spec.OnCancel
+	}
+	if e.spec.Unused != nil && state != model.JobFailed {
+		q.left = append(q.left, e)
 	}
 	if e.spec.NoRetry {
 		e.spec.Run, e.spec.OnCancel = nil, nil

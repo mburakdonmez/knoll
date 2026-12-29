@@ -134,8 +134,8 @@ func (m *imageManager) runDownload(ctx context.Context, id string, kind model.De
 }
 
 // runLoad streams the downloaded tarball into the engine and checks the tag.
-// It deletes the tarball after a load; a canceled or failed load leaves no
-// image (the tarball stays only after a failure).
+// The queue deletes the tarball after it (jobs.Spec.Unused); a canceled or
+// failed load leaves no image (the tarball stays only after a failure).
 func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKind, im releaseImage, report func(*model.Progress)) error {
 	_, be, info, err := m.r.engineBackend(ctx, id)
 	if err != nil {
@@ -145,7 +145,6 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 	ref := images.Tag(string(kind))
 	if st, _, _ := engineState(ctx, be, kind); st == model.ImageReady {
 		m.setKnown(id, info.Identity, kind, st)
-		removeFile(m.r, dst)
 		return nil
 	}
 	fi, err := os.Stat(dst)
@@ -174,7 +173,6 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 		}
 		return err
 	}
-	removeFile(m.r, dst)
 	m.cleanup(ctx, id, be, before.identity, kind)
 	m.r.log.Info("image ready", "engine", id, "kind", kind, "source", model.ImageSourceRelease)
 	return nil
