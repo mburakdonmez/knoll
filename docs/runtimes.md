@@ -101,6 +101,15 @@ The default is `auto`: `runsc` when the runtime has it, else `runc`. To set it f
 
 Use gVisor for dens that run code you do not trust, for example code that an AI agent writes or downloads.
 
+### Terminals in gVisor dens
+
+The terminal of a gVisor den needs the programs `script` (util-linux) and `stty` in the den. The Knoll images have them. In a den from your own image without them, the result depends on the engine:
+
+- **OrbStack:** Knoll refuses the terminal, because a terminal in a gVisor den can block OrbStack 2.3.2. Install util-linux in the den, for example with `knoll den exec`. Or clone the den to the built-in runtime: `knoll den clone <den> --runtime builtin`.
+- **Other engines:** the terminal works, but `tty` can print "not a tty".
+
+This does not change `docker exec -it`. On OrbStack 2.3.2, do not use it with a gVisor den. Use `knoll den shell`.
+
 ## Docker
 
 Knoll looks for a Docker engine in this order:
