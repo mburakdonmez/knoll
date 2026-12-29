@@ -54,7 +54,7 @@ If the device goes away, the sound uses the system default and the menu says so.
 
 1. Open the den, and select the **Display** tab.
 2. Select the button with the microphone, next to **Sound**.
-3. Select the input device. **Show the devices** asks the browser for the names. In Chrome and Edge on Linux, **System default** does not start, because the browser does not say which microphone it is. Select a microphone in the list there.
+3. Select the input device. **Show the devices** asks the browser for the names. In Chrome, Edge and the app on Linux, **System default** does not start, because they do not say which microphone it is. Select a microphone in the list there. If you allow another microphone than the default in the question of Firefox, Firefox asks again for the default.
 4. Select **Turn on the microphone**. The browser and the system can ask for the permission.
 5. In the den, use a program that records, for example a call in Firefox. Its microphone has the name "Microphone".
 
@@ -95,18 +95,18 @@ The browser removes echo and noise, and sets the level. So music through the mic
 
 ### The system changes the microphone
 
-**On Linux, turn the microphone off before you unplug a headset or change the sound settings.** PulseAudio and PipeWire can move the sound of a browser to another microphone, and the browser does not always tell it. They do this when your microphone goes away, and when it is the default of the system and the default changes. So a microphone that is not the system default is the safest one.
+**On Linux, turn the microphone off before you connect or unplug a headset, or change the sound settings.** PulseAudio and PipeWire can move the sound of a browser to another microphone, and the browser does not always tell it. They do this when your microphone goes away, and when it is the default of the system and the default changes. So a microphone that is not the system default is the safest one.
 
 | On Linux | Chrome, Edge | Firefox | The app |
 |---|---|---|---|
 | You disconnect a USB or Bluetooth microphone | Goes off | Goes off | Goes off |
-| You connect another microphone | Goes off | Goes off, but see below | Goes off |
+| You connect another microphone | Goes off | Goes off, but see below | Goes off, but the den can hear a headset in the audio jack |
 | You change the default of the system, and your microphone was the default | **The den can hear the new microphone** | Goes off, but see below | **The den can hear the new microphone** |
 | You move the browser to another microphone in the sound settings | **The den hears it** | **The den hears it** | **The den hears it** |
 | You unplug a headset from the audio jack, and it is one device with the internal microphone | **The den hears the internal microphone** | **The den hears the internal microphone** | **The den hears the internal microphone** |
 
 - "Goes off" means that the den hears no other microphone. For this, the page keeps the sound for some time: about 150 ms in Chrome, Edge and the app, and 300 ms in Firefox.
-- **Firefox tells a new or another default microphone only while its window has the focus.** If you work in another window, for example in the sound settings, the microphone goes off when you come back to Firefox. Until then, the den can hear the new microphone on a computer with PipeWire.
+- **Firefox tells a new or another default microphone only while its window has the focus.** If you work in another window, for example in the sound settings, the microphone goes off when you come back to Firefox. Until then, the den can hear the new microphone on a computer with PipeWire. If your microphone became the default and lost this again before you came back, Knoll does not see it, and the microphone stays on.
 - In the other cases, the microphone stays on and the sign keeps the old name.
 - When a microphone loses its contact for less than about 100 ms, Knoll can miss this. The den can then hear another microphone.
 - The app can keep a recording of your microphone open after a change of the default. Nothing of it goes to a den. If the system still shows a recording after **Turn off**, quit the app.
@@ -160,7 +160,7 @@ When the clock of the den is a little too fast or too slow, the browser plays th
 
 While somebody listens, the den uses about 20 % of one CPU with gVisor (about 4 % with `runc`) and about 45 MB of memory. When nobody listens, the sound server sleeps.
 
-The den keeps 180 ms of the microphone, and up to 300 ms after holes. On Linux, the page also keeps the sound for some time, see [The system changes the microphone](#the-system-changes-the-microphone). In a test on Linux with 4 CPUs, the delay from the microphone to the den was about 400 ms in Chrome and about 530 ms in Firefox. The browsers used 24 % and 14 % of one CPU. Firefox kept the sound for only 250 ms in this test, so now its delay is about 50 ms longer. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has many holes. Then stop other programs in the den, or give the den more CPUs.
+The den keeps 180 ms of the microphone, and up to 300 ms after holes. On Linux, the page also keeps the sound for some time, see [The system changes the microphone](#the-system-changes-the-microphone). In a test on Linux with 4 CPUs, the delay from the microphone to the den was about 400 ms in Chrome and 550 to 730 ms in Firefox. The browsers used at most 24 % and 14 % of one CPU. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has many holes. Then stop other programs in the den, or give the den more CPUs.
 
 ## What it does not do
 
