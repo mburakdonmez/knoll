@@ -76,7 +76,7 @@ Knoll sends nothing from another microphone than the one that you selected:
 
 - **The browser forgot the device**, for example after you deleted the data of the site: Knoll starts nothing, also when a microphone with the same name is connected. Select the microphone again.
 - **Two equal microphones in Firefox:** Firefox does not tell them apart, and it can open the wrong one. So Knoll starts nothing. Disconnect one of them, or use another browser.
-- **You disconnect the microphone while it is on:** Knoll looks at the devices two times a second, and the microphone goes off in about one second. On Linux, the system can record another microphone in this short time, and the den hears it. Turn the microphone off before you disconnect it.
+- **You disconnect the microphone while it is on:** the microphone goes off, and the den hears no other one. On Linux, the system then gives another microphone to Chrome, Edge and the app. So Knoll keeps the sound there for about 150 ms, until it knows that your microphone is still connected. If it is not, Knoll throws this sound away.
 - **You move Knoll to another microphone in the sound settings of Linux:** Chrome does not tell it. The microphone stays on, and the sign keeps the old name.
 
 You need the permission `use` on the den, as for the keyboard and the mouse. At most 4 microphones can be on in one den at a time. The [activity log](activity.md) of the den shows who used a microphone and when. The microphone needs Knoll v0.3.4 on the node and on the relay.
@@ -137,7 +137,7 @@ When the clock of the den is a little too fast or too slow, the browser plays th
 
 While somebody listens, the den uses about 20 % of one CPU with gVisor (about 4 % with `runc`) and about 45 MB of memory. When nobody listens, the sound server sleeps.
 
-The den keeps 180 ms of the microphone, and up to 300 ms after holes. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has many holes. Then stop other programs in the den, or give the den more CPUs.
+The den keeps 180 ms of the microphone, and up to 300 ms after holes. In Chrome, Edge and the app on Linux, the page also keeps about 150 ms, and Knoll uses more CPU time there, because it looks at the devices up to 20 times a second. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has many holes. Then stop other programs in the den, or give the den more CPUs.
 
 ## What it does not do
 
