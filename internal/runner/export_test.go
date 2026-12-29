@@ -22,6 +22,14 @@ func NewFakeRunner(t *testing.T, exec func(ctx context.Context, opts backend.Exe
 	return newTestRunner(t, tempHome(t), f, Config{})
 }
 
+// NewTerminalRunner is NewFakeRunner with an engine that opens terminals with open.
+func NewTerminalRunner(t *testing.T, open func() (backend.PTY, error)) *Runner {
+	t.Helper()
+	f := seedImages(newFake())
+	f.ptyHook = open
+	return newTestRunner(t, tempHome(t), f, Config{})
+}
+
 // AfterRemove calls fn each time after the Docker engine of a NewFakeRunner removed a container.
 func AfterRemove(r *Runner, fn func()) {
 	f := r.conns[model.EngineDocker].be.(*fakeBackend)

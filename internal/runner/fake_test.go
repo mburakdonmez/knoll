@@ -67,6 +67,7 @@ type fakeBackend struct {
 	created    map[string]time.Time // tagged ref -> created (zero when missing)
 	// execHook, when set, runs the execs of running containers.
 	execHook func(ctx context.Context, opts backend.ExecOptions) (backend.ExecResult, error)
+	ptyHook  func() (backend.PTY, error) // opens each terminal
 	// ports maps a container port to a local TCP address that Forward dials.
 	ports map[int]string
 	// udpPorts maps a container UDP port to a local UDP address that
@@ -701,6 +702,9 @@ func (f *fakeBackend) Exec(ctx context.Context, id string, opts backend.ExecOpti
 }
 
 func (f *fakeBackend) PTY(context.Context, string, backend.PTYOptions) (backend.PTY, error) {
+	if f.ptyHook != nil {
+		return f.ptyHook()
+	}
 	return nil, fmt.Errorf("fake: no pty")
 }
 

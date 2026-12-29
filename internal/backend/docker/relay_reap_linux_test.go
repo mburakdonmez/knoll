@@ -25,6 +25,7 @@ func TestRelaysReapChildren(t *testing.T) {
 	if _, _, e := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); e != 0 {
 		t.Skipf("subreaper: %v", e)
 	}
+	defer func() { _, _, _ = syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 0, 0) }()
 	tcp := lineEcho(t, "tcp", "127.0.0.1:0")
 	unix := lineEcho(t, "unix", filepath.Join(t.TempDir(), "echo.sock"))
 	port := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)

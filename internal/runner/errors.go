@@ -29,6 +29,9 @@ func (e *Error) Error() string { return e.Message }
 // ErrClosed is the answer to a call that a closed runner cannot do.
 var ErrClosed = errorf(model.ErrUnavailable, "The node changes its settings or stops. Try again.")
 
+// ErrNoTerminal is the error of Terminal in a den that cannot have one on its engine.
+var ErrNoTerminal = backend.ErrNoTerminal
+
 // ErrorDetail is the JSON error body of err.
 func ErrorDetail(err error) model.ErrorDetail {
 	d := model.ErrorDetail{Code: Code(err), Message: err.Error()}
@@ -79,7 +82,7 @@ func Code(err error) string {
 		return model.ErrConflict
 	case errors.Is(err, backend.ErrUnavailable):
 		return model.ErrUnavailable
-	case errors.Is(err, backend.ErrNotRunning), errors.Is(err, backend.ErrConflict):
+	case errors.Is(err, backend.ErrNotRunning), errors.Is(err, backend.ErrConflict), errors.Is(err, backend.ErrNoTerminal):
 		return model.ErrConflict
 	case errors.Is(err, backend.ErrIsDirectory):
 		return model.ErrBadRequest
