@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -115,6 +116,9 @@ func readHidden(in io.Reader) typed {
 		case buf[0] == '\b': // the Windows console leaves this key to the reader
 			_, size := utf8.DecodeLastRune(line)
 			line = line[:len(line)-size]
+		case buf[0] == 0x7f && runtime.GOOS == "windows": // Ctrl+Backspace there: the word before the cursor, up to a blank
+			line = bytes.TrimRight(line, " \t")
+			line = line[:bytes.LastIndexAny(line, " \t")+1]
 		default:
 			line = append(line, buf[0])
 		}

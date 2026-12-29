@@ -20,12 +20,15 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/mburakdonmez/knoll/internal/tty"
 )
 
 // The keys as a terminal sends them to a console of Windows.
 const (
-	ctrlC     = "\x03"
-	backspace = "\x7f"
+	ctrlC         = "\x03"
+	backspace     = "\x7f"
+	ctrlBackspace = "\x08"
 )
 
 // Knoll asks on a real console (ConPTY), in a process of its own, as a user sees it.
@@ -43,6 +46,7 @@ func TestQuestionsOnWindowsConsole(t *testing.T) {
 	}{
 		{"Backspace", login, "ann@example.com:", "secrex" + backspace + "t\r", 0, []string{"POST /api/v1/auth/login"}, "secret"},
 		{"Backspace after a character outside ASCII", login, "ann@example.com:", "secre\u00e9" + backspace + "t\r", 0, []string{"POST /api/v1/auth/login"}, "secret"},
+		{"Ctrl+Backspace", login, "ann@example.com:", "my wrong" + ctrlBackspace + "secret\r", 0, []string{"POST /api/v1/auth/login"}, "my secret"},
 		{"Ctrl-C at a hidden question", login, "ann@example.com:", "secre" + ctrlC, 130, nil, ""},
 		{"Ctrl-C at a [y/N] question", remove, "[y/N]", "y" + ctrlC, 130, nil, ""},
 	} {
@@ -76,6 +80,17 @@ func TestQuestionsOnWindowsConsole(t *testing.T) {
 				t.Errorf("the console shows the password: %q", c.screen())
 			}
 		})
+	}
+}
+
+// Ctrl+Backspace deletes the word before the cursor, up to a blank.
+func TestDeleteWordOnWindows(t *testing.T) {
+	for typed, want := range map[string]string{
+		"secret\x7f": "", "\x7fa": "a", "one two\x7f": "one ", "one two \x7f": "one ", "one two\x7f\x7fx": "x", "\u00e9 \u00e9\x7fa": "\u00e9 a",
+	} {
+		if a := readHidden(strings.NewReader(typed + string(rune(tty.HiddenLineEnd)))); a.err != nil || string(a.line) != want {
+			t.Errorf("%+q gives %+q, %v, want %+q", typed, a.line, a.err, want)
+		}
 	}
 }
 
