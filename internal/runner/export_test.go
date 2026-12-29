@@ -62,3 +62,21 @@ func DamageLog(t *testing.T, r *Runner, id string) {
 
 // SetSecrets gives a runner the answers of a relay.
 func SetSecrets(r *Runner, s SecretResolver) { r.cfg.Secrets = s }
+
+// NewFilesRunner is a runner whose den id has its files in the folder root of this machine.
+func NewFilesRunner(t *testing.T) (r *Runner, id, root string) {
+	t.Helper()
+	r, l, id := fsRunner(t)
+	return r, id, l.root
+}
+
+// NewArchiveRunner is a runner with one den and the archive of it. nothingNew checks that no other den, image or file came.
+func NewArchiveRunner(t *testing.T) (r *Runner, archive []byte, nothingNew func()) {
+	t.Helper()
+	f := cloneFake()
+	r = newTestRunner(t, tempHome(t), f, Config{})
+	src := cloneSourceDen(t, r, f, "dev")
+	archive = exportArchive(t, r, src.ID, false)
+	imgs := cloneImages(f)
+	return r, archive, func() { t.Helper(); archiveLeftNothing(t, r, f, 1, imgs) }
+}
