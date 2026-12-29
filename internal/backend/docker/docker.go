@@ -41,26 +41,31 @@ var _ backend.Backend = (*Backend)(nil)
 // New makes a client for host ("" uses ResolveHost). It does not contact the
 // engine: calls on a dead engine return errors wrapping backend.ErrUnavailable.
 func New(host string) (*Backend, error) {
-	return newClient(host)
+	return newClient(host, nil)
 }
 
 // NewTLS makes a client for host with mutual TLS from certDir (ca.pem,
-// cert.pem, key.pem: the DOCKER_CERT_PATH layout).
+// cert.pem, key.pem: the DOCKER_CERT_PATH layout). It does not read DOCKER_CERT_PATH.
 func NewTLS(host, certDir string) (*Backend, error) {
 	return newClient(host, client.WithTLSClientConfig(
 		filepath.Join(certDir, "ca.pem"), filepath.Join(certDir, "cert.pem"), filepath.Join(certDir, "key.pem")))
 }
 
-func newClient(host string, extra ...client.Opt) (*Backend, error) {
+// newClient makes a client for host. tls sets the certificates, nil: those of DOCKER_CERT_PATH for a TCP endpoint. A
+// socket or a pipe never needs them. DOCKER_HOST counts only in ResolveHost: a bad value must not stop other endpoints.
+func newClient(host string, tls client.Opt) (*Backend, error) {
 	source := "explicit"
 	if host == "" {
 		host, source = ResolveHost()
 	}
-	opts := []client.Opt{client.FromEnv}
+	local := host == "" || strings.HasPrefix(host, "unix://") || strings.HasPrefix(host, "npipe://")
+	if tls == nil && !local {
+		tls = client.WithTLSClientConfigFromEnv()
+	}
+	opts := []client.Opt{tls, client.WithAPIVersionFromEnv()} // New skips a nil option
 	if host != "" {
 		opts = append(opts, client.WithHost(host))
 	}
-	opts = append(opts, extra...)
 	cli, err := client.New(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("docker client for %s (%s): %w", host, source, err)

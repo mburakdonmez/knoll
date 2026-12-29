@@ -132,6 +132,16 @@ describe('EnginePicker', () => {
     expect(within(d).getByRole('button', { name: 'Check again' })).toBeTruthy()
   })
 
+  it('shows an endpoint that Knoll cannot use on a Docker card that runs', async () => {
+    const detail = 'Knoll cannot use the endpoint no host:2375 (DOCKER_HOST): unable to parse docker host'
+    renderPicker({ [`GET ${ENGINES}`]: () => json(200, [docker({ status: 'running', detail, help: undefined }), builtin()]) })
+    const d = await screen.findByRole('article', { name: 'Docker' })
+    expect(within(d).getByText('Running')).toBeTruthy()
+    expect(within(d).getByText('Knoll cannot use one endpoint')).toBeTruthy()
+    fireEvent.click(within(d).getByRole('button', { name: 'Details' }))
+    expect(within(d).getByText(detail)).toBeTruthy()
+  })
+
   it('shows the dens in another engine and connects to its last endpoint', async () => {
     const own = 'unix:///run/first/docker.sock'
     const running = docker({ status: 'running', detail: undefined, help: undefined, endpoint: 'unix:///var/run/docker.sock' })

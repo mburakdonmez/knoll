@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -666,6 +667,7 @@ func (r *Runner) probeDocker(ctx context.Context, limit time.Duration, only func
 		}
 		start := time.Now()
 		be, err := r.deps.dial(c.Host)
+		unusable := ""
 		if err == nil {
 			var info backend.EngineInfo
 			if info, err = ask(ctx, limit, be.Info); err == nil {
@@ -676,6 +678,9 @@ func (r *Runner) probeDocker(ctx context.Context, limit time.Duration, only func
 				return be, p, nil
 			}
 			be.Close()
+		} else {
+			unusable = fmt.Sprintf("Knoll cannot use the endpoint %s (%s): %v", c.Host, c.Source, err)
+			p.detail = cmp.Or(p.detail, unusable)
 		}
 		if ctx.Err() != nil {
 			return nil, p, ctx.Err()
@@ -687,7 +692,7 @@ func (r *Runner) probeDocker(ctx context.Context, limit time.Duration, only func
 		away := conn.awayLocked(c.Host, err, start)
 		r.engineMu.Unlock()
 		if !away && p.silent == "" {
-			p.silent, silentErr = c.Host, err
+			p.silent, p.unusable, silentErr = c.Host, unusable, err
 		}
 		why := err.Error()
 		if isSilent(err) {

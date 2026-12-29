@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -269,6 +270,78 @@ func TestDockerNotAnswering(t *testing.T) {
 	}
 	if d.Help[0].Kind != model.HelpCommand || !strings.Contains(d.Help[0].Command, "usermod -aG docker") {
 		t.Fatalf("permission denied needs the docker group help first: %+v", d.Help)
+	}
+}
+
+// Knoll uses another engine when it cannot read DOCKER_HOST, and the card shows the error. A caller of a link does not
+// see it: it names an endpoint.
+func TestCardShowsAnEndpointThatKnollCannotUse(t *testing.T) {
+	const bad = "no host:2375"
+	real := dockerDeps(nil, nil)
+	d := fakeDeps(seedImages(newFake()), nil, nil)
+	dial, cands := d.dial, d.candidates
+	d.dial = func(host string) (backend.Backend, error) {
+		if host == bad {
+			return real.dial(host)
+		}
+		return dial(host)
+	}
+	d.candidates = func(custom string) []docker.Candidate {
+		return append([]docker.Candidate{{Host: bad, Source: "DOCKER_HOST", Selected: true, Named: true}}, cands(custom)...)
+	}
+	r := newEngineTestRunner(t, tempHome(t), d, Config{})
+	waitEngine(t, r, model.EngineDocker)
+	own := engineByID(t, mustEngines(t, r), model.EngineDocker)
+	if own.Status != model.EngineRunning || own.Endpoint != fakeDockerHost || !strings.Contains(own.Detail, "DOCKER_HOST") || !strings.Contains(own.Detail, "unable to parse") {
+		t.Errorf("card %+v", own)
+	}
+	es, err := r.Engines(WithLink(context.Background(), "l1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if team := engineByID(t, es, model.EngineDocker); team.Detail != "" {
+		t.Errorf("a caller of a link gets %q", team.Detail)
+	}
+}
+
+// Without another Docker engine, the card names the source of an endpoint that Knoll cannot use, and the error. To wait or
+// to restart Docker does not help. The engine behind it is not proven to be away: it can have dens.
+func TestCardOfAnEndpointThatKnollCannotUse(t *testing.T) {
+	for name, c := range map[string]struct{ host, certs, problem string }{
+		"DOCKER_HOST is no address": {"no host:2375", "", "unable to parse"},
+		"DOCKER_CERT_PATH is wrong": {"tcp://192.0.2.7:2376", filepath.Join(t.TempDir(), "gone"), "DOCKER_CERT_PATH"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("DOCKER_CERT_PATH", c.certs)
+			d := fakeDeps(nil, nil, nil)
+			d.dial = dockerDeps(nil, nil).dial
+			d.candidates = func(string) []docker.Candidate {
+				return []docker.Candidate{{Host: c.host, Source: "DOCKER_HOST", Selected: true, Named: true}}
+			}
+			r := newEngineTestRunner(t, tempHome(t), d, Config{})
+			if _, err := r.readyEngine(context.Background(), model.EngineDocker); !isSilent(err) {
+				t.Errorf("the engine counts as away: %v", err)
+			}
+			own := engineByID(t, mustEngines(t, r), model.EngineDocker)
+			for _, want := range []string{c.host, "(DOCKER_HOST)", c.problem} {
+				if !strings.Contains(own.Detail, want) {
+					t.Errorf("the card does not name %q: %s", want, own.Detail)
+				}
+			}
+			es, err := r.Engines(WithLink(context.Background(), "l1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			team := engineByID(t, es, model.EngineDocker)
+			if strings.Contains(team.Detail, c.host) || strings.Contains(team.Detail, c.problem) {
+				t.Errorf("a caller of a link gets %q", team.Detail)
+			}
+			for _, detail := range []string{own.Detail, team.Detail} {
+				if detail == "" || strings.Contains(detail, "Wait") || strings.Contains(detail, "restart Docker") {
+					t.Errorf("the card says %q", detail)
+				}
+			}
+		})
 	}
 }
 

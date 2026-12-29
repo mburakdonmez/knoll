@@ -39,6 +39,8 @@ export const statusLabel = (e: Engine) => (e.no_answer_since ? 'No answer' : (ST
 /** The problem line of an engine, with the detail behind a toggle, or null. */
 export function engineProblem(e: Engine): { text: string; detail?: string } | null {
   if (e.no_answer_since) return { text: `${e.detail ?? 'The runtime does not answer.'} No answer since ${dateTime(e.no_answer_since)}.` }
+  // Docker runs, but Knoll cannot use another endpoint, for example a bad DOCKER_HOST.
+  if (e.id === 'docker' && e.status === 'running' && e.detail) return { text: 'Knoll cannot use one endpoint', detail: e.detail }
   const text = PROBLEM_TEXT[e.status]
   if (!text) return null
   // An unsupported runtime says why in a sentence for people, for example "Built-in runtime: off (set by the node)".
