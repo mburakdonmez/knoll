@@ -8,7 +8,7 @@ import { FakeAudio, FakeAudioContext, FakeSocket, lastContext, lastSocket, stubD
 import { SoundControl } from './SoundControl'
 
 const den = { id: 'b1', name: 'dev', node_id: 'n1', kind: 'desktop', state: 'running' } as Den
-const node = { id: 'n1', name: 'studio', local: true, online: true, via: 'local', version: '0.3.3', api_features: ['audio'] } as unknown as NodeSummary
+const node = { id: 'n1', name: 'studio', local: true, online: true, via: 'local', version: '0.3.4', api_features: ['audio'] } as unknown as NodeSummary
 
 function renderControl({ n = node, relayInfo = null, narrow = false, state = 'running' }: { n?: Partial<NodeSummary>; relayInfo?: Partial<RelayInfo> | null; narrow?: boolean; state?: Den['state'] } = {}) {
   mockFetch({ 'GET /api/v1/nodes': () => json(200, [n]) })
@@ -174,12 +174,12 @@ describe('SoundControl', () => {
 
   it('names the version that an old node or an old relay needs, and does not connect', async () => {
     localStorage.setItem('knoll.sound', '{"on":true}')
-    const { unmount } = renderControl({ n: { ...node, version: '0.3.2', api_features: ['fs'] } })
-    expect(await screen.findByText('Needs Knoll v0.3.3')).toBeTruthy()
+    const { unmount } = renderControl({ n: { ...node, version: '0.3.3', api_features: ['fs'] } })
+    expect(await screen.findByText('Needs Knoll v0.3.4')).toBeTruthy()
     expect(button().disabled).toBe(true)
     unmount()
-    renderControl({ relayInfo: { version: '0.3.2', api_features: ['clone'] } })
-    expect(await screen.findByText('Needs Knoll v0.3.3 on the relay')).toBeTruthy()
+    renderControl({ relayInfo: { version: '0.3.3', api_features: ['clone'] } })
+    expect(await screen.findByText('Needs Knoll v0.3.4 on the relay')).toBeTruthy()
     expect(button().disabled).toBe(true)
     expect(FakeSocket.all).toHaveLength(0)
   })

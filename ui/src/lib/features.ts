@@ -33,7 +33,7 @@ export const FEATURE_SINCE: Record<string, string> = {
   /** DELETE of a den with ?forget=true, Den.engine_other and Engine.other_engines. An older node deletes the den. */
   den_forget: '0.3.2',
   /** GET dens/{id}/audio/speaker: the sound of a desktop den. */
-  audio: '0.3.3',
+  audio: '0.3.4',
 }
 
 /** First Knoll version of each relay feature. */
@@ -74,7 +74,7 @@ export const RELAY_FEATURE_SINCE: Record<string, string> = {
   /** POST relay/identity: a node moves its link to a new URL of the relay. */
   relay_identity: '0.3.2',
   /** View on a den is enough for its audio/speaker. An older relay wants manage on the node. */
-  audio: '0.3.3',
+  audio: '0.3.4',
 }
 
 /** First Knoll version of each local hub feature (api_features of GET /api/v1/me). */

@@ -20,7 +20,7 @@ The arrow next to **Sound** opens the volume and the output device. The pop-out 
 
 Everybody with the permission `view` on the den, as for its live screen. The [activity log](activity.md) of the den shows who listened and when. One person who listens changes nothing for the others, and the volume is only for your computer.
 
-An older relay does not know the sound: the menu then shows **Needs Knoll v0.3.3 on the relay**. For an older node, it shows **Needs Knoll v0.3.3** with **Upgrade**.
+An older relay does not know the sound: the menu then shows **Needs Knoll v0.3.4 on the relay**. For an older node, it shows **Needs Knoll v0.3.4** with **Upgrade**.
 
 ## Select the output device
 
@@ -50,7 +50,7 @@ If the device goes away, the sound uses the system default and the menu says so.
 
 ## A den from an older image
 
-A den keeps the image from its creation. A den from an image before v0.3.3 has no sound server, and the menu of the sound tells you so. You do not have to make the den again:
+A den keeps the image from its creation. A den from an image before v0.3.4 has no sound server, and the menu of the sound tells you so. You do not have to make the den again:
 
 1. Run this command in the terminal of the den:
 

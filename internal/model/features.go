@@ -142,7 +142,7 @@ var NodeFeatureSince = map[string]string{
 	FeatureHumanInput:   "0.3.2",
 	FeatureUpdateWaits:  "0.3.2",
 	FeatureDenForget:    "0.3.2",
-	FeatureAudio:        "0.3.3",
+	FeatureAudio:        "0.3.4",
 }
 
 // RelayFeatureSince is NodeFeatureSince for relays.
@@ -164,7 +164,7 @@ var RelayFeatureSince = map[string]string{
 	RelayFeatureUpgradeFiles:   "0.2.25",
 	RelayFeatureClone:          "0.2.29",
 	RelayFeatureIdentity:       "0.3.2",
-	RelayFeatureAudio:          "0.3.3",
+	RelayFeatureAudio:          "0.3.4",
 }
 
 // lastUnreported is the newest version that did not report api_features.

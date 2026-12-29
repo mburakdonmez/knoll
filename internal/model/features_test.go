@@ -51,8 +51,8 @@ func TestInferFeatures(t *testing.T) {
 		{"0.3.1", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
 			return f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
-		{"0.3.2", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool { return f == FeatureAudio })},
-		{"0.3.3", nil, NodeFeatures()},
+		{"0.3.3", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool { return f == FeatureAudio })},
+		{"0.3.4", nil, NodeFeatures()},
 		{"1.0.0", nil, NodeFeatures()},
 		// A reported list wins over the version, also an empty one.
 		{"0.2.1", []string{FeatureJobs}, []string{FeatureJobs}},
@@ -85,9 +85,9 @@ func TestInferFeatures(t *testing.T) {
 		slices.Contains(InferFeatures("0.2.28", nil, RelayFeatureSince), RelayFeatureClone) {
 		t.Errorf("relay feature clone is not 0.2.29: %v", relay)
 	}
-	if !slices.Contains(InferFeatures("0.3.3", nil, RelayFeatureSince), RelayFeatureAudio) ||
-		slices.Contains(InferFeatures("0.3.2", nil, RelayFeatureSince), RelayFeatureAudio) {
-		t.Error("relay feature audio is not 0.3.3")
+	if !slices.Contains(InferFeatures("0.3.4", nil, RelayFeatureSince), RelayFeatureAudio) ||
+		slices.Contains(InferFeatures("0.3.3", nil, RelayFeatureSince), RelayFeatureAudio) {
+		t.Error("relay feature audio is not 0.3.4")
 	}
 }
 
