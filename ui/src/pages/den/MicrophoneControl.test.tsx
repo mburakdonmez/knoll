@@ -10,7 +10,7 @@ import { MicrophoneControl } from './MicrophoneControl'
 import { MicrophoneProvider } from './MicrophoneProvider'
 
 const den = { id: 'b1', name: 'dev', node_id: 'n1', kind: 'desktop', state: 'running' } as Den
-const node = { id: 'n1', name: 'studio', local: true, online: true, via: 'local', version: '0.3.3', api_features: ['audio', 'microphone'] } as unknown as NodeSummary
+const node = { id: 'n1', name: 'studio', local: true, online: true, via: 'local', version: '0.3.4', api_features: ['audio', 'microphone'] } as unknown as NodeSummary
 const mics = [
   { id: 'a1', label: 'Built-in' },
   { id: 'b2', label: 'The headset' },
@@ -298,11 +298,11 @@ describe('MicrophoneControl', () => {
   it('needs HTTPS, a newer node and a newer relay', async () => {
     stubMicrophone(mics)
     const first = renderControl({ n: { ...node, api_features: ['audio'] } })
-    expect(await screen.findByText('Needs Knoll v0.3.3')).toBeTruthy()
+    expect(await screen.findByText('Needs Knoll v0.3.4')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Turn on the microphone', hidden: true })).toBeNull()
     first.unmount()
-    const second = renderControl({ relayInfo: { version: '0.3.2', api_features: ['audio'] } })
-    expect(await screen.findByText('Needs Knoll v0.3.3 on the relay')).toBeTruthy()
+    const second = renderControl({ relayInfo: { version: '0.3.3', api_features: ['audio'] } })
+    expect(await screen.findByText('Needs Knoll v0.3.4 on the relay')).toBeTruthy()
     second.unmount()
     vi.unstubAllGlobals()
     vi.stubGlobal('isSecureContext', false)
