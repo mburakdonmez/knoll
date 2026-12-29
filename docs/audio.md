@@ -46,7 +46,7 @@ If the device goes away, the sound uses the system default and the menu says so.
 
 **Use** opens the microphone for a moment when the browser wants that. Knoll sends nothing from it. Knoll never opens the microphone without a click on **Use**, **Show the devices** or **Turn on the microphone**.
 
-**Bluetooth:** many headsets have a low sound quality while a program uses their microphone. This can occur for a moment when you select **Show the devices**. For good sound while you speak, use the headset as the output and the microphone of your computer as the input.
+**Bluetooth:** many headsets have a low sound quality while a program uses their microphone. This can occur for a moment when you select **Show the devices**. For good sound while you speak, use the headset as the output and the microphone of your computer as the input. On Linux, some systems add the microphone of the headset when a recording starts. If Knoll turns the microphone off because of that, first select the profile for calls of the headset in the sound settings.
 
 ## Turn the microphone on
 
@@ -69,7 +69,7 @@ The microphone starts only with your click, for one den and one window. It never
 - the device goes away, or the system changes its default device while you use **System default**
 - on Linux, you connect another microphone, or the browser tells that the system has another default than your microphone. The system can then change your microphone too.
 - the browser does not say in time which microphones are connected
-- your computer sleeps, or its clock goes back by some seconds
+- your computer sleeps, or its clock changes by some seconds, forward or back
 - you lose the permission `use` or the access to the den, or your session ends. Knoll looks at this every few seconds while the microphone is on.
 
 The sign then says why, if you did not do it yourself. After the end of your session, the sign-in page says it.
@@ -111,7 +111,9 @@ The browser removes echo and noise, and sets the level. So music through the mic
 - When a microphone loses its contact for less than about 100 ms, Knoll can miss this. The den can then hear another microphone.
 - The app can keep a recording of your microphone open after a change of the default. Nothing of it goes to a den. If the system still shows a recording after **Turn off**, quit the app.
 
-On macOS and Windows, the microphone goes off when you disconnect it, and the den hears no other one.
+On macOS and Windows, the microphone goes off when you disconnect a USB or Bluetooth microphone, or a headset in an audio jack that is a device of its own. The den hears no other one.
+
+**On all systems, turn the microphone off before you unplug a headset.** On some computers, the headset in the audio jack and the internal microphone are one device. Then the den hears the internal microphone after the unplug, and no browser tells it. Only Chrome and Edge on macOS show another name for the device, and the microphone goes off.
 
 ## A den from an older image
 
@@ -158,7 +160,7 @@ When the clock of the den is a little too fast or too slow, the browser plays th
 
 While somebody listens, the den uses about 20 % of one CPU with gVisor (about 4 % with `runc`) and about 45 MB of memory. When nobody listens, the sound server sleeps.
 
-The den keeps 180 ms of the microphone, and up to 300 ms after holes. On Linux, the page also keeps the sound for some time, see [The system changes the microphone](#the-system-changes-the-microphone). In a test with Chrome on a computer with 4 CPUs, this added 120 to 145 ms of delay and used about 14 % of one CPU. Firefox adds 250 ms and no CPU time. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has many holes. Then stop other programs in the den, or give the den more CPUs.
+The den keeps 180 ms of the microphone, and up to 300 ms after holes. On Linux, the page also keeps the sound for some time, see [The system changes the microphone](#the-system-changes-the-microphone). In a test with Chrome on a computer with 4 CPUs, this added 120 to 145 ms of delay and used about 14 % of one CPU. Firefox has a longer delay. The line adds its own delay. Programs with the `PULSE_LATENCY_MSEC=150` of new dens add up to 150 ms. As for the sound, the den drops old sound and follows the clock of your computer. Each microphone uses about 10 % of one CPU with gVisor and about 30 MB of memory in the den. In a den that uses all its CPU time, the microphone has many holes. Then stop other programs in the den, or give the den more CPUs.
 
 ## What it does not do
 
