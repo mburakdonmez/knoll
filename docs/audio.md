@@ -54,11 +54,11 @@ If the device goes away, the sound uses the system default and the menu says so.
 
 1. Open the den, and select the **Display** tab.
 2. Select the button with the microphone, next to **Sound**.
-3. Select the input device. **Show the devices** asks the browser for the names.
+3. Select the input device. **Show the devices** asks the browser for the names. In Chrome and Edge on Linux, **System default** does not start, because the browser does not say which microphone it is. Select a microphone in the list there.
 4. Select **Turn on the microphone**. The browser and the system can ask for the permission.
 5. In the den, use a program that records, for example a call in Firefox. Its microphone has the name "Microphone".
 
-A sign at the bottom of the window shows **Microphone on**, the den, the device and the level of the sound that the den gets. **Turn off** stops the microphone. The sign also shows in the other tabs of the den and in the pop-out window.
+A sign at the bottom of the window shows **Microphone on**, the den, the device and the level of the sound that the den gets. Wait for it before you speak. The start can take some seconds, because the sound devices of the den and of your computer wake first. **Turn off** stops the microphone. The sign also shows in the other tabs of the den and in the pop-out window.
 
 The microphone starts only with your click, for one den and one window. It never starts or connects again by itself. Knoll remembers only the device. The microphone goes off, and the browser frees the device, when:
 
@@ -72,7 +72,12 @@ The microphone starts only with your click, for one den and one window. It never
 
 The sign then says why, if you did not do it yourself. After the end of your session, the sign-in page says it.
 
-Knoll opens only the microphone that you selected, and never another one with the same name. A browser can forget the device, for example after you delete the data of the site. Then Knoll starts nothing and tells you to select the microphone again.
+Knoll sends nothing from another microphone than the one that you selected:
+
+- **The browser forgot the device**, for example after you deleted the data of the site: Knoll starts nothing, also when a microphone with the same name is connected. Select the microphone again.
+- **Two equal microphones in Firefox:** Firefox does not tell them apart, and it can open the wrong one. So Knoll starts nothing. Disconnect one of them, or use another browser.
+- **You disconnect the microphone while it is on:** Knoll looks at the devices two times a second, and the microphone goes off in about one second. On Linux, the system can record another microphone in this short time, and the den hears it. Turn the microphone off before you disconnect it.
+- **You move Knoll to another microphone in the sound settings of Linux:** Chrome does not tell it. The microphone stays on, and the sign keeps the old name.
 
 You need the permission `use` on the den, as for the keyboard and the mouse. At most 4 microphones can be on in one den at a time. The [activity log](activity.md) of the den shows who used a microphone and when. The microphone needs Knoll v0.3.4 on the node and on the relay.
 
@@ -80,7 +85,7 @@ You need the permission `use` on the den, as for the keyboard and the mouse. At 
 |---|---|
 | No permission | Allow the microphone for the page in the browser. On macOS, also look in **System Settings → Privacy & Security → Microphone**. On Windows, look in **Settings → Privacy & security → Microphone**. |
 | This page has no HTTPS | Browsers give a microphone only to a page with HTTPS or on `localhost`. Open the relay with HTTPS, or use the desktop app. |
-| The device is not connected | Connect it, or select another one. Knoll never takes another microphone by itself. |
+| The device is not connected | Connect it, or select another one. Knoll never selects another microphone by itself. |
 | The device did not open | Close the program that uses it. |
 | Knoll cannot reach the sound of this den, or another program uses the TCP port 14713 | See [A den from an older image](#a-den-from-an-older-image). |
 | This den has no sound server | See [A den from an older image](#a-den-from-an-older-image). Then turn the microphone on again. |
@@ -125,7 +130,7 @@ While the den is silent, it sends only one small message each second. The microp
 
 The browser keeps 60 to 200 ms of sound before it plays it, and up to 300 ms for a moment. The programs in the den add about 150 ms. Knoll drops old sound, so the delay does not grow:
 
-- **On a slow line, a busy display cuts the sound.** The display and the sound of a remote den use the same connection. In a test with a full screen that changed all the time, 8 Mbit/s lost nothing. 2 Mbit/s lost 7 % of the sound.
+- **On a slow line, a busy display cuts the sound.** The display, the sound and the microphone of a remote den use the same connection. The numbers are from a line with a round trip of 40 ms. With a terminal that filled the whole screen with random text all the time, 8 Mbit/s lost about 15 % of the microphone, and 2 Mbit/s lost more than half of the microphone and of the sound. With a quiet display, some lines of text or a small video, 2 Mbit/s lost nothing.
 - **On a line with a round trip of more than about 0.5 s**, for example a satellite line, the sound has gaps all the time.
 
 When the clock of the den is a little too fast or too slow, the browser plays the sound up to 2 % slower or faster. So the sound has no gaps, and the change of the pitch is small.
