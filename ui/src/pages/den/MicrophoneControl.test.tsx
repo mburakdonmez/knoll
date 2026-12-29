@@ -99,6 +99,22 @@ describe('MicrophoneControl', () => {
     expect(text.compareDocumentPosition(start()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  // No browser on Linux tells each change of the system.
+  it.each([
+    ['linux', true],
+    ['firefox-linux', true],
+    ['webkitgtk', true],
+    ['chrome', false],
+    ['safari', false],
+  ] as const)('warns before the click that the system can change the microphone (%s: %s)', async (browser, warns) => {
+    stubMicrophone(mics, browser)
+    renderControl()
+    await ready()
+    const text = screen.queryByText(/^On Linux, the system can change to another microphone.* Turn the microphone off before you unplug a headset or change the sound settings\.$/)
+    expect(text !== null).toBe(warns)
+    if (text) expect(text.compareDocumentPosition(start()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('shows a sign with a level, and one click turns it off', async () => {
     const computer = stubMicrophone(mics)
     FakeCapture.rate = 24_000 // the rate of the frames

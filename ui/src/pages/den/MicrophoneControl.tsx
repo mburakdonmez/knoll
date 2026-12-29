@@ -3,7 +3,7 @@ import type { Den } from '../../api/types'
 import { MicrophoneIcon } from '../../components/Icons'
 import { Menu } from '../../components/Menu'
 import { notAllowed } from '../../lib/allowed'
-import { microphones, noMicrophone, reason, type MicrophoneEnd } from '../../lib/microphone'
+import { microphones, noMicrophone, reason, systemMovesMicrophone, type MicrophoneEnd } from '../../lib/microphone'
 import { allowOutputNames, type OutputDevice as Device } from '../../lib/speaker'
 import { useMicrophone } from './microphoneContext'
 import { endText } from './microphoneText'
@@ -12,6 +12,9 @@ import { useSoundPeers } from './useSoundPeers'
 
 const WHO_HEARS =
   'While the microphone is on, every person who may use this den and every program in it can record it. If a program in the den plays it, the listeners hear it too.'
+// No browser tells each change: the user selects another default, or a headset and the internal microphone are one device.
+const MOVES =
+  'On Linux, the system can change to another microphone, and the browser does not always tell Knoll. Turn the microphone off before you unplug a headset or change the sound settings.'
 
 interface MicrophoneControlProps {
   nodeId: string
@@ -154,6 +157,7 @@ function Off({ device, onSelect, onTurnOn, blocked, usable }: OffProps) {
             </>
           )}
           <p>{WHO_HEARS}</p>
+          {systemMovesMicrophone() && <p className="warn-text">{MOVES}</p>}
           {blocked && <p className="warn-text">{blocked}</p>}
           <button type="button" className="btn small primary" disabled={!usable} onClick={onTurnOn}>
             Turn on the microphone

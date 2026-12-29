@@ -34,7 +34,11 @@ export function endText(why: MicrophoneEnd, device: string): string {
     case 'unplugged':
       return `${device} is not available any more.`
     case 'default-changed':
-      return 'The system has another default microphone now. Turn the microphone on again to use it.'
+      return 'The system changed its default microphone, and it can change yours too. Turn the microphone on again.'
+    case 'new-device':
+      return 'You connected a new microphone, and the system can switch to it by itself. Turn the microphone on again to go on.'
+    case 'slow':
+      return `${app} did not say in time which microphones are connected. Turn the microphone on again. In Firefox, stay in this window until it is on.`
     case 'window-closed':
       return 'You closed or hid the window.'
     case 'no-use':
@@ -42,7 +46,7 @@ export function endText(why: MicrophoneEnd, device: string): string {
     case 'no-access':
       return 'The den is gone, or you have no access to it any more.'
     case 'asleep':
-      return 'The browser gave no sound for some seconds, for example because the computer slept.'
+      return 'The browser gave no sound for some seconds, for example because the computer slept or its clock changed.'
     case 'failed':
       return 'The browser could not record the microphone. Try again.'
     case 'wrong-message':

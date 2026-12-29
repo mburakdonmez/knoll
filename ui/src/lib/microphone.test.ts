@@ -341,6 +341,7 @@ describe('Microphone', () => {
       await expectOff(computer, 'unplugged')
     })
 
+    // The old device is still there, so it is not lost.
     it.each(['id', 'label'] as const)('when the track says that it records another device now (%s)', async (what) => {
       const computer = stubMicrophone([builtin, headset])
       await on(headset)
@@ -348,7 +349,7 @@ describe('Microphone', () => {
       vi.setSystemTime(Date.now() + 1000)
       say(20)
       await settle()
-      await expectOff(computer, 'unplugged')
+      await expectOff(computer, 'default-changed')
     })
 
     it('when a device with the same id comes', async () => {
@@ -392,6 +393,41 @@ describe('Microphone', () => {
       expect(computer.tracks.map((t) => t.label)).not.toContain('The headset')
       await expectOff(computer, 'default-changed')
     })
+  })
+
+  // Firefox gives the list only to a window with the focus.
+  it.each([[headset], [null]])('stops the device when the list does not come in 10 s in the start (selected: %o)', async (device) => {
+    const computer = stubMicrophone([builtin, headset])
+    computer.media.enumerateDevices.mockReturnValue(new Promise(() => {}))
+    await turnOn(device)
+    expect(computer.open()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(9_900)
+    expect(state().kind).not.toBe('off')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(FakeSocket.all).toHaveLength(0)
+    await expectOff(computer, 'slow')
+  })
+
+  it('does not wait for a permission that the user gave already', async () => {
+    const computer = stubMicrophone([builtin])
+    computer.media.enumerateDevices.mockReturnValue(new Promise(() => {}))
+    await turnOn(builtin)
+    expect(state().kind).toBe('connecting')
+  })
+
+  // The user or the time service corrects the clock of the computer.
+  it.each([60_000, 2000])('asks for the devices and the right after the clock went back %i ms, or ends', async (step) => {
+    const computer = stubMicrophone([builtin])
+    await on()
+    vi.setSystemTime(Date.now() - step)
+    computer.media.enumerateDevices.mockClear()
+    for (let i = 0; i < 800 && state().kind === 'on'; i++) {
+      await vi.advanceTimersByTimeAsync(10)
+      say(10)
+      if (i % 50 === 0) lastSocket().heartbeat()
+    }
+    if (step > 3000) await expectOff(computer, 'asleep')
+    else expect([computer.media.enumerateDevices.mock.calls.length, watched]).toEqual([16, 2])
   })
 
   it('stays off when the answer to the browser comes after the user turned it off', async () => {
@@ -480,8 +516,9 @@ describe('Microphone', () => {
     expect(state().kind).toBe('on')
   })
 
-  // On Linux, the system moves the stream of Chrome to another microphone, and the page hears of it later.
+  // On Linux, the system moves the stream of a browser to another microphone, and the page hears of it later.
   describe('where the system can move the stream', () => {
+    const LINUX = ['linux', 'firefox-linux', 'webkitgtk'] as const
     /** Each question for the list gets its answer from the test. A question sees the devices of its own time. */
     const slowList = (computer: ReturnType<typeof stubMicrophone>) => {
       const real = computer.media.enumerateDevices.getMockImplementation()!
@@ -498,23 +535,25 @@ describe('Microphone', () => {
         await settle()
       }
     }
-    /** The person speaks. The value of the sound goes up by 0.001 for each 10 ms. */
+    /** The person speaks. The value of the sound goes up by 0.0001 for each 10 ms. */
     let told = 0
     const speak = async (ms: number) => {
       for (let i = 0; i < ms / 10; i++) {
-        vi.setSystemTime(Date.now() + 10)
-        say(10, ++told / 1000)
+        await vi.advanceTimersByTimeAsync(10)
+        say(10, ++told / 10_000)
         if (i % 50 === 0) lastSocket().heartbeat()
         acknowledge(1e6)
         await settle()
       }
     }
     /** How much of the newest sound is still in the page, in ms. */
-    const delay = () => told * 10 - Math.round(heard()[heard().length - 1] * 1000) * 10
+    const delay = () => (told - newest()) * 10
+    /** The number of the newest 10 ms that the den got. */
+    const newest = () => Math.round(Math.max(0, ...heard()) * 10_000)
     beforeEach(() => (told = 0))
 
-    const start = async (mics = [headset, builtin], device = headset) => {
-      const computer = stubMicrophone(mics, 'linux')
+    const start = async (browser: Parameters<typeof stubMicrophone>[1] = 'linux', mics = [headset, builtin], device = headset) => {
+      const computer = stubMicrophone(mics, browser)
       FakeCapture.rate = 24_000 // the rate of the frames
       await on(device)
       return computer
@@ -528,12 +567,11 @@ describe('Microphone', () => {
       expect(heard()).toEqual([])
       await speak(100)
       await answer()
-      expect(Math.max(...heard()) * 1000).toBeLessThanOrEqual(5)
+      expect(newest()).toBeLessThanOrEqual(5)
       await speak(100)
       await answer()
-      const newest = Math.max(...heard()) * 1000
-      expect(newest).toBeGreaterThan(20)
-      expect(newest).toBeLessThanOrEqual(31) // the second look began here
+      expect(newest()).toBeGreaterThan(20)
+      expect(newest()).toBeLessThanOrEqual(31) // the second look began here
     })
 
     it.each(['the next look', 'a slow look after an old answer'])('gives the den no sound of another microphone, when %s says it', async (look) => {
@@ -556,8 +594,136 @@ describe('Microphone', () => {
         answer()
       }
       await speak(100)
-      expect(Math.max(...heard()) * 1000).toBeLessThanOrEqual(change + 0.5)
+      expect(newest()).toBeLessThanOrEqual(change)
       await expectOff(computer, 'unplugged')
+    })
+
+    /** 300 ms after a change. Firefox waits 200 ms, and then sends the event. The others tell nothing in this time. */
+    const tell = async (computer: ReturnType<typeof stubMicrophone>) => {
+      await speak(200)
+      if (navigator.userAgent.includes('Firefox')) computer.media.dispatchEvent(new Event('devicechange'))
+      await speak(100)
+    }
+
+    // The system moves the stream at once, and a new device can become the default.
+    it.each(LINUX)('ends without the sound of a new device in %s', async (browser) => {
+      const computer = await start(browser)
+      await speak(1010)
+      expect(newest()).toBeGreaterThan(50)
+      const change = told
+      computer.change([headset, builtin, { id: 'c3', label: 'New' }], true)
+      await tell(computer)
+      expect(newest()).toBeLessThanOrEqual(change)
+      await expectOff(computer, 'new-device')
+    })
+
+    it.each(LINUX)('stays on when another device goes away in %s, and ends when it comes back', async (browser) => {
+      const computer = await start(browser)
+      await speak(500)
+      computer.change([headset])
+      await speak(500)
+      expect(state().kind).toBe('on')
+      computer.change([headset, builtin])
+      await speak(200)
+      await expectOff(computer, 'new-device')
+    })
+
+    it('stays on in Firefox when a new output comes, which Firefox lists with its monitor', async () => {
+      const computer = await start('firefox-linux')
+      await speak(500)
+      computer.change([headset, builtin, { id: 'm1', label: 'Monitor of The screen' }])
+      await speak(500)
+      expect(state().kind).toBe('on')
+    })
+
+    // PipeWire moves a stream from the old default to the new one, also when it asked for its device by name.
+    it.each(['firefox-linux', 'webkitgtk'] as const)('ends without the sound of a new default in %s, when the selected device was the default', async (browser) => {
+      const computer = await start(browser)
+      await speak(1010)
+      const change = told
+      computer.change([builtin, headset], true)
+      await tell(computer)
+      expect(newest()).toBeLessThanOrEqual(change)
+      await expectOff(computer, 'default-changed')
+    })
+
+    it.each(['firefox-linux', 'webkitgtk'] as const)('stays on in %s when the default changes between other devices', async (browser) => {
+      const third = { id: 'c3', label: 'Third' }
+      const computer = await start(browser, [builtin, third, headset])
+      await speak(500)
+      computer.change([third, builtin, headset])
+      await speak(500)
+      expect(state()).toEqual({ kind: 'on', label: 'The headset' })
+    })
+
+    // Two devices can have the same name, and the id of the track stays the old one.
+    it('ends at once when WebKit on Linux says that it changed the track', async () => {
+      const computer = await start('webkitgtk')
+      await speak(1000)
+      const before = lastSocket().sent.length
+      computer.tracks[computer.tracks.length - 1].dispatchEvent(new Event('configurationchange'))
+      await settle()
+      expect(lastSocket().sent).toHaveLength(before)
+      await expectOff(computer, 'default-changed')
+    })
+
+    it.each([170, 300])('loses no sound when each answer takes %i ms', async (ms) => {
+      const computer = await start()
+      await speak(1000)
+      const quick = computer.media.enumerateDevices.getMockImplementation()!
+      computer.media.enumerateDevices.mockImplementation(async () => {
+        const list = await quick()
+        await new Promise((r) => setTimeout(r, ms))
+        return list
+      })
+      const before = lastSocket().sent.length
+      await speak(10_000)
+      expect(lastSocket().sent.length - before).toBeGreaterThanOrEqual((10_000 - 3 * ms) / 20)
+      expect(state().kind).toBe('on')
+    })
+
+    it.each(['linux', 'webkitgtk'] as const)('ends when no sound can leave for 3 s in %s, because the browser does not answer', async (browser) => {
+      const computer = await start(browser)
+      await speak(1000)
+      computer.media.enumerateDevices.mockReturnValue(new Promise(() => {}))
+      const before = lastSocket().sent.length
+      await speak(2500)
+      expect(state().kind).toBe('on')
+      await speak(1000)
+      expect(lastSocket().sent.length - before).toBeLessThan(15)
+      await expectOff(computer, 'slow')
+    })
+
+    // Firefox gives the list only to a window with the focus. The person looks at another one while he speaks.
+    describe('in Firefox without the focus', () => {
+      const blur = async () => {
+        const computer = await start('firefox-linux')
+        await speak(1000)
+        computer.media.enumerateDevices.mockReturnValue(new Promise(() => {}))
+        return computer
+      }
+
+      it('gives the den all sound, later', async () => {
+        await blur()
+        const before = lastSocket().sent.length
+        await speak(10_000)
+        expect(state().kind).toBe('on')
+        expect(lastSocket().sent.length - before).toBeGreaterThanOrEqual(499)
+        expect(delay()).toBeGreaterThanOrEqual(250)
+        expect(delay()).toBeLessThanOrEqual(280)
+      })
+
+      it('gives the den no sound of another microphone, because Firefox ends the track in time', async () => {
+        const computer = await blur()
+        await speak(2000)
+        const change = told
+        computer.change([builtin], true)
+        await speak(240)
+        computer.tracks[computer.tracks.length - 1].onended!()
+        await settle()
+        expect(newest()).toBeLessThanOrEqual(change)
+        await expectOff(computer, 'unplugged')
+      })
     })
 
     it('throws the sound away that waits when the track ends', async () => {
@@ -578,19 +744,57 @@ describe('Microphone', () => {
       const quick = computer.media.enumerateDevices.getMockImplementation()!
       const answer = slowList(computer)
       const before = lastSocket().sent.length
-      await speak(3000)
+      await speak(2500)
       expect(lastSocket().sent.length - before).toBeLessThan(10)
       computer.media.enumerateDevices.mockImplementation(quick)
       await answer()
       await speak(200)
       expect(delay()).toBeLessThanOrEqual(170)
-      // Of the sound in the slow time, at most the last 500 ms came late. The rest is gone.
-      expect(lastSocket().sent.length - before).toBeLessThan(45)
+      // Of the sound in the slow time, at most the last second came late. The rest is gone.
+      expect(lastSocket().sent.length - before).toBeLessThan(70)
       expect(state().kind).toBe('on')
+    })
+
+    // Safari 17.4 to 26.3 and the app on macOS. The list is right 200 ms before the first sound of the other device.
+    describe('in Safari', () => {
+      it.each([0, 10, 20, 30, 40, 50])('gives the den no sound of the next default device, which comes %i ms after a look', async (ms) => {
+        const computer = await start('safari')
+        await speak(1000 + ms)
+        computer.change([builtin], true)
+        await speak(200)
+        const track = computer.tracks[computer.tracks.length - 1]
+        track.id = builtin.id
+        track.label = builtin.label
+        const change = told
+        await speak(600)
+        expect(newest()).toBeLessThanOrEqual(change)
+        await expectOff(computer, 'unplugged')
+      })
+
+      it('adds no delay', async () => {
+        await start('safari')
+        await speak(200) // the first two looks
+        for (let i = 0; i < 50; i++) {
+          await speak(70)
+          expect(delay()).toBeLessThanOrEqual(20)
+        }
+      })
+
+      it('looks again when WebKit changed the track, and stays on when it is the same device', async () => {
+        const computer = await start('safari')
+        await speak(1000)
+        computer.media.enumerateDevices.mockClear()
+        computer.tracks[computer.tracks.length - 1].dispatchEvent(new Event('configurationchange'))
+        expect(computer.media.enumerateDevices).toHaveBeenCalledTimes(1)
+        await speak(1000)
+        expect(state().kind).toBe('on')
+        expect(delay()).toBeLessThanOrEqual(20)
+      })
     })
   })
 
-  it.each(['chrome', 'firefox', 'safari'] as const)('gives the sound to the den at once in %s, where no stream moves', async (browser) => {
+  // Chromium and Firefox on Windows and macOS open the device of the id, and end the track when it goes away.
+  it.each(['chrome', 'firefox'] as const)('gives the sound to the den at once in %s, where no stream moves', async (browser) => {
     const computer = stubMicrophone([builtin], browser)
     await on()
     computer.media.enumerateDevices.mockReturnValue(new Promise(() => {}))

@@ -28,8 +28,12 @@ export type MicrophoneEnd =
   | 'unknown-default'
   /** The device went away while it was on. */
   | 'unplugged'
-  /** The system has another default device now. */
+  /** The system has another default device now, or moved the microphone to another one. */
   | 'default-changed'
+  /** Linux: a new device is there, and the system can move the microphone to it. */
+  | 'new-device'
+  /** The browser did not say in time which devices are there. */
+  | 'slow'
   /** The user closed the window of the desktop app, or hid the app. Its page stays loaded. */
   | 'window-closed'
   /** The user has no action use on the den any more. */
@@ -73,18 +77,47 @@ const IN_FLIGHT = 25
 const ASLEEP_MS = 3000
 /** The time between two calls of onWatch. */
 const WATCH_MS = 5000
-/** The time between two looks at the list of the devices. */
-const LOOK_MS = 500
-// On Linux, PulseAudio moves a stream to another microphone when its device goes away. Firefox forbids this for its streams
-// (PA_STREAM_DONT_MOVE). Chromium and WebKitGTK do not, and the page hears of it later. So the sound waits in the page
-// there, until the devices are known.
-const streamsMove = () => navigator.userAgent.includes('Linux') && !navigator.userAgent.includes('Firefox')
-/** The time between two looks while the sound waits for them. */
-const SURE_LOOK_MS = 50
-/** The newest pieces of about 10 ms always wait, so that the sound flows evenly between the looks. This is the added delay. */
-const WAITING = 14
-/** More pieces wait only for a slow answer. Then the oldest ones are of no use. */
-const MOST_WAITING = 50
+/** At most this much sound waits (ms), for a slow answer. Older sound is of no use. */
+const MOST_WAIT_MS = 1000
+/** The microphone ends when no sound could leave the page in this time. */
+const STUCK_MS = 3000
+/** The time for the list of the devices in the start. */
+const LIST_MS = 10_000
+
+const has = (name: string) => navigator.userAgent.includes(name)
+/** A desktop with Linux: the system can move the microphone, and the browser does not always tell it. */
+export const systemMovesMicrophone = () => has('Linux') && !has('Android')
+const webkit = () => has('AppleWebKit') && !has('Chrome')
+
+/**
+ * How the sound waits in the page, because the system can move the microphone to another device. A piece of sound leaves
+ * when it waited for `wait`, and when two looks at the devices, one after the other, found the device and began after it.
+ * All times are in ms.
+ */
+interface Caution {
+  /** The time between two looks. */
+  look: number
+  /** The looks may be this much older than the sound. Infinity: the sound needs no look. */
+  lead: number
+  wait: number
+}
+
+function caution(): Caution {
+  // PipeWire moves the stream of Firefox when its device goes away. Firefox gives no list to a window without the focus, so
+  // a look must hold nothing back. But it ends the track less than 300 ms later, and then the waiting sound goes away. The
+  // other sound needs more than 50 ms to come to the page.
+  if (has('Linux') && has('Firefox')) return { look: 500, lead: Infinity, wait: 250 }
+  // Chromium and WebKitGTK: PulseAudio and PipeWire move the stream at once, and the end of the track can come seconds
+  // later. The wait lets the sound flow evenly between the looks.
+  if (has('Linux')) return { look: 50, lead: 0, wait: 140 }
+  // Safari 17.4 to 26.3 moves the track when the default device goes away. The list is right 200 ms before the first sound of
+  // the other device, so the sound does not have to wait for a newer look.
+  if (webkit()) return { look: 50, lead: 150, wait: 0 }
+  // The others open the device of the id, and end the track when it goes away.
+  return { look: 500, lead: Infinity, wait: 0 }
+}
+/** The time of a look that did not take place. */
+const NEVER = -Number.MAX_VALUE
 // Chromium runs the capture on the clock of the output device. When that one wakes, or the browser stops for some time, the
 // capture stands still. After BREAK_MS, sound is lost, and the source keeps the rest of it as a delay.
 const BREAK_MS = 200
@@ -94,6 +127,12 @@ const STEADY_MS = 500
 const UNSTEADY_MS = 5000
 /** The microphone ends when no sound comes in this time after the header. */
 const NO_SOUND_MS = 10_000
+
+// Date.now() goes back when somebody corrects the clock of the computer. performance.now() can stand still in a sleep.
+/** Something that runs every ms is due. */
+const due = (now: number, then: number, ms: number) => now < then || now - then >= ms
+/** A limit of ms is over. A step back that is as long counts too, but not a small correction. */
+const over = (now: number, then: number, ms: number) => Math.abs(now - then) > ms
 
 const CLEAN = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
 
@@ -252,13 +291,18 @@ export class Microphone {
   private records = ''
   private looking = false
   private looked = 0
-  private readonly unsure = streamsMove()
-  /** The sound that waits for the looks, the oldest first, and the number of all pieces so far. */
-  private waiting: Float32Array<ArrayBuffer>[] = []
-  private pieces = 0
-  /** The number of pieces before the last look that found the device, and before the look before it. */
-  private seen = 0
-  private sure = 0
+  /** The ids of the last list. */
+  private known?: string[]
+  private readonly caution = caution()
+  /** The sound that waits for the looks, the oldest first, with the time when the page got it. */
+  private waiting: { piece: Float32Array<ArrayBuffer>; at: number }[] = []
+  /** The start of the last look that found the device, and of the look before it. */
+  private seen = NEVER
+  private sure = NEVER
+  /** The last time when sound left. */
+  private passed = 0
+  /** Ends a start whose list does not come. */
+  private limit?: number
   /** The last message of the node. */
   private heard = Date.now()
   /** The last sound of the capture, or the last run of the timer before the microphone is on. */
@@ -304,6 +348,7 @@ export class Microphone {
     this.closed = true
     this.waiting = []
     window.clearInterval(this.watch)
+    window.clearTimeout(this.limit)
     window.removeEventListener('pagehide', this.leave)
     window.removeEventListener(WINDOW_CLOSED, this.windowClosed)
     navigator.mediaDevices?.removeEventListener?.('devicechange', this.devices)
@@ -343,12 +388,14 @@ export class Microphone {
     if (no) throw new Ended(no)
     const label = this.opts.device ? await this.openDevice(this.opts.device) : await this.openDefault()
     if (this.closed) return
-    navigator.mediaDevices.addEventListener?.('devicechange', this.devices)
-    this.stream!.getAudioTracks()[0].onended = () => this.end('unplugged')
-    this.records = this.device()
-    await this.devices() // a change before the listener, or two devices with this id
-    if (this.closed) return
     this.opts.onState({ kind: 'connecting' })
+    navigator.mediaDevices.addEventListener?.('devicechange', this.devices)
+    const track = this.stream!.getAudioTracks()[0]
+    track.onended = () => this.end('unplugged')
+    track.addEventListener('configurationchange', this.moved)
+    this.records = this.device()
+    await this.inTime(this.devices()) // a change before the listener, or two devices with this id
+    if (this.closed) return
     const codec = await bestCodec()
     if (this.closed) return
     // The sample rate of the system: Firefox connects a microphone to no other rate.
@@ -363,11 +410,11 @@ export class Microphone {
       await this.listen(device.id)
     } catch (err) {
       if (!missing(err)) throw err
-      let { list } = await inputs()
+      let { list } = await this.inTime(inputs())
       if (list.length === 0) {
         await this.listen() // the permission gives the names
         this.release()
-        list = (await inputs()).list
+        list = (await this.inTime(inputs())).list
       }
       if (!list.some((d) => d.id === device.id)) throw new Ended(list.some((d) => d.label === device.label) ? 'unclear' : 'gone')
       await this.listen(device.id)
@@ -382,7 +429,7 @@ export class Microphone {
   /** Opens the system default as a fixed device, so that a new default is no new microphone. */
   private async openDefault(): Promise<string> {
     await this.listen()
-    const { standard } = await inputs()
+    const { standard } = await this.inTime(inputs())
     if (this.closed) return ''
     this.running = this.stream!.getAudioTracks()[0].getSettings().deviceId ?? ''
     // Chrome changes the device behind the id "default" by itself, and does not always tell.
@@ -397,36 +444,65 @@ export class Microphone {
     return this.stream!.getAudioTracks()[0].label
   }
 
+  /** Firefox gives the list only to a window with the focus, so an answer can take any time. */
+  private async inTime<T>(answer: Promise<T>): Promise<T> {
+    this.limit = window.setTimeout(() => this.end('slow'), LIST_MS)
+    try {
+      return await answer
+    } finally {
+      window.clearTimeout(this.limit)
+    }
+  }
+
   private device(): string {
     const track = this.stream!.getAudioTracks()[0]
     return JSON.stringify([track.getSettings().deviceId, track.label])
   }
 
-  /** Ends the microphone when its device is not there any more. True when it is there. */
+  /** Ends the microphone when its device is not there any more, or another one can record. True when it is there. */
   private readonly devices = async (): Promise<boolean> => {
     const { list, standard, none } = await inputs()
     if (this.closed) return false
     const same = list.filter((d) => d.id === this.running).length
-    if (none || (list.length > 0 && same === 0) || this.device() !== this.records) this.end('unplugged')
+    const { known } = this
+    if (none || (list.length > 0 && same === 0)) this.end('unplugged')
     // Firefox gives two equal devices the same id. So nobody can say which one runs.
     else if (same > 1) this.end('unclear')
-    else if (this.standard && standard && standard.id !== this.running) this.end('default-changed')
-    return !this.closed && same === 1
+    // Firefox lists the monitor of each output too. A new screen or speaker is no new microphone.
+    else if (known && list.some((d) => !known.includes(d.id) && !d.label.startsWith('Monitor of '))) this.end('new-device')
+    else if (this.device() !== this.records || (this.standard && standard && standard.id !== this.running)) this.end('default-changed')
+    if (this.closed || same === 0) return false
+    if (systemMovesMicrophone()) {
+      // The system moves a stream from its old default to the new one, also when the user selected the device by its name.
+      if (!known) this.standard = standard?.id === this.running
+      this.known = list.map((d) => d.id)
+    }
+    return true
+  }
+
+  /**
+   * WebKit changed something about the track. On Linux, it moved the microphone to the new default. On macOS it can also be
+   * the echo cancellation, so only new looks can tell.
+   */
+  private readonly moved = () => {
+    if (has('Linux') && webkit()) return this.end('default-changed')
+    this.seen = this.sure = NEVER
+    void this.devices()
   }
 
   /** Asks for the devices. Chromium can tell a removal seconds later, or only after this question. */
   private look(now: number) {
-    if (this.looking || now - this.looked < (this.unsure ? SURE_LOOK_MS : LOOK_MS)) return
+    if (this.looking || !due(now, this.looked, this.caution.look)) return
     this.looked = now
     this.looking = true
-    const { pieces } = this
+    const began = performance.now()
     void this.devices()
       .then((there) => {
         if (!there) return
         // Chromium can answer with a search that runs already, for example for another page. So one answer can be older than
         // its question. The search of the next look started after the end of that one.
         this.sure = this.seen
-        this.seen = pieces
+        this.seen = began
         this.pass()
       })
       .finally(() => (this.looking = false))
@@ -434,22 +510,29 @@ export class Microphone {
 
   /** Takes a piece of sound for the den. */
   private hear(piece: Float32Array<ArrayBuffer>) {
-    if (!this.unsure) return this.add(piece)
-    this.pieces++
-    this.waiting.push(piece)
-    if (this.waiting.length > MOST_WAITING) this.waiting.shift()
+    const at = performance.now()
+    this.passed ||= at
+    this.waiting.push({ piece, at })
+    while (this.waiting.length * piece.length > (MOST_WAIT_MS / 1000) * this.ctx!.sampleRate) this.waiting.shift()
     this.pass()
+    if (this.caution.lead < Infinity && at - this.passed > STUCK_MS) this.end('slow')
   }
 
-  /** Gives the sound to the encoder that came before two looks which found the device. */
+  /** Gives the sound to the encoder that does not have to wait any more. */
   private pass() {
-    while (this.waiting.length > WAITING && this.pieces - this.waiting.length < this.sure) this.add(this.waiting.shift()!)
+    const { lead, wait } = this.caution
+    const now = performance.now()
+    for (let next; (next = this.waiting[0]) && now - next.at >= wait && next.at < this.sure + lead; ) {
+      this.waiting.shift()
+      this.passed = now
+      this.add(next.piece)
+    }
   }
 
   /** Ends after a sleep or without a message of the node. A browser slows the timers of a hidden page, so the sound and the messages call it too. */
   private check(now: number) {
-    if (now - this.awake > ASLEEP_MS) this.end('asleep')
-    else if (now - this.heard > (this.header ? SILENT_MS : START_MS)) this.end('lost')
+    if (over(now, this.awake, ASLEEP_MS)) this.end('asleep')
+    else if (over(now, this.heard, this.header ? SILENT_MS : START_MS)) this.end('lost')
   }
 
   private connect(codec: Codec) {
@@ -462,7 +545,7 @@ export class Microphone {
       this.check(now)
       if (this.live) return
       this.awake = now
-      if (this.header && now - this.header > NO_SOUND_MS) this.end('asleep')
+      if (this.header && over(now, this.header, NO_SOUND_MS)) this.end('asleep')
     }, 1000)
     ws.onclose = (e) => this.end(ENDS[e.code] ?? 'lost')
     ws.onmessage = (e: MessageEvent<string | ArrayBuffer>) => {
@@ -509,7 +592,7 @@ export class Microphone {
       this.check(now)
       if (this.closed) return
       this.awake = now
-      if (now - this.watched >= WATCH_MS) {
+      if (due(now, this.watched, WATCH_MS)) {
         this.watched = now
         this.opts.onWatch()
       }
@@ -539,7 +622,7 @@ export class Microphone {
   /** Looks for a break before the sound of the time at. When the sound flows again, a new source starts without old sound. */
   private flow(at: number, ctx: AudioContext, node: AudioNode) {
     this.began ||= at
-    if (at - this.last > BREAK_MS) {
+    if (over(at, this.last, BREAK_MS)) {
       this.flows = at
       this.behind = true
     }
