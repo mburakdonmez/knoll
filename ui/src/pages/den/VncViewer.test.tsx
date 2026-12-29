@@ -169,7 +169,7 @@ describe('VncViewer', () => {
 
   it('syncs the clipboard both ways, and not into the den in View only', async () => {
     const clip = { text: 'from mac', readText: vi.fn(async () => clip.text), writeText: vi.fn(async (t: string) => void (clip.text = t)) }
-    vi.stubGlobal('navigator', { ...navigator, clipboard: clip })
+    vi.stubGlobal('navigator', { ...navigator, userAgent: navigator.userAgent, clipboard: clip })
     renderViewer()
     await connected()
     fireEvent.click(screen.getByRole('switch', { name: 'Sync clipboard' }))
@@ -192,7 +192,7 @@ describe('VncViewer', () => {
   })
 
   it('shows a hint when the browser blocks the clipboard', async () => {
-    vi.stubGlobal('navigator', { ...navigator, clipboard: { readText: vi.fn(async () => Promise.reject(new Error('denied'))), writeText: vi.fn() } })
+    vi.stubGlobal('navigator', { ...navigator, userAgent: navigator.userAgent, clipboard: { readText: vi.fn(async () => Promise.reject(new Error('denied'))), writeText: vi.fn() } })
     renderViewer()
     await connected()
     fireEvent.click(screen.getByRole('switch', { name: 'Sync clipboard' }))

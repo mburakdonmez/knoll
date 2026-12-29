@@ -87,7 +87,10 @@ const LIST_MS = 10_000
 const has = (name: string) => navigator.userAgent.includes(name)
 /** A desktop with Linux: the system can move the microphone, and the browser does not always tell it. */
 export const systemMovesMicrophone = () => has('Linux') && !has('Android')
+const mac = () => has('Macintosh')
 const webkit = () => has('AppleWebKit') && !has('Chrome')
+/** The engine of the desktop app on Linux. */
+const webkitGtk = () => has('Linux') && webkit()
 
 /**
  * How the sound waits in the page, because the system can move the microphone to another device. A piece of sound leaves
@@ -103,16 +106,20 @@ interface Caution {
 }
 
 function caution(): Caution {
-  // PipeWire moves the stream of Firefox when its device goes away. Firefox gives no list to a window without the focus, so
-  // a look must hold nothing back. Then only the end of the track helps, which throws the waiting sound away. It comes 200 ms
-  // after the last event of the sound server, plus a search for all devices. With the focus, a look finds the loss before it.
-  if (has('Linux') && has('Firefox')) return { look: 50, lead: Infinity, wait: 250 }
+  // PipeWire and macOS move the stream of Firefox when its device goes away. Firefox gives no list to a window without the
+  // focus, so a look must hold nothing back. Then only the end of the track helps, which throws the waiting sound away. It
+  // comes 200 ms after the last event of the system, plus a search for all devices. With the focus, a look can find the loss
+  // before it.
+  if (has('Firefox') && (has('Linux') || mac())) return { look: 50, lead: Infinity, wait: 300 }
   // Chromium and WebKitGTK: PulseAudio and PipeWire move the stream at once, and the end of the track can come seconds
   // later. The wait lets the sound flow evenly between the looks.
   if (has('Linux')) return { look: 50, lead: 0, wait: 140 }
-  // Safari 17.4 to 26.3 moves the track when the default device goes away. The list is right 200 ms before the first sound of
-  // the other device, so the sound does not have to wait for a newer look.
+  // WebKit on macOS moves the track when the default device goes away, from Safari 17.4 on. The list is right 200 ms before
+  // the first sound of the other device, so the sound does not have to wait for a newer look.
   if (webkit()) return { look: 50, lead: 150, wait: 0 }
+  // macOS also gives Chromium some ms of another device just before the end of the track. The echo cancellation hid them in
+  // each test, but nothing promises that. So this is a margin.
+  if (mac()) return { look: 500, lead: Infinity, wait: 50 }
   // The others open the device of the id, and end the track when it goes away. In all browsers, one device can be the
   // internal microphone and the audio jack. Only Chrome on macOS tells a change there: the device gets another name.
   return { look: 500, lead: Infinity, wait: 0 }
@@ -149,7 +156,7 @@ const DEFAULTS = ['default', 'communications']
 interface Inputs {
   /** The microphones with a name. Empty before the browser may give the names. */
   list: Device[]
-  /** The system default. */
+  /** The system default; undefined when the browser does not tell it. */
   standard?: Device
   /** The browser lists the default as an entry of its own. It changes the device behind this entry by itself. */
   entry: boolean
@@ -163,9 +170,9 @@ async function inputs(): Promise<Inputs> {
   const none = all.length === 0
   const list = named.filter((d) => d.deviceId !== '' && !DEFAULTS.includes(d.deviceId)).map((d) => ({ id: d.deviceId, label: d.label }))
   // Chrome names the default "Default - <name of the device>", and only "Default" on Linux. Firefox and Safari list the
-  // default first.
+  // default first. In WebKitGTK, the order says nothing.
   const entry = named.find((d) => d.deviceId === 'default')
-  if (!entry) return { list, standard: list[0], entry: false, none }
+  if (!entry) return { list, standard: webkitGtk() ? undefined : list[0], entry: false, none }
   const same = named.filter((d) => !DEFAULTS.includes(d.deviceId) && entry.label.endsWith(d.label))
   const real = same.find((d) => d.groupId === entry.groupId) ?? same[0]
   return { list, standard: real && list.find((d) => d.id === real.deviceId), entry: true, none }
@@ -525,7 +532,7 @@ export class Microphone {
    * the echo cancellation, so only new looks can tell.
    */
   private readonly moved = () => {
-    if (has('Linux') && webkit()) return this.end('default-changed')
+    if (webkitGtk()) return this.end('default-changed')
     this.seen = this.sure = NEVER
     void this.devices()
   }
@@ -645,7 +652,7 @@ export class Microphone {
     }
     node.onprocessorerror = () => this.end('failed')
     this.listenWith()
-    node.connect(ctx.destination) // it plays nothing, but only a connected node runs in each browser
+    node.connect(ctx.destination) // only a connected node runs in each browser
     await ctx.resume()
     if (this.closed) return
     ctx.onstatechange = () => {

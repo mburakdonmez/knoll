@@ -739,14 +739,23 @@ describe('Microphone', () => {
     })
 
     // PipeWire moves a stream from the old default to the new one, also when it asked for its device by name.
-    it.each(['firefox-linux', 'webkitgtk'] as const)('ends without the sound of a new default in %s, when the selected device was the default', async (browser) => {
-      const computer = await start(browser)
+    it('ends without the sound of a new default in Firefox, when the selected device was the default', async () => {
+      const computer = await start('firefox-linux')
       await speak(1010)
       const change = told
       computer.change([builtin, headset], true)
       await tell(computer)
       expect(newest()).toBeLessThanOrEqual(change)
       await expectOff(computer, 'default-changed')
+    })
+
+    // A new output changes the order in WebKitGTK, and the default stays.
+    it.each([[headset], [null]])('stays on when WebKitGTK gives the list in another order (selected: %o)', async (device) => {
+      const computer = stubMicrophone([headset, builtin], 'webkitgtk')
+      await on(device)
+      computer.change([builtin, headset])
+      await speak(500)
+      expect(state()).toEqual({ kind: 'on', label: 'The headset' })
     })
 
     it.each(['firefox-linux', 'webkitgtk'] as const)('stays on in %s when the default changes between other devices', async (browser) => {
@@ -797,9 +806,9 @@ describe('Microphone', () => {
     })
 
     // Firefox gives the list only to a window with the focus. The person looks at another one while he speaks.
-    describe('in Firefox without the focus', () => {
+    describe.each(['firefox-linux', 'firefox-mac'] as const)('in %s without the focus', (browser) => {
       const blur = async () => {
-        const computer = await start('firefox-linux')
+        const computer = await start(browser)
         await speak(1000)
         computer.media.enumerateDevices.mockReturnValue(new Promise(() => {}))
         return computer
@@ -811,8 +820,8 @@ describe('Microphone', () => {
         await speak(10_000)
         expect(state().kind).toBe('on')
         expect(lastSocket().sent.length - before).toBeGreaterThanOrEqual(499)
-        expect(delay()).toBeGreaterThanOrEqual(250)
-        expect(delay()).toBeLessThanOrEqual(280)
+        expect(delay()).toBeGreaterThanOrEqual(300)
+        expect(delay()).toBeLessThanOrEqual(330)
       })
 
       it('gives the den no sound of another microphone, because Firefox ends the track in time', async () => {
@@ -820,7 +829,7 @@ describe('Microphone', () => {
         await speak(2000)
         const change = told
         computer.change([builtin], true)
-        await speak(240)
+        await speak(290)
         computer.tracks[computer.tracks.length - 1].onended!()
         await settle()
         expect(newest()).toBeLessThanOrEqual(change)
@@ -857,7 +866,20 @@ describe('Microphone', () => {
       expect(state().kind).toBe('on')
     })
 
-    // Safari 17.4 to 26.3 and the app on macOS. The list is right 200 ms before the first sound of the other device.
+    // Safari from 17.4 on and the app on macOS. The list is right 200 ms before the first sound of the other device.
+    it('throws the last 50 ms away in Chrome on macOS when the track ends', async () => {
+      const computer = await start('chrome-mac')
+      await speak(1000)
+      expect(delay()).toBeGreaterThanOrEqual(50)
+      expect(delay()).toBeLessThanOrEqual(80)
+      const change = told
+      await speak(40)
+      computer.tracks[computer.tracks.length - 1].onended!()
+      await settle()
+      expect(newest()).toBeLessThanOrEqual(change)
+      await expectOff(computer, 'unplugged')
+    })
+
     describe('in Safari', () => {
       it.each([0, 10, 20, 30, 40, 50])('gives the den no sound of the next default device, which comes %i ms after a look', async (ms) => {
         const computer = await start('safari')
@@ -895,7 +917,7 @@ describe('Microphone', () => {
     })
   })
 
-  // Chromium and Firefox on Windows and macOS open the device of the id, and end the track when it goes away.
+  // Chromium and Firefox on Windows open the device of the id, and end the track when it goes away.
   it.each(['chrome', 'firefox'] as const)('gives the sound to the den at once in %s, where no stream moves', async (browser) => {
     const computer = stubMicrophone([builtin], browser)
     await on()
@@ -1063,8 +1085,9 @@ describe('Microphone', () => {
 describe('the worklet', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('gives all sound in pieces of about 10 ms, and silence without a channel', async () => {
-    type Processor = { process(inputs: Float32Array[][]): boolean }
+  // Chromium stops a silent output after 30 s, and then loses sound of the microphone.
+  it('gives all sound in pieces of about 10 ms, and silence without a channel, and never plays silence', async () => {
+    type Processor = { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean }
     const got: { piece: Float32Array; at: number }[] = []
     let make = (): Processor => ({ process: () => false })
     vi.stubGlobal('sampleRate', 44_100)
@@ -1079,7 +1102,12 @@ describe('the worklet', () => {
     // @ts-expect-error a plain script without types
     await import('./microphone.worklet.js')
     const p = make()
-    for (let i = 0; i < 9; i++) expect(p.process(i === 4 ? [[]] : [[new Float32Array(128).fill(i + 1)]])).toBe(true)
+    for (let i = 0; i < 9; i++) {
+      const played = new Float32Array(128)
+      expect(p.process(i === 4 ? [[]] : [[new Float32Array(128).fill(i + 1)]], [[played]])).toBe(true)
+      expect(Math.min(...played)).toBeGreaterThan(0)
+      expect(Math.max(...played)).toBeLessThan(0.0001) // nobody hears it
+    }
     expect(got.map(({ piece: x }) => [x.length, x[0], x[128], x[383]])).toEqual([
       [384, 1, 2, 3],
       [384, 4, 0, 6],
