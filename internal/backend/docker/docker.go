@@ -397,6 +397,11 @@ func (b *Backend) Inspect(ctx context.Context, id string) (backend.Container, er
 	if c.HostConfig != nil {
 		out.Runtime = c.HostConfig.Runtime
 		out.RestartPolicy = string(c.HostConfig.RestartPolicy.Name)
+		for p := range c.HostConfig.PortBindings {
+			if p.Proto() == network.TCP {
+				out.Ports = append(out.Ports, int(p.Num()))
+			}
+		}
 	}
 	if c.State != nil {
 		out.Running = c.State.Running

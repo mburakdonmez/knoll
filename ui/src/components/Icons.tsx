@@ -82,6 +82,15 @@ export function ArrowUpIcon({ size = 16 }: IconProps) {
   )
 }
 
+export function SoundIcon({ size = 16, on }: IconProps & { on: boolean }) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M4 9v6h4l5 4V5L8 9z" />
+      <path d={on ? 'M16.5 8.5a5 5 0 0 1 0 7M19.5 5.5a9 9 0 0 1 0 13' : 'm17 9.5 5 5M22 9.5l-5 5'} />
+    </svg>
+  )
+}
+
 export function LockIcon({ size = 16 }: IconProps) {
   return (
     <svg {...svgProps(size)}>

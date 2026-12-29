@@ -1,6 +1,7 @@
 #!/bin/bash
 # knoll-desktop-init starts the system D-Bus, TigerVNC (Xvnc :1 on port 5900)
 # and the XFCE session of user knoll, and restarts them when they exit.
+# It also runs the sound server (PulseAudio), which never ends the display.
 # It runs as PID 2 under tini and works under runc and runsc (gVisor).
 set -u
 
@@ -42,6 +43,7 @@ as_user() {
 		XDG_RUNTIME_DIR="$RUNTIME_DIR" DISPLAY=:1 "$@"
 }
 
+SOUND_PID=0
 XVNC_PID=0
 SESSION_PID=0
 
@@ -66,8 +68,23 @@ start_session() {
 	SESSION_PID=$!
 }
 
+# sound_loop runs beside the display: when the sound server ends or cannot start, only the sound is gone. The wait
+# before the next start doubles up to 60 s.
+sound_loop() {
+	local pause=1 begin
+	while true; do
+		begin=$SECONDS
+		as_user pulseaudio -n -F /etc/pulse/knoll.pa --daemonize=no --exit-idle-time=-1 --log-level=error
+		[ $((SECONDS - begin)) -ge 60 ] && pause=1
+		log "the sound server ended, next start in $pause s"
+		sleep "$pause"
+		pause=$((pause < 30 ? pause * 2 : 60))
+	done
+}
+
 stop_all() {
 	log "stopping"
+	[ "$SOUND_PID" -gt 0 ] && kill -TERM "$SOUND_PID" 2>/dev/null
 	[ "$SESSION_PID" -gt 0 ] && kill -TERM "$SESSION_PID" 2>/dev/null
 	[ "$XVNC_PID" -gt 0 ] && kill -TERM "$XVNC_PID" 2>/dev/null
 	wait
@@ -75,6 +92,9 @@ stop_all() {
 }
 trap stop_all TERM INT
 
+rm -rf "$RUNTIME_DIR/pulse" # stale files survive a restart
+sound_loop &
+SOUND_PID=$!
 until start_xvnc; do
 	log "Xvnc did not start, retrying"
 	kill -TERM "$XVNC_PID" 2>/dev/null

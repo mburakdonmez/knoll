@@ -4,6 +4,7 @@ import { ApiClient } from '../../api/client'
 import type { Den } from '../../api/types'
 import { AppContext } from '../../app-context'
 import { reconnectDelay } from '../../lib/displayPrefs'
+import { FakeSocket, lastSocket, stubSound } from '../../test/sound'
 import { VncViewer } from './VncViewer'
 
 class FakeRFB extends EventTarget {
@@ -214,6 +215,18 @@ describe('VncViewer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pop out' }))
     await screen.findByText('Shown in a separate window.')
     expect(open).toHaveBeenCalledWith('/dens/n1/b1/screen', 'knoll-screen-b1', 'popup,width=1280,height=800')
+  })
+
+  it.each([false, true])('keeps the display when the sound fails (pop-out: %s)', async (popout) => {
+    stubSound()
+    renderViewer(den, { popout })
+    await connected()
+    fireEvent.click(await screen.findByRole('button', { name: 'Sound' }))
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1))
+    act(() => lastSocket().end(4010))
+    expect(screen.getByText('This den has no sound server.')).toBeTruthy()
+    expect(screen.getByText('Connected to dev')).toBeTruthy()
+    expect(FakeRFB.all).toHaveLength(1)
   })
 
   it('has no Pop out in the pop-out window', async () => {

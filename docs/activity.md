@@ -22,7 +22,7 @@ The **Logs** tab is something else: it shows the output of the main process of t
 | Commands | each exec and **Run command**: the command line, the exit code and the duration (not the output), terminal sessions opened and closed with the duration and the bytes |
 | Files | make folder, move, copy, delete, change mode, upload, save in the editor, download, archive download and upload: paths and sizes. Lists and reads of folders are not logged. File contents are never logged. |
 | Ports | port enable, disable, change and remove, forwards start, stop (with bytes and connections) and errors, port links |
-| Display | display connections opened and closed, screenshots saved on the node or on your machine, recordings started, stopped and deleted |
+| Display | display connections opened and closed, the [sound](audio.md) opened and closed (who listened), screenshots saved on the node or on your machine, recordings started, stopped and deleted |
 | Secrets | secrets attached, put into the den at a start, and used (names only, never values). A use of a TOTP secret also shows `value`: `otp` (a code) or `secret`, never the code. |
 | Log | mode changes, setting changes, log deletes, removals by retention, pauses of detailed logging |
 

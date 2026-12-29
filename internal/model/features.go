@@ -57,6 +57,8 @@ const (
 	// FeatureDenForget: DELETE /api/v1/dens/{id}?forget=true, the error detail engine_other, Den.engine_other
 	// and Engine.other_engines. An older node ignores forget and deletes the den.
 	FeatureDenForget = "den_forget"
+	// FeatureAudio: GET /api/v1/dens/{id}/audio/speaker, the sound of a desktop den.
+	FeatureAudio = "audio"
 )
 
 // API features of a relay (RelayInfo.APIFeatures).
@@ -107,6 +109,9 @@ const (
 	RelayFeatureUpgradeFiles = "update_token"
 	// RelayFeatureIdentity: POST /api/v1/relay/identity (a node moves a link to a new URL of the relay).
 	RelayFeatureIdentity = "relay_identity"
+	// RelayFeatureAudio: view on a den is enough for GET /api/v1/dens/{id}/audio/speaker of a node. An older relay
+	// wants manage on the node.
+	RelayFeatureAudio = "audio"
 )
 
 // NodeFeatureSince is the first Knoll version that has each node feature.
@@ -137,6 +142,7 @@ var NodeFeatureSince = map[string]string{
 	FeatureHumanInput:   "0.3.2",
 	FeatureUpdateWaits:  "0.3.2",
 	FeatureDenForget:    "0.3.2",
+	FeatureAudio:        "0.3.4",
 }
 
 // RelayFeatureSince is NodeFeatureSince for relays.
@@ -158,6 +164,7 @@ var RelayFeatureSince = map[string]string{
 	RelayFeatureUpgradeFiles:   "0.2.25",
 	RelayFeatureClone:          "0.2.29",
 	RelayFeatureIdentity:       "0.3.2",
+	RelayFeatureAudio:          "0.3.4",
 }
 
 // lastUnreported is the newest version that did not report api_features.
@@ -242,7 +249,7 @@ var (
 	}
 	denFeaturePaths = map[string]string{"ports": FeaturePorts, "listening": FeaturePorts, "fs": FeatureFS,
 		"recordings": FeatureRecord, "record": FeatureRecord, "secrets": FeatureSecrets, "activity": FeatureActivity,
-		"entrances": FeatureEntrances, "clone": FeatureClone, "restart": FeatureDeleteOnStop, "export": FeatureDenArchive}
+		"entrances": FeatureEntrances, "clone": FeatureClone, "restart": FeatureDeleteOnStop, "export": FeatureDenArchive, "audio": FeatureAudio}
 	upgradeFeaturePaths = map[string]string{"files": FeatureUpgradeFiles}
 )
 

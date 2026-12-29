@@ -1053,6 +1053,41 @@ input[type='radio'] {
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--border);
 }
+.sound-control {
+  gap: 0;
+}
+.sound-use {
+  display: block;
+  max-width: 12rem;
+  margin-right: 0.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sound-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.4rem 0.5rem;
+  white-space: normal;
+}
+.sound-panel p {
+  margin: 0;
+}
+.sound-panel .stack,
+.sound-panel .copy-field {
+  max-width: 100%;
+}
+.sound-row input[type='range'] {
+  accent-color: var(--primary);
+}
+.sound-row {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 14rem);
+  align-items: center;
+  gap: 0.5rem;
+}
 .vnc-note {
   margin: 0;
 }
@@ -5699,7 +5734,11 @@ label.check {
   position: static;
   margin-left: auto;
 }
-.den-page .vnc-menu .menu-panel {
+.den-page .sound-menu {
+  position: static;
+}
+.den-page .vnc-menu .menu-panel,
+.den-page .sound-menu .menu-panel {
   top: calc(100% - 0.15rem);
   right: 0.75rem;
 }

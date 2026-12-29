@@ -1,0 +1,7 @@
+# The sound devices of a desktop den. knoll-desktop-init starts PulseAudio with this file. The node also gives it to the
+# PulseAudio of a den from an older image (internal/runner/sound.py), so that this is the only copy of the devices.
+# No network module: only the programs of the den reach the server.
+load-module module-native-protocol-unix
+load-module module-null-sink sink_name=knoll rate=48000 channels=2 sink_properties=device.description="Speaker"
+load-module module-suspend-on-idle
+set-default-sink knoll

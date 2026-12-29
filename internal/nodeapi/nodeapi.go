@@ -62,6 +62,11 @@ func New(r *runner.Runner) http.Handler {
 	mux.Handle("/api/v1/dens/{id}/input", methods{http.MethodPost: a.input})
 	mux.Handle("/api/v1/dens/{id}/terminal", methods{http.MethodGet: a.terminal})
 	mux.Handle("/api/v1/dens/{id}/vnc", methods{http.MethodGet: a.vnc})
+	snd := &sound{r: r, fail: a.fail, log: a.log, times: defaultSoundTimes,
+		open: func(id string, c activity.Caller, codec string) func(int64) {
+			return r.Activity().OpenSpeaker(id, c, codec)
+		}}
+	mux.Handle("/api/v1/dens/{id}/audio/speaker", methods{http.MethodGet: snd.speaker})
 	mux.Handle("/api/v1/dens/{id}/logs", methods{http.MethodGet: a.logs})
 	ps := newPorts(r, a.fail)
 	ps.logEvent = a.r.LogEvent

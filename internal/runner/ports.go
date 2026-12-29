@@ -46,7 +46,7 @@ type portKey struct {
 	proto string
 }
 
-// portConns tracks the open connections of every den port.
+// portConns tracks the open connections of every den port, and the speaker connections (port 0, see soundProto).
 type portConns struct {
 	mu    sync.Mutex
 	conns map[portKey]map[*portConn]struct{}
@@ -174,7 +174,9 @@ func (pc *portConns) perDen() map[string]int {
 	defer pc.mu.Unlock()
 	out := map[string]int{}
 	for k, m := range pc.conns {
-		out[k.den] += len(m)
+		if k.port != 0 { // not the sound
+			out[k.den] += len(m)
+		}
 	}
 	return out
 }

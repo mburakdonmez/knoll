@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Knoll @VERSION@</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Knoll shows the names of your sound devices. macOS gives them only to apps that may use the microphone. Knoll does not record.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

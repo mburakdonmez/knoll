@@ -501,6 +501,22 @@ func (f *fakeNode) handler() http.Handler {
 		f.mu.Unlock()
 		s.serve(websocket.NetConn(r.Context(), c, websocket.MessageBinary))
 	})
+	mux.HandleFunc("GET /api/v1/dens/{id}/audio/speaker", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := den(w, r); !ok {
+			return
+		}
+		note(r)
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		if c.Write(r.Context(), websocket.MessageText, []byte(`{"codec":"`+r.URL.Query().Get("codec")+`"}`)) != nil {
+			return
+		}
+		c.Read(r.Context()) // an ack
+		c.Close(4012, "the sound server ended")
+	})
 	mux.HandleFunc("/api/v1/echo/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		note(r)
 		fmt.Fprintf(w, "%s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)

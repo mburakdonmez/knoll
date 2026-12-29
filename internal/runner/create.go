@@ -437,7 +437,7 @@ func (r *Runner) containerSpec(rec store.Record) backend.Spec {
 		env[envVNCPassword] = rec.VNCPassword
 		env[envDisplay] = fmt.Sprintf("%dx%d", rec.Display.Width, rec.Display.Height)
 		spec.ShmSizeBytes = desktopShm
-		spec.LoopbackPorts = []int{vncPort}
+		spec.LoopbackPorts = []int{vncPort, soundPort}
 	} else if !rec.Managed {
 		spec.Init = true
 		spec.Entrypoint = []string{"/bin/sh", "-c", keepAlive}

@@ -662,6 +662,60 @@ func TestViewOnlyVNCDropsInput(t *testing.T) {
 	}
 }
 
+// Everybody who may watch the screen may listen, and nobody else. The close code of the node reaches the listener.
+func TestSpeakerNeedsView(t *testing.T) {
+	p := newPermTeam(t, Config{})
+	path := "/api/v1/nodes/n1/api/v1/dens/" + p.ownerDen + "/audio/speaker"
+	listen := func(token string) error {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		c, _, err := websocket.Dial(ctx, p.tr.srv.URL+path+"?codec=pcm&token="+token, nil)
+		if err != nil {
+			return err
+		}
+		defer c.CloseNow()
+		if _, msg, err := c.Read(ctx); err != nil || string(msg) != `{"codec":"pcm"}` {
+			t.Fatalf("header %q %v", msg, err)
+		}
+		if err := c.Write(ctx, websocket.MessageBinary, []byte{3, 0, 0, 0, 0}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.Read(ctx); websocket.CloseStatus(err) != 4012 {
+			t.Fatalf("close: %v", err)
+		}
+		return nil
+	}
+	var tok, other model.APIToken
+	if code := p.tr.call("POST", "/api/v1/tokens", p.viewer.Token, model.APITokenRequest{Name: "listen", TeamID: p.team.ID}, &tok); code != 201 && code != 200 {
+		t.Fatalf("token = %d", code)
+	}
+	for name, token := range map[string]string{"viewer": p.viewer.Token, "contractor": p.cont.Token, "token of the viewer": tok.Token} {
+		if err := listen(token); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	h := p.node.header()
+	if h.Get("X-Knoll-User") == "" || h.Get("Authorization") != "" {
+		t.Errorf("headers at the node: %v", h)
+	}
+	stranger := p.tr.signup("stranger@example.com")
+	if code := p.tr.call("POST", "/api/v1/tokens", stranger.Token, model.APITokenRequest{Name: "listen"}, &other); code != 201 && code != 200 {
+		t.Fatalf("token = %d", code)
+	}
+	p.tr.want(201, "", req{method: "POST", path: "/api/v1/teams/" + p.team.ID + "/rules", token: p.owner.Token,
+		in: model.RuleRequest{Subject: "user:" + p.viewer.User.ID, Resource: "dens:*", Actions: []string{"view"}, Effect: "deny"}})
+	for name, token := range map[string]string{"viewer without view": p.viewer.Token, "token of that viewer": tok.Token, "stranger": stranger.Token,
+		"token of the stranger": other.Token, "no token": ""} {
+		if err := listen(token); err == nil {
+			t.Errorf("%s got the sound", name)
+		}
+	}
+	if err := listen(p.mem.Token); err != nil {
+		t.Errorf("member after the rule: %v", err)
+	}
+}
+
 func TestFilterClientMessagesLengths(t *testing.T) {
 	var in bytes.Buffer
 	in.Write([]byte{0})

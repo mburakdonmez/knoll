@@ -159,7 +159,7 @@ interface RequestOptions {
   headers?: Record<string, string>
 }
 
-type WsChannel = 'vnc' | 'terminal'
+type WsChannel = 'vnc' | 'terminal' | 'audio/speaker'
 
 export class ApiClient {
   private readonly baseUrl: string

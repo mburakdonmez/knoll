@@ -9,6 +9,7 @@ import { notAllowed } from '../../lib/allowed'
 import { reconnectDelay, useDisplayPrefs, type DisplayPrefs } from '../../lib/displayPrefs'
 import { ClipboardBlocked, readLocalClipboard, writeLocalClipboard } from '../../lib/localClipboard'
 import { closeScreenWindow, openScreenWindow, screenPath, useScreenPoppedOut } from '../../lib/screenWindow'
+import { SoundControl } from './SoundControl'
 
 type Status =
   | { kind: 'connecting' }
@@ -17,7 +18,7 @@ type Status =
   | { kind: 'closed'; reason: string }
 
 /** Below this toolbar width the toggles move into the menu. */
-const NARROW_PX = 860
+const NARROW_PX = 1040
 
 const CLIP_HINT = 'The browser blocks the clipboard. Allow clipboard access for this site, or use Clipboard… in the menu.'
 
@@ -285,6 +286,7 @@ function Screen({ nodeId, den, forceViewOnly = false, popout, onStart, onSecrets
         )}
         <span className="spacer" />
         {!narrow && switches('port-switch vnc-switch')}
+        <SoundControl nodeId={nodeId} den={den} narrow={narrow} />
         <button
           type="button"
           className="btn small"

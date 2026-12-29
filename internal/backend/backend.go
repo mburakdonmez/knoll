@@ -300,6 +300,7 @@ type Container struct {
 	CreatedAt time.Time
 	StartedAt time.Time // last start, on the engine clock; only filled by Inspect
 	Volumes   []string  // names of the mounted named volumes; only filled by Inspect
+	Ports     []int     // published TCP ports of the container (Spec.LoopbackPorts); only filled by Inspect
 	// RestartPolicy is the restart policy: "no", "unless-stopped", ... Only
 	// filled by Inspect; empty when the engine does not tell.
 	RestartPolicy string

@@ -7,12 +7,13 @@ interface MenuProps {
   ariaLabel: string
   children: (close: () => void) => ReactNode
   className?: string
+  defaultOpen?: boolean
 }
 
 /** Drop-down on <details>: no focus trap, closes on outside click and Escape. */
-export function Menu({ label, ariaLabel, children, className }: MenuProps) {
+export function Menu({ label, ariaLabel, children, className, defaultOpen = false }: MenuProps) {
   const ref = useRef<HTMLDetailsElement>(null)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const close = () => setOpen(false)
 
   useEffect(() => {

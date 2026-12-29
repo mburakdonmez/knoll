@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -74,6 +75,8 @@ type fakeBackend struct {
 	// without perl and python3.
 	udpPorts   map[int]string
 	noUDPRelay bool
+	// dialHook answers Dial for each port but the one of VNC; nil: nothing listens.
+	dialHook func(ctx context.Context, port int) (net.Conn, error)
 	// statsHook, when set, answers Stats of running containers. Without it
 	// Stats returns a sample of the time of the call and zero counters.
 	statsHook func(id string) (backend.ContainerStats, error)
@@ -625,6 +628,7 @@ func (f *fakeBackend) Inspect(_ context.Context, id string) (backend.Container, 
 		return backend.Container{}, backend.ErrNotFound
 	}
 	out := c.Container
+	out.Ports = c.spec.LoopbackPorts
 	if c.spec.Name != "" { // created by the runner, not addContainer
 		out.RestartPolicy = "no"
 		if c.restart {
@@ -705,13 +709,20 @@ func (f *fakeBackend) PTY(context.Context, string, backend.PTYOptions) (backend.
 }
 
 // Dial answers with an RFB banner, like Xvnc.
-func (f *fakeBackend) Dial(_ context.Context, id string, _ int) (net.Conn, error) {
+func (f *fakeBackend) Dial(ctx context.Context, id string, port int) (net.Conn, error) {
 	f.mu.Lock()
 	c, ok := f.conts[id]
 	running := ok && c.Running
+	hook := f.dialHook
 	f.mu.Unlock()
 	if !running {
 		return nil, backend.ErrNotRunning
+	}
+	if port != vncPort {
+		if hook == nil {
+			return nil, errors.New("connection refused")
+		}
+		return hook(ctx, port)
 	}
 	a, b := net.Pipe()
 	go func() {

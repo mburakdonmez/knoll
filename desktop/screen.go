@@ -49,7 +49,7 @@ func (d *desktop) screenWindowHandler() http.Handler {
 			banner = launch.BannerJS(d.label)
 		}
 		width, height := launch.WindowSize(req.Width, 1280), launch.WindowSize(req.Height, 800)
-		d.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		win := d.app.Window.NewWithOptions(application.WebviewWindowOptions{
 			Name:             name,
 			Title:            req.Title,
 			Width:            width,
@@ -59,7 +59,10 @@ func (d *desktop) screenWindowHandler() http.Handler {
 			URL:              launch.WindowURL(hub.Base(), hub.Token(), runtime.GOOS, req.Path),
 			JS:               banner,
 			BackgroundColour: application.NewRGB(0x0b, 0x09, 0x07),
-		}).Show()
+			Permissions:      windowPermissions(),
+		})
+		watchMicrophone(win)
+		win.Show()
 		w.WriteHeader(http.StatusNoContent)
 	})
 }

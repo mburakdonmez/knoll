@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -377,7 +378,7 @@ func TestCreateDesktop(t *testing.T) {
 	conts, _ := f.List(context.Background(), map[string]string{backend.LabelDen: b.ID})
 	c := f.conts[conts[0].ID]
 	if c.spec.Env[envVNCPassword] != b.VNCPassword || c.spec.Env[envDisplay] != "1920x1080" ||
-		c.spec.ShmSizeBytes != 1<<30 || len(c.spec.LoopbackPorts) != 1 || c.spec.LoopbackPorts[0] != 5900 {
+		c.spec.ShmSizeBytes != 1<<30 || !slices.Equal(c.spec.LoopbackPorts, []int{5900, soundPort}) {
 		t.Fatalf("spec %+v", c.spec)
 	}
 	if _, err := r.Input(context.Background(), b.ID, model.InputRequest{Action: "click", X: 1920, Y: 5}); Code(err) != model.ErrBadRequest {

@@ -48,6 +48,16 @@ The **Settings** page of the app controls the local node and the app.
 | Run a relay in this process | Makes this machine a relay host. See [Relay](relay.md). |
 | Updates | Auto, Ask (default) or Off, the channel, **Check now** and **Update now**. A small badge in the header shows a new version. See below. |
 
+## Sound devices
+
+The [sound](audio.md) of a den plays on the output device that you select in the menu next to **Sound**. The names of the devices need the permission for the microphone. The app asks for nothing before you select **Show the devices** or **Use** with the name of your device, and it does not record.
+
+| OS | What asks |
+|---|---|
+| macOS | macOS asks one time for Knoll. After an update of the app, it can ask again. To change the answer, open **System Settings → Privacy & Security → Microphone**. The list needs macOS 15.4 or later. After each start of the app, select **Use** one time for your device. |
+| Windows | The window asks one time. If the list stays empty, turn on **Settings → Privacy & security → Microphone → Let desktop apps access your microphone**. |
+| Linux | Nothing asks. WebKitGTK gives no list of devices. Select the output in the sound settings of the system. |
+
 ## Updates
 
 The app checks for a new version 1 minute after the start and then every 6 hours, in the modes **Ask** and **Auto**. **Update now** downloads the new version, checks its signature, replaces the app and starts it again. Running dens keep running. In **Auto** mode the app downloads the new version in the background and installs it when you quit the app. While a job runs that the restart cancels (for example a build of a den image), **Update now** refuses and tells which job, and **Auto** waits for the next quit. The update waits at most 6 hours from the first refusal. After that, the next **Update now** or quit installs it, and the restart cancels the job. Knoll forgets the wait 7 days after the last refusal. See [Jobs that run during an update](updates.md#jobs-that-run-during-an-update).

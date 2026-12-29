@@ -22,34 +22,37 @@ func TestInferFeatures(t *testing.T) {
 		{"0.2.5", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
 			return f == FeatureSecretUse || f == FeatureMetrics || f == FeatureMotion || f == FeatureActivity || f == FeatureUDP || f == FeatureEntrances ||
 				f == FeatureUpgradeCask || f == FeatureEngineGVisor || f == FeatureRootHelper || f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive ||
-				f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget
+				f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
 		{"0.2.12", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
 			return f == FeatureMetrics || f == FeatureMotion || f == FeatureActivity || f == FeatureUDP || f == FeatureEntrances || f == FeatureUpgradeCask ||
-				f == FeatureEngineGVisor || f == FeatureRootHelper || f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget
+				f == FeatureEngineGVisor || f == FeatureRootHelper || f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
 		{"0.2.15", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
 			return f == FeatureUDP || f == FeatureEntrances || f == FeatureUpgradeCask || f == FeatureEngineGVisor || f == FeatureRootHelper ||
-				f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget
+				f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
 		{"0.2.21", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
 			return f == FeatureUpgradeCask || f == FeatureEngineGVisor || f == FeatureRootHelper || f == FeatureClone || f == FeatureDeleteOnStop ||
-				f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget
+				f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
 		{"0.2.24", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
-			return f == FeatureRootHelper || f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget
+			return f == FeatureRootHelper || f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
 		{"0.2.25", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
-			return f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget
+			return f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
 		{"0.2.28", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
-			return f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget
+			return f == FeatureClone || f == FeatureDeleteOnStop || f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
 		{"0.2.29", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
-			return f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget
+			return f == FeatureDenArchive || f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
 		})},
-		{"0.3.1", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool { return f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget })},
-		{"0.3.2", nil, NodeFeatures()},
+		{"0.3.1", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool {
+			return f == FeatureHumanInput || f == FeatureUpdateWaits || f == FeatureDenForget || f == FeatureAudio
+		})},
+		{"0.3.3", nil, slices.DeleteFunc(NodeFeatures(), func(f string) bool { return f == FeatureAudio })},
+		{"0.3.4", nil, NodeFeatures()},
 		{"1.0.0", nil, NodeFeatures()},
 		// A reported list wins over the version, also an empty one.
 		{"0.2.1", []string{FeatureJobs}, []string{FeatureJobs}},
@@ -82,6 +85,10 @@ func TestInferFeatures(t *testing.T) {
 		slices.Contains(InferFeatures("0.2.28", nil, RelayFeatureSince), RelayFeatureClone) {
 		t.Errorf("relay feature clone is not 0.2.29: %v", relay)
 	}
+	if !slices.Contains(InferFeatures("0.3.4", nil, RelayFeatureSince), RelayFeatureAudio) ||
+		slices.Contains(InferFeatures("0.3.3", nil, RelayFeatureSince), RelayFeatureAudio) {
+		t.Error("relay feature audio is not 0.3.4")
+	}
 }
 
 func TestFeatureForPath(t *testing.T) {
@@ -113,6 +120,7 @@ func TestFeatureForPath(t *testing.T) {
 		"/api/v1/dens/b1/secrets/use":     FeatureSecretUse,
 		"/api/v1/dens/b1/clone":           FeatureClone,
 		"/api/v1/dens/b1/clone/source":    FeatureClone,
+		"/api/v1/dens/b1/audio/speaker":   FeatureAudio,
 		"/api/v1/clones":                  FeatureClone,
 		"/api/v1/clones/check":            FeatureClone,
 		"/api/v1/clones/c1/sections/home": FeatureClone,

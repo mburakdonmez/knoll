@@ -88,6 +88,7 @@ Then open the URL that it prints, with `#token=dev`, for example `http://localho
 | `KNOLL_MOCK_PLANS=off` | Unlimited teams, no Plan tab |
 | `KNOLL_MOCK_SIGNUP=open\|invite\|closed` | The signup mode of the mock relay |
 | `KNOLL_MOCK_EMAIL=off` | No email sign-in |
+| `KNOLL_MOCK_SOUND=none\|many\|port` | A den without a sound server, with too many listeners, or without a sound port. Without it, the mock dens play a tone each second. |
 | `KNOLL_API=http://127.0.0.1:7777` | Use a real Knoll server instead of the mock |
 
 The mock also has pages with fixed tokens: `/device?code=WXYZ-2345`, `/invite?token=wi_demo`, `/login/email?token=we_demo` and `/verify-email?token=wv_demo`.

@@ -4,6 +4,15 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- You hear the sound of a desktop den in the browser and in the desktop app, also for a den on another node through a relay. **Sound** in the toolbar of the display and of the pop-out window has on and off, the volume and the output device. Everybody with `view` on a den can hear it. The node and the relay need this version. A den from an older image needs the package `pulseaudio`, and the menu shows the command. An older den on Docker Desktop, or in the built-in runtime on macOS or Windows, needs a clone. See `docs/audio.md`.
+- In the windows of the desktop app, only the pages of Knoll get the microphone. The app uses it for the names of the output devices, and it does not record. On Windows, WebView2 asks you.
+- API: `GET /api/v1/dens/{id}/audio/speaker` (WebSocket), the node feature `audio` and the relay feature `audio`.
+- The Desktop den image has the sound server PulseAudio.
+- New desktop dens publish their TCP port 14713 on `127.0.0.1` for the sound. Knoll starts the program on this port when somebody listens, and only the node has its key.
+- Knoll closes the connection to a helper program in a den that sends data before its status or much text to stderr, and gives up a helper that does not start in 30 s, also when the engine does not answer. The start of the sound has this limit in the den too.
+
 ## [0.3.3] - 2026-12-29
 
 ### Before you update

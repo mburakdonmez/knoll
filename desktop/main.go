@@ -197,7 +197,9 @@ func run() int {
 		JS:               bannerJS,
 		BackgroundColour: application.NewRGB(0xf7, 0xf4, 0xee),
 		Hidden:           d.hidden || d.background || waitLaunch,
+		Permissions:      windowPermissions(),
 	})
+	watchMicrophone(d.window)
 	// macOS and Windows keep running in the tray when the window closes. Linux
 	// quits, because not every Linux desktop shows tray icons.
 	if runtime.GOOS != "linux" {
@@ -453,6 +455,9 @@ func (d *desktop) start(cfg config, cfgErr error) {
 	d.mu.Unlock()
 	d.hub.Store(hub)
 
+	if !allowMicrophone(hub.Base()) {
+		slog.Warn("the app cannot give the microphone to its pages on this system")
+	}
 	slog.Info("opening UI", "url", hub.Base())
 	d.status.Store(&pageStatus{Text: "Opening Knoll…"})
 	d.window.SetURL(launch.WindowURL(hub.Base(), hub.Token(), runtime.GOOS, "/"))

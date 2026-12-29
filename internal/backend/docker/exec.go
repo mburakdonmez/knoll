@@ -22,14 +22,19 @@ const timeoutGrace = 5 * time.Second
 // process really dies. Without it the stream is cut and the process may linger.
 const timeoutScript = `if command -v timeout >/dev/null 2>&1; then exec timeout -k 2 "$0" "$@"; fi; exec "$@"`
 
+// TimeoutCmd is the command that runs cmd in a container with the limit d.
+func TimeoutCmd(cmd []string, d time.Duration) []string {
+	secs := int((d + time.Second - 1) / time.Second)
+	return append([]string{"/bin/sh", "-c", timeoutScript, strconv.Itoa(secs)}, cmd...)
+}
+
 func (b *Backend) Exec(ctx context.Context, id string, opts backend.ExecOptions) (backend.ExecResult, error) {
 	if len(opts.Cmd) == 0 {
 		return backend.ExecResult{}, errors.New("exec: empty command")
 	}
 	cmd := opts.Cmd
 	if opts.Timeout > 0 {
-		secs := int((opts.Timeout + time.Second - 1) / time.Second)
-		cmd = append([]string{"/bin/sh", "-c", timeoutScript, strconv.Itoa(secs)}, opts.Cmd...)
+		cmd = TimeoutCmd(cmd, opts.Timeout)
 	}
 	cr, err := b.cli.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User:         opts.User,
