@@ -47,9 +47,11 @@ const (
 	CodecPCM  = "pcm"
 )
 
+// soundStart is the time limit of the exec that starts the sound port, for the node and in the den.
+var soundStart = 30 * time.Second
+
 // Time limits of a sound connection.
 const (
-	soundStart  = 30 * time.Second // the exec that starts the sound port
 	soundDial   = 5 * time.Second  // a connection to a new sound port, with its proof
 	soundRedial = time.Second      // the same for one that worked before and can be gone
 	soundStatus = 30 * time.Second // the status of the helper: the sound server can start first
@@ -184,10 +186,14 @@ func startSound(ctx context.Context, be backend.Backend, container, user string,
 	ctx, cancel := context.WithTimeout(ctx, soundStart)
 	defer cancel()
 	out, noise := boundedBuffer{max: 4 << 10}, boundedBuffer{max: 64 << 10}
-	_, err := be.Exec(ctx, container, backend.ExecOptions{
+	res, err := be.Exec(ctx, container, backend.ExecOptions{
 		Cmd:  []string{"/bin/sh", "-c", soundScript, soundPortProgram, strconv.Itoa(soundPort), soundProgram, images.SoundConfig},
 		User: user, Stdin: bytes.NewReader(key), Stdout: &out, Stderr: &noise,
+		Timeout: soundStart, // a start that the node gives up ends in the den too. The port has its own session, so it stays.
 	})
+	if err == nil && res.TimedOut {
+		err = context.DeadlineExceeded
+	}
 	if err != nil {
 		return fmt.Errorf("start the sound port: %w", err)
 	}
@@ -203,7 +209,7 @@ func startSound(ctx context.Context, be backend.Backend, container, user string,
 	}
 }
 
-// boundedBuffer fails above max bytes. So an exec ends when its program writes without an end.
+// boundedBuffer fails above max bytes. So the node stops reading an exec whose program writes without an end.
 type boundedBuffer struct {
 	buf bytes.Buffer
 	max int

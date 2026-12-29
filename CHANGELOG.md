@@ -11,7 +11,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - API: `GET /api/v1/dens/{id}/audio/speaker` (WebSocket), the node feature `audio` and the relay feature `audio`.
 - The Desktop den image has the sound server PulseAudio.
 - New desktop dens publish their TCP port 14713 on `127.0.0.1` for the sound. Knoll starts the program on this port when somebody listens, and only the node has its key.
-- Knoll ends a helper program in a den that sends data before its status or much text to stderr, and gives up a helper that does not start in 30 s, also when the engine does not answer.
+- Knoll closes the connection to a helper program in a den that sends data before its status or much text to stderr, and gives up a helper that does not start in 30 s, also when the engine does not answer. The start of the sound has this limit in the den too.
 
 ## [0.3.3] - 2026-12-29
 

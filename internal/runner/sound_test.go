@@ -15,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mburakdonmez/knoll/images"
 	"github.com/mburakdonmez/knoll/internal/backend"
+	"github.com/mburakdonmez/knoll/internal/backend/docker"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/store"
 )
@@ -309,7 +311,7 @@ func TestSpeakerWithoutAWayToThePort(t *testing.T) {
 	}
 }
 
-// The start reads some KiB of the den, and then the exec ends.
+// The start reads some KiB of the den, and then the node gives it up.
 func TestSoundStartReadsALimit(t *testing.T) {
 	for _, stream := range []string{"stdout", "stderr"} {
 		t.Run(stream, func(t *testing.T) {
@@ -447,7 +449,9 @@ type realPort struct {
 	t         *testing.T
 	port, dir string
 	program   string
+	path      string                    // PATH of an exec; "": the one of the test
 	way       func(c net.Conn) net.Conn // what is between the node and the port
+	execs     atomic.Int32              // execs that did not end
 }
 
 func newRealPort(t *testing.T, times ...string) *realPort {
@@ -473,13 +477,36 @@ func newRealPort(t *testing.T, times ...string) *realPort {
 	return p
 }
 
+// Exec is like the one of an engine: the end of ctx ends only the call, and not the program.
 func (p *realPort) Exec(ctx context.Context, _ string, opts backend.ExecOptions) (backend.ExecResult, error) {
 	args := slices.Clone(opts.Cmd)
 	args[3], args[4], args[5] = p.program, p.port, echoHelper
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	if opts.Timeout > 0 {
+		args = docker.TimeoutCmd(args, opts.Timeout)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+p.dir)
+	if p.path != "" {
+		cmd.Env = append(cmd.Env, "PATH="+p.path)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = opts.Stdin, opts.Stdout, opts.Stdout
-	return backend.ExecResult{}, cmd.Run() // it waits until nobody has stdout and stderr
+	p.execs.Add(1)
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Run() // it waits until nobody has stdout and stderr
+		p.execs.Add(-1)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return backend.ExecResult{ExitCode: exit.ExitCode()}, nil
+		}
+		return backend.ExecResult{}, err
+	case <-ctx.Done():
+		return backend.ExecResult{}, ctx.Err()
+	}
 }
 
 func (p *realPort) Dial(ctx context.Context, _ string, _ int) (net.Conn, error) {
@@ -582,6 +609,89 @@ func TestSoundPortLeavesTheExec(t *testing.T) {
 	}
 	c.Conn.Close()
 	p.until("the server stays after its last helper", func() bool { return !running(pid) })
+}
+
+func limitSoundStart(t *testing.T, d time.Duration) {
+	old := soundStart
+	t.Cleanup(func() { soundStart = old })
+	soundStart = d
+}
+
+// A start that the node gives up leaves no program and no exec in the den, also when the program ignores SIGTERM.
+func TestSoundStartEndsInTheDen(t *testing.T) {
+	p := newRealPort(t)
+	if _, err := exec.LookPath("timeout"); err != nil {
+		t.Skip("needs timeout")
+	}
+	limitSoundStart(t, time.Second)
+	p.program = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)"
+	if err := startSound(t.Context(), p, "c", "", make([]byte, 32)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
+	}
+	p.until("the program stays in the den", func() bool { return p.execs.Load() == 0 })
+}
+
+// The limit in the den and the one of the node end at the same moment, so the engine can report the first one.
+func TestSoundStartThatTimedOutInTheDen(t *testing.T) {
+	f := newFake()
+	f.addContainer(backend.Container{ID: "c", Running: true})
+	f.execHook = func(context.Context, backend.ExecOptions) (backend.ExecResult, error) {
+		return backend.ExecResult{ExitCode: 124, TimedOut: true}, nil
+	}
+	if err := startSound(t.Context(), f, "c", "", make([]byte, 32)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The limit is for the start only: the port and its helpers go on after it.
+func TestSoundPortOutlivesTheLimitOfItsStart(t *testing.T) {
+	p := newRealPort(t)
+	limitSoundStart(t, 2*time.Second)
+	key := bytes.Repeat([]byte{6}, 32)
+	p.start(key)
+	if n := p.execs.Load(); n != 0 {
+		t.Fatalf("%d execs are open", n)
+	}
+	pid, c := p.pid(), p.dial(key)
+	time.Sleep(soundStart + 3*time.Second) // timeout kills 2 s after the limit
+	if !running(pid) {
+		t.Fatal("the port ended with the limit of its start")
+	}
+	p.talk(c, "old")
+	p.talk(p.dial(key), "new")
+}
+
+// A custom image can have no timeout and no python3.
+func TestSoundStartWithFewPrograms(t *testing.T) {
+	for name, tc := range map[string]struct {
+		programs []string
+		want     error
+	}{
+		"no timeout":             {[]string{"python3"}, nil},
+		"no python3":             {[]string{"timeout"}, ErrNoSoundServer},
+		"no timeout, no python3": {nil, ErrNoSoundServer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newRealPort(t)
+			p.path = t.TempDir()
+			for _, name := range tc.programs {
+				file, err := exec.LookPath(name)
+				if err != nil {
+					t.Skip("needs " + name)
+				}
+				if err := os.Symlink(file, filepath.Join(p.path, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			key := bytes.Repeat([]byte{7}, 32)
+			if err := startSound(t.Context(), p, "c", "", key); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if tc.want == nil {
+				p.talk(p.dial(key), "hello")
+			}
+		})
+	}
 }
 
 func TestSoundPortWantsAProof(t *testing.T) {
