@@ -534,10 +534,30 @@ func testMicrophone(t *testing.T, c *client, base, id string) {
 	record := func(device string) string {
 		return "timeout 4 parec --device=" + device + " --channels=1 --rate=48000 --format=s16le | tr -d '\\000' | wc -c"
 	}
-	res := c.exec(id, model.ExecRequest{Shell: record("@DEFAULT_SOURCE@") + "; " + record("knoll.monitor")})
+	// The noise of testSpeaker has an end.
+	res := c.exec(id, model.ExecRequest{Shell: "while pgrep -x pacat >/dev/null; do sleep 0.2; done; " + record("@DEFAULT_SOURCE@") + "; " + record("knoll.monitor")})
 	var microphone, speaker int
 	if _, err := fmt.Sscan(res.Stdout, &microphone, &speaker); err != nil || microphone < 100_000 || speaker != 0 {
 		t.Fatalf("the den recorded %d bytes of the microphone and %d of the speaker: %+v", microphone, speaker, res)
+	}
+
+	// PulseAudio moves streams when the default device changes. A listener stays on the speaker, and the microphone out of it.
+	listener, _, err := websocket.Dial(ctx, wsURL(base, "/api/v1/dens/"+id+"/audio/speaker"), nil)
+	if err != nil {
+		t.Fatalf("speaker dial: %v", err)
+	}
+	defer listener.CloseNow()
+	if _, _, err := listener.Read(ctx); err != nil {
+		t.Fatalf("speaker header: %v", err)
+	}
+	c.exec(id, model.ExecRequest{Shell: "for d in knoll.monitor knoll_microphone; do pactl set-default-source $d; sleep 0.5; done; " +
+		"for d in knoll_mic knoll; do pactl set-default-sink $d; sleep 0.5; done"})
+	for beats := 0; beats < 5; {
+		_, msg, err := listener.Read(ctx)
+		if err != nil || msg[0] == 1 {
+			t.Fatalf("the listener got %v, %v after %d heartbeats", msg[:min(len(msg), 9)], err, beats)
+		}
+		beats++
 	}
 }
 

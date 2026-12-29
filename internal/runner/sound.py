@@ -15,6 +15,7 @@ import collections, ctypes as C, fcntl, os, re, struct, subprocess, sys, threadi
 codec, conf, mode = sys.argv[1:4]
 frames = collections.deque(maxlen=50)  # the sound that waits for the microphone: when the den stops, the newest second
 got = None  # the number of the last frame
+preparing = threading.Lock()
 
 
 def status(text):
@@ -38,7 +39,8 @@ def receive():
                 data = data[size:]
     except OSError:
         pass
-    os._exit(0)
+    with preparing:  # a server with only some of the devices would stay like that
+        os._exit(0)
 
 
 threading.Thread(target=receive, daemon=True).start()
@@ -88,26 +90,16 @@ def prepare():
                 if time.monotonic() > limit:
                     end("err the sound server did not start")
                 time.sleep(0.1)
-        sources = {row[1]: row[0] for row in rows("sources")}
-        have = {*sources, *(row[1] for row in rows("sinks"))}
+        have = {row[1] for row in rows("sources") + rows("sinks")}
         missing = [line for line in conf.splitlines() if line.startswith("load-module ")
                    and (name := re.search(r"\b(?:sink|source)_name=(\S+)", line)) and name[1] not in have]
         if not missing:
             return
-        # A program that records the default source moves to each new default, also a listener that asked for the monitor
-        # of the speaker by its name. A listener must never hear the microphone: it goes back at once, and until then
-        # "Microphone" is silent, because its first helper waits for this function.
-        monitor = sources.get("knoll.monitor")
-        listeners = [row[0] for row in rows("source-outputs") if row[1] == monitor]
-        if listeners:
-            pactl("set-default-source", "knoll.monitor")  # only the last line of conf changes the default
         for line in missing:
             pactl("load-module", *line.split(None, 2)[1:])
         for line in conf.splitlines():
             if line.startswith("set-default-"):
                 pactl(*line.split())
-        for index in listeners:
-            pactl("move-source-output", index, "knoll.monitor")
 
 
 class Spec(C.Structure):
@@ -119,7 +111,7 @@ class Attr(C.Structure):
 
 
 try:
-    pulse = C.CDLL("libpulse-simple.so.0")
+    pulse = C.CDLL("libpulse.so.0")
 except OSError:
     end("none")
 opus = None
@@ -133,34 +125,109 @@ channels = 1 if mode == "microphone" else 2
 samples = rate // 50  # 20 ms
 size = samples * channels * 2  # 16 bit
 err = C.c_int()
-pulse.pa_simple_new.restype = C.c_void_p
-pulse.pa_simple_read.argtypes = pulse.pa_simple_write.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t, C.c_void_p]
-
-
-def connect():
-    spec, none = Spec(3, rate, channels), None
-    if mode == "microphone":
-        # 100 ms in PulseAudio, because a den at its CPU limit stops for up to that time. Buffer has the rest.
-        way, device, name, attr = 1, b"knoll_mic", b"Microphone", Attr(none32, 5 * size, none32, size, none32)
-    else:
-        # PulseAudio keeps at most 500 ms for this program and drops more, so a den without CPU time collects no delay.
-        way, device, name, attr = 2, b"knoll.monitor", b"Listener", Attr(25 * size, none32, none32, none32, size)
-    return pulse.pa_simple_new(none, b"Knoll", way, device, name, C.byref(spec), none, C.byref(attr), C.byref(err))
-
-
+pulse.pa_stream_readable_size.restype = pulse.pa_stream_writable_size.restype = C.c_size_t
+pulse.pa_strerror.restype = C.c_char_p
 none32 = 0xFFFFFFFF
-stream = connect()
-if not stream:
-    try:
-        prepare()
-    except FileNotFoundError:
+
+
+def new(function, *args):
+    function.restype = C.c_void_p
+    return C.c_void_p(function(*args))
+
+
+class Stream:
+    """The sound stream of this program, made as pa_simple makes one, but PulseAudio must not move it. When the default
+    device of the den changes, PulseAudio moves the other streams: a listener could go to the microphone, and a microphone
+    into the speaker. pa_simple cannot forbid it. When the device goes away, the stream ends."""
+
+    FLAGS = 0x0200 | 0x2000  # PA_STREAM_DONT_MOVE, PA_STREAM_ADJUST_LATENCY
+
+    def __init__(self):
+        self.stream, self.rest = None, b""
+        self.loop = new(pulse.pa_threaded_mainloop_new)
+        self.context = new(pulse.pa_context_new, new(pulse.pa_threaded_mainloop_get_api, self.loop), b"Knoll")
+        wake = lambda *_: pulse.pa_threaded_mainloop_signal(self.loop, 0)
+        # Without the call of Ensure, Python makes and frees the state of the thread of PulseAudio for each 20 ms of sound.
+        # That doubles the CPU time of this program in gVisor. The connection calls this one before the first sound.
+        self.state = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p)(lambda *_: (C.pythonapi.PyGILState_Ensure(), wake()) and None)
+        self.request = C.CFUNCTYPE(None, C.c_void_p, C.c_size_t, C.c_void_p)(wake)
+        pulse.pa_context_set_state_callback(self.context, self.state, None)
+        pulse.pa_context_connect(self.context, None, 0, None)
+        pulse.pa_threaded_mainloop_lock(self.loop)
+        pulse.pa_threaded_mainloop_start(self.loop)
+        self.open = self.until(lambda: pulse.pa_context_get_state(self.context) == 4) and self.connect()  # PA_CONTEXT_READY
+        if not self.open:
+            self.error = (pulse.pa_strerror(pulse.pa_context_errno(self.context)) or b"no sound").decode("utf-8", "replace").lower()
+            pulse.pa_context_disconnect(self.context)
+        pulse.pa_threaded_mainloop_unlock(self.loop)
+        if not self.open:
+            pulse.pa_threaded_mainloop_stop(self.loop)
+
+    def connect(self):
+        self.stream = new(pulse.pa_stream_new, self.context, b"Microphone" if mode == "microphone" else b"Listener",
+                          C.byref(Spec(3, rate, channels)), None)
+        pulse.pa_stream_set_state_callback(self.stream, self.state, None)
+        if mode == "microphone":
+            pulse.pa_stream_set_write_callback(self.stream, self.request, None)
+            # 100 ms in PulseAudio, because a den at its CPU limit stops for up to that time. Buffer has the rest.
+            attr = Attr(none32, 5 * size, none32, size, none32)
+            pulse.pa_stream_connect_playback(self.stream, b"knoll_mic", C.byref(attr), self.FLAGS, None, None)
+        else:
+            pulse.pa_stream_set_read_callback(self.stream, self.request, None)
+            # PulseAudio keeps at most 500 ms for this program and drops more, so a den without CPU time collects no delay.
+            attr = Attr(25 * size, none32, none32, none32, size)
+            pulse.pa_stream_connect_record(self.stream, b"knoll.monitor", C.byref(attr), self.FLAGS)
+        return self.until(lambda: pulse.pa_stream_get_state(self.stream) == 2)  # PA_STREAM_READY
+
+    def until(self, value):
+        """Waits until value() is not 0 and gives it. Gives 0 when the connection or the stream ended. Needs the lock."""
+        while (0 < pulse.pa_context_get_state(self.context) < 5
+               and (not self.stream or 0 < pulse.pa_stream_get_state(self.stream) < 3)):
+            if v := value():
+                return v
+            pulse.pa_threaded_mainloop_wait(self.loop)
+        return 0
+
+    def read(self):
+        """The next 20 ms of sound, or less at the end of the stream."""
+        data, n = C.c_void_p(), C.c_size_t()
+        pulse.pa_threaded_mainloop_lock(self.loop)
+        while len(self.rest) < size and self.until(lambda: pulse.pa_stream_readable_size(self.stream)):
+            if pulse.pa_stream_peek(self.stream, C.byref(data), C.byref(n)) < 0:
+                break
+            if data:  # else sound that PulseAudio dropped
+                self.rest += C.string_at(data, n.value)
+            pulse.pa_stream_drop(self.stream)
+        pulse.pa_threaded_mainloop_unlock(self.loop)
+        sound, self.rest = self.rest[:size], self.rest[size:]
+        return sound
+
+    def write(self, sound):
+        """Waits until PulseAudio took the sound. False at the end of the stream."""
+        pulse.pa_threaded_mainloop_lock(self.loop)
+        while sound and (room := self.until(lambda: pulse.pa_stream_writable_size(self.stream))):
+            part = sound[:room]
+            if pulse.pa_stream_write(self.stream, part, C.c_size_t(len(part)), None, C.c_int64(0), 0) < 0:
+                break
+            sound = sound[len(part):]
+        pulse.pa_threaded_mainloop_unlock(self.loop)
+        return not sound
+
+
+stream = Stream()
+try:
+    if not stream.open or mode == "microphone" and all(row[1] != "knoll_microphone" for row in rows("sources")):
+        with preparing:
+            prepare()
+        if not stream.open:
+            stream = Stream()
+except FileNotFoundError:  # no pactl or no pulseaudio
+    if not stream.open:
         end("none")
-    except (OSError, subprocess.SubprocessError) as e:
-        end("err " + str(e).replace("\n", " ")[:200])
-    stream = connect()
-if not stream:
-    pulse.pa_strerror.restype = C.c_char_p
-    end("err " + (pulse.pa_strerror(err) or b"no sound").decode("utf-8", "replace").lower())
+except (OSError, subprocess.SubprocessError) as e:
+    end("err " + str(e).replace("\n", " ")[:200])
+if not stream.open:
+    end("err " + stream.error)
 
 
 def out(kind, now, payload=b""):
@@ -183,10 +250,9 @@ def speaker():
         opus.opus_encoder_ctl(C.c_void_p(encoder), 4010, C.c_int(5))  # OPUS_SET_COMPLEXITY
         packet = C.create_string_buffer(1276)
     status("ok " + codec)
-    pcm, zero = bytearray(size), bytes(size)
-    ref = (C.c_char * size).from_buffer(pcm)
+    zero = bytes(size)
     count = tail = 0
-    while pulse.pa_simple_read(stream, ref, size, C.byref(err)) >= 0:
+    while len(pcm := stream.read()) == size:
         now = count * 20
         if count % 50 == 0:
             out(2, now)
@@ -197,11 +263,11 @@ def speaker():
             tail = 0
             continue
         if opus:
-            n = opus.opus_encode(encoder, ref, samples, packet, len(packet))
+            n = opus.opus_encode(encoder, pcm, samples, packet, len(packet))
             if n > 0:
                 out(1, now, packet.raw[:n])
         else:
-            out(1, now, bytes(pcm))
+            out(1, now, pcm)
 
 
 class Buffer:
@@ -260,7 +326,7 @@ def microphone():
     buffer, silence = Buffer(), bytes(size)
     # A sink that slept takes up to 2 s for the first sound. The microphone starts after that, so no word is lost.
     for _ in range(4):
-        pulse.pa_simple_write(stream, silence, size, C.byref(err))
+        stream.write(silence)
     status("ok " + codec)
     pcm, played = C.create_string_buffer(size), C.create_string_buffer(size + size // 10)
     count = step = 0
@@ -273,22 +339,22 @@ def microphone():
         if got != acked:
             acked = got
             out(3, acked)
-        sound, n = silence, size
+        sound = silence
         if now := buffer.take():
             frame, speed = now
             if not opus:
-                sound = frame
+                sound = frame if len(frame) == size else silence
             elif opus.opus_decode(decoder, frame, len(frame), pcm, samples, 0) == samples:
-                sound = pcm
+                sound = pcm.raw
             if resampler:
                 if round(speed * 10000) != step:
                     step = round(speed * 10000)
                     speex.speex_resampler_set_rate_frac(resampler, step, 10000, rate, rate)
                 used, made = C.c_uint32(samples), C.c_uint32(len(played) // 2)
                 speex.speex_resampler_process_int(resampler, 0, sound, C.byref(used), played, C.byref(made))
-                sound, n = played, 2 * made.value
+                sound = played.raw[:2 * made.value]
         # It waits until PulseAudio needs more sound, so the clock of the den sets the pace.
-        if pulse.pa_simple_write(stream, sound, n, C.byref(err)) < 0:
+        if not stream.write(sound):
             return
 
 

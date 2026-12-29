@@ -457,15 +457,27 @@ func TestCloneOfAnOldDenHasTheSoundPort(t *testing.T) {
 	}
 }
 
-// soundDriver runs sound.py with libraries that open no sound, so it needs no sound server.
-const soundDriver = `import ctypes, sys
+// fakePulse is the start of a Python program that runs sound.py without a sound server. In a Lib, each function gives 1,
+// or does what the program says. pulse is a libpulse whose connection and stream are ready.
+const fakePulse = `import ctypes, os, random, subprocess, sys, time
 class Lib:
+    def __init__(self, **calls):
+        self.calls = calls
     def __getattr__(self, name):
-        f = type("F", (), {"__call__": lambda *a: None})()
+        f = type("F", (), {"__call__": staticmethod(self.calls.get(name, lambda *a: 1))})()
         setattr(self, name, f)
         return f
-ctypes.CDLL = lambda name: Lib()
-exec(sys.argv.pop(1))`
+def pulse(**calls):
+    ready = dict(pa_context_get_state=lambda c: 4, pa_stream_get_state=lambda s: 2, pa_stream_writable_size=lambda s: 4096)
+    return Lib(**{**ready, "pa_strerror": lambda e: None, **calls})
+def run(pulse_lib, speex_lib=None):
+    def load(name):
+        if "speex" in name and not speex_lib:
+            raise OSError
+        return speex_lib if "speex" in name else pulse_lib
+    ctypes.CDLL = load
+    exec(sys.argv.pop(1), globals())
+`
 
 // A custom image often has no /run/user/<uid>. The helper makes it, and does not say that the den has no sound server.
 func TestSoundHelperMakesTheRuntimeFolder(t *testing.T) {
@@ -477,7 +489,7 @@ func TestSoundHelperMakesTheRuntimeFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "pactl"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(python, "-c", soundDriver, soundProgram, CodecPCM, images.SoundConfig, soundSpeaker)
+	cmd := exec.Command(python, "-c", fakePulse+"run(pulse(pa_context_get_state=lambda c: 5))", soundProgram, CodecPCM, images.SoundConfig, soundSpeaker)
 	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "XDG_RUNTIME_DIR=" + dir}
 	if _, err := cmd.StdinPipe(); err != nil { // the helper ends with its stdin
 		t.Fatal(err)
@@ -495,54 +507,46 @@ func TestSoundHelperMakesTheRuntimeFolder(t *testing.T) {
 // its arguments, the speed of the clock of the user against the one of the den, and the seconds without a network after
 // one minute. The network delays each frame by up to 40 ms. It prints the holes in the sound, the frames that were
 // dropped, and the longest queue after the first second and after the end of the outage.
-const micDriver = `import ctypes, os, random, sys
-source = sys.argv.pop(1)
+const micDriver = fakePulse + `
 outage, clock = float(sys.argv.pop()), float(sys.argv.pop())
 random.seed(1)
 MINUTES = 5
-class Lib:
-    now, sent, played, holes, longest = 0.0, 0, 0, 0, 0
-    def __getattr__(self, name):
-        f = type("F", (), {"__call__": lambda *a: 1})()
-        setattr(self, name, f)
-        return f
-    def due(self, i):
-        at = 1 + i * 0.02 / clock
-        if 60 < at < 60 + outage:
-            at = 60 + outage
-        return at + random.random() * 0.04
-class Speex(Lib):
-    speed, rest = 1.0, 0.0
-    def set_rate(self, st, num, den, a, b):
-        self.speed = num / den
-    def process(self, st, ch, sound, used, out, made):
-        self.rest += used._obj.value / self.speed
-        made._obj.value = int(self.rest)
-        self.rest -= int(self.rest)
-        pulse_lib.played += 1
-class Pulse(Lib):
-    next = None
-    def write(self, stream, sound, n, err):
-        if isinstance(sound, bytes) and self.played and self.now < 60 * MINUTES:
-            self.holes += 1
-        self.now += n / 2 / 24000
-        self.next = self.next or self.due(0)
-        while self.next <= self.now:
-            frames.append(b"x" * 960)
-            self.sent += 1
-            self.next = max(self.next, self.due(self.sent))
-        if 2 < self.now < 60 or self.now > 62 + outage:
-            self.longest = max(self.longest, len(frames))
-        if self.now < 60 * MINUTES:
-            return 0
-        os.write(1, b"\nholes %d dropped %d longest %d" % (self.holes, self.sent - self.played - len(frames), self.longest))
-        return -1
-pulse_lib, speex_lib = Pulse(), Speex()
-pulse_lib.pa_simple_write = type("W", (), {"__call__": lambda s, *a: pulse_lib.write(*a)})()
-speex_lib.speex_resampler_set_rate_frac = type("R", (), {"__call__": lambda s, *a: speex_lib.set_rate(*a)})()
-speex_lib.speex_resampler_process_int = type("P", (), {"__call__": lambda s, *a: speex_lib.process(*a)})()
-ctypes.CDLL = lambda name: speex_lib if "speex" in name else pulse_lib
-exec(source)`
+now, next, rest, speed = 0.0, None, 0.0, 1.0
+sent = played = holes = longest = 0
+sound = False  # the next write has sound of the user
+def due(i):
+    at = 1 + i * 0.02 / clock
+    if 60 < at < 60 + outage:
+        at = 60 + outage
+    return at + random.random() * 0.04
+def set_rate(st, num, den, a, b):
+    global speed
+    speed = num / den
+def process(st, ch, data, used, out, made):
+    global rest, played, sound
+    rest += used._obj.value / speed
+    made._obj.value = int(rest)
+    rest -= int(rest)
+    played += 1
+    sound = True
+def write(stream, data, n, free, offset, seek):
+    global now, next, sent, holes, longest, sound
+    if not sound and played and now < 60 * MINUTES:
+        holes += 1
+    sound = False
+    now += len(data) / 2 / 24000
+    next = next or due(0)
+    while next <= now:
+        frames.append(b"x" * 960)
+        sent += 1
+        next = max(next, due(sent))
+    if 2 < now < 60 or now > 62 + outage:
+        longest = max(longest, len(frames))
+    if now < 60 * MINUTES:
+        return 0
+    os.write(1, b"\nholes %d dropped %d longest %d" % (holes, sent - played - len(frames), longest))
+    return -1
+run(pulse(pa_stream_write=write), Lib(speex_resampler_set_rate_frac=set_rate, speex_resampler_process_int=process))`
 
 // The clock of a den can be wrong by more than 1 %. The microphone has no regular holes or cuts then, and no growing
 // delay. After an outage, the sound of that time is dropped.
@@ -563,7 +567,7 @@ func TestMicrophoneFollowsTheClock(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(python, "-c", micDriver, soundProgram, CodecPCM, images.SoundConfig, soundMicrophone, tc.clock, tc.outage)
-			cmd.Env = []string{"PATH=/usr/bin:/bin", "XDG_RUNTIME_DIR=" + t.TempDir()}
+			cmd.Env = []string{"PATH=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()}
 			if _, err := cmd.StdinPipe(); err != nil { // the helper ends with its stdin
 				t.Fatal(err)
 			}
@@ -581,27 +585,97 @@ func TestMicrophoneFollowsTheClock(t *testing.T) {
 }
 
 // hangDriver runs sound.py as a microphone. Its false PulseAudio hangs at a sound that starts with "hang", and says so.
-const hangDriver = `import ctypes, os, sys, time
-source = sys.argv.pop(1)
-class Lib:
-    def __getattr__(self, name):
-        f = type("F", (), {"__call__": lambda *a: 1})()
-        setattr(self, name, f)
-        return f
-def write(self, stream, sound, n, err):
-    if bytes(sound[:4]) == b"hang":
+const hangDriver = fakePulse + `
+def write(stream, sound, n, free, offset, seek):
+    if sound[:4] == b"hang":
         os.write(1, b"hanging")
         time.sleep(60)
+    if len(sound) != 960:
+        os.write(1, b"%d bytes" % len(sound))
     time.sleep(0.005)
     return 0
-pulse_lib = Lib()
-pulse_lib.pa_simple_write = type("W", (), {"__call__": write})()
-def load(name):
-    if "speex" in name:
-        raise OSError
-    return pulse_lib
-ctypes.CDLL = load
-exec(source)`
+run(pulse(pa_stream_write=write))`
+
+// devicesDriver runs sound.py with a false pactl that writes each change to stdout. argv: sound.py, its arguments, the
+// devices that the server has, and if it can connect. The connection of the node closes at the first added device, or at
+// the first sound of a microphone.
+const devicesDriver = fakePulse + `
+state, have = int(sys.argv.pop()), sys.argv.pop()
+stdin, node = os.pipe()
+os.dup2(stdin, 0)
+def close():
+    global node
+    if node:
+        os.close(node)
+        node = None
+        time.sleep(0.2)  # a helper that ends at once ends here
+def pactl(args, **kw):
+    if args[1] == "list":
+        return subprocess.CompletedProcess(args, 0, "".join("1\t%s\n" % d for d in have.split()).encode())
+    if args[1] != "info":
+        os.write(1, " ".join(args[1:]).encode() + b"\n")
+    if args[1] == "load-module" and state != 4:
+        close()
+    return subprocess.CompletedProcess(args, 0, b"")
+subprocess.run = pactl
+run(pulse(pa_context_get_state=lambda c: state, pa_stream_write=lambda *a: close() or 0))`
+
+// The programs in the den need all devices: "Microphone" comes back when only it is missing, and a user who leaves while
+// the helper adds the devices does not leave some of them.
+func TestSoundHelperCompletesTheDevices(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs python3")
+	}
+	line := func(start string) string {
+		_, rest, _ := strings.Cut(images.SoundConfig, start)
+		rest, _, _ = strings.Cut(rest, "\n")
+		return start + rest + "\n"
+	}
+	source := line("load-module module-remap-source") + line("set-default-sink") + line("set-default-source")
+	for name, tc := range map[string]struct{ mode, have, state, want string }{
+		"no source for the microphone":    {soundMicrophone, "knoll knoll.monitor knoll_mic knoll_mic.monitor", "4", source},
+		"the microphone leaves too early": {soundMicrophone, "knoll knoll.monitor", "5", line("load-module module-null-sink sink_name=knoll_mic") + source},
+		"the listener leaves too early":   {soundSpeaker, "knoll_mic knoll_mic.monitor", "5", line("load-module module-null-sink sink_name=knoll ") + source},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, python, "-c", devicesDriver, soundProgram, CodecPCM, images.SoundConfig, tc.mode, tc.have, tc.state)
+			cmd.Env = []string{"PATH=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()}
+			out, _ := cmd.CombinedOutput()
+			if !strings.HasPrefix(string(out), tc.want) {
+				t.Fatalf("got %q, want %q", out, tc.want)
+			}
+		})
+	}
+}
+
+// When the default device of the den changes, PulseAudio moves the other streams. A listener could then hear the
+// microphone, also when the microphone moves into the speaker.
+func TestSoundStreamsStayOnTheirDevice(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs python3")
+	}
+	const driver = fakePulse + `
+def connect(stream, device, attr, flags, *rest):
+    os.write(1, b"%s %s\n" % (device, b"stays" if flags & 0x0200 else b"moves"))  # PA_STREAM_DONT_MOVE of pulse/def.h
+    os._exit(0)
+run(pulse(pa_stream_connect_record=connect, pa_stream_connect_playback=connect))`
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for mode, want := range map[string]string{soundSpeaker: "knoll.monitor stays\n", soundMicrophone: "knoll_mic stays\n"} {
+		cmd := exec.CommandContext(ctx, python, "-c", driver, soundProgram, CodecPCM, images.SoundConfig, mode)
+		cmd.Env = []string{"PATH=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()}
+		if _, err := cmd.StdinPipe(); err != nil { // the helper ends with its stdin
+			t.Fatal(err)
+		}
+		if out, _ := cmd.CombinedOutput(); string(out) != want {
+			t.Errorf("%s: got %q, want %q", mode, out, want)
+		}
+	}
+}
 
 // The helper acks what it got. When the sound server hangs, it acks nothing more, so the client stops to send.
 func TestMicrophoneAcks(t *testing.T) {
@@ -610,7 +684,7 @@ func TestMicrophoneAcks(t *testing.T) {
 		t.Skip("needs python3")
 	}
 	cmd := exec.Command(python, "-c", hangDriver, soundProgram, CodecPCM, images.SoundConfig, soundMicrophone)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "XDG_RUNTIME_DIR=" + t.TempDir()}
+	cmd.Env = []string{"PATH=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -633,9 +707,9 @@ func TestMicrophoneAcks(t *testing.T) {
 		return append(b, sound+strings.Repeat("x", 960-len(sound))...)
 	}
 	const most = 9
-	var all []byte
-	for seq := range uint32(most - 1) {
-		all = append(all, frame(seq+1, "")...)
+	all := []byte{1, 0, 5, 0, 0, 0, 1, 'x'} // a frame that is too short plays as silence
+	for seq := range uint32(most - 2) {
+		all = append(all, frame(seq+2, "")...)
 	}
 	if _, err := in.Write(append(all, frame(most, "hang")...)); err != nil { // at once, so the buffer has no hole
 		t.Fatal(err)
