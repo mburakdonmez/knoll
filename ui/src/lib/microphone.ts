@@ -93,7 +93,7 @@ const webkit = () => has('AppleWebKit') && !has('Chrome')
 const webkitGtk = () => has('Linux') && webkit()
 
 /**
- * How the sound waits in the page, because the system can move the microphone to another device. A piece of sound leaves
+ * What the page does because the system can move the microphone to another device. The sound waits in it: a piece leaves
  * when it waited for `wait`, and when two looks at the devices, one after the other, found the device and began after it.
  * All times are in ms.
  */
@@ -103,17 +103,19 @@ interface Caution {
   /** The looks may be this much older than the sound. Infinity: the sound needs no look. */
   lead: number
   wait: number
+  /** A new device in the start opens the microphone again (openAgain). If not, it ends the microphone. */
+  again?: boolean
 }
 
 function caution(): Caution {
   // PipeWire and macOS move the stream of Firefox when its device goes away. Firefox gives no list to a window without the
   // focus, so a look must hold nothing back. Then only the end of the track helps, which throws the waiting sound away. It
   // comes 200 ms after the last event of the system, plus a search for all devices. With the focus, a look can find the loss
-  // before it.
+  // before it. Firefox keeps the old stream when the same device opens again at once, so a second opening does not help.
   if (has('Firefox') && (has('Linux') || mac())) return { look: 50, lead: Infinity, wait: 300 }
   // Chromium and WebKitGTK: PulseAudio and PipeWire move the stream at once, and the end of the track can come seconds
   // later. The wait lets the sound flow evenly between the looks.
-  if (has('Linux')) return { look: 50, lead: 0, wait: 140 }
+  if (has('Linux')) return { look: 50, lead: 0, wait: 140, again: true }
   // WebKit on macOS moves the track when the default device goes away, from Safari 17.4 on. The list is right 200 ms before
   // the first sound of the other device, so the sound does not have to wait for a newer look.
   if (webkit()) return { look: 50, lead: 150, wait: 0 }
@@ -158,8 +160,6 @@ interface Inputs {
   list: Device[]
   /** The system default; undefined when the browser does not tell it. */
   standard?: Device
-  /** The browser lists the default as an entry of its own. It changes the device behind this entry by itself. */
-  entry: boolean
   /** This computer has no microphone. */
   none: boolean
 }
@@ -172,10 +172,10 @@ async function inputs(): Promise<Inputs> {
   // Chrome names the default "Default - <name of the device>", and only "Default" on Linux. Firefox and Safari list the
   // default first. In WebKitGTK, the order says nothing.
   const entry = named.find((d) => d.deviceId === 'default')
-  if (!entry) return { list, standard: webkitGtk() ? undefined : list[0], entry: false, none }
+  if (!entry) return { list, standard: webkitGtk() ? undefined : list[0], none }
   const same = named.filter((d) => !DEFAULTS.includes(d.deviceId) && entry.label.endsWith(d.label))
   const real = same.find((d) => d.groupId === entry.groupId) ?? same[0]
-  return { list, standard: real && list.find((d) => d.id === real.deviceId), entry: true, none }
+  return { list, standard: real && list.find((d) => d.id === real.deviceId), none }
 }
 
 /** The microphones of this computer. Empty without HTTPS, and before the browser may give the names. */
@@ -302,7 +302,7 @@ export class Microphone {
   private encoder?: Encoder
   private stretch?: Stretch
   private watch?: number
-  /** The device that runs, and whether the microphone ends when it is not the system default any more. */
+  /** The device that runs, and whether the microphone ends when it is not the system default any more (follow). */
   private running = ''
   private standard = false
   /** What the track says about its device. */
@@ -336,7 +336,7 @@ export class Microphone {
   private header = 0
   /** The sound goes to the den. */
   private live = false
-  /** Times of the thread of the sound: the first sound, the first one after the last break, and the last one. */
+  /** Times of the thread of the sound: the first sound of the stream, the first one after the last break, and the last one. */
   private began = 0
   private flows = 0
   private last = 0
@@ -415,19 +415,18 @@ export class Microphone {
     let before = await this.inTime(inputs())
     if (this.closed) return
     this.opts.onState({ kind: 'asking' })
-    let id = device?.id
+    let got: string | undefined
     if (before.list.length === 0) {
-      id = await this.askPermission(id)
+      got = await this.askPermission(device?.id)
       before = await this.inTime(inputs())
     }
-    const { list, standard, entry } = before
+    const { list, standard } = before
     if (device && !list.some((d) => d.id === device.id)) throw new Ended(list.some((d) => d.label === device.label) ? 'unclear' : 'gone')
-    // A fixed device in place of the entry, so that a new default is no new microphone.
-    if (!device && entry) {
-      if (!standard) throw new Ended('unknown-default')
-      id = standard.id
-    }
-    await this.open(before, id)
+    if (!device && !standard) throw new Ended('unknown-default')
+    // The default also opens with its id. Without one, Chrome follows a new default by itself, and Firefox gives another
+    // device that it permitted in the last hour, and does not ask. WebKit asks for no single device, and it handles its
+    // default in another way when the request has an id. The tests of an unplug on macOS do not cover that.
+    await this.open(before, device?.id ?? (webkit() ? got : standard?.id))
     if (this.closed) return
     this.opts.onState({ kind: 'connecting' })
     navigator.mediaDevices.addEventListener?.('devicechange', this.devices)
@@ -440,21 +439,19 @@ export class Microphone {
     await this.capture(this.ctx)
   }
 
-  /** Opens a device only for the permission, which gives the names. Gives the id that the microphone opens then. */
+  /** Opens a device only for the permission, which gives the names. Gives the id of this device. */
   private async askPermission(id?: string): Promise<string | undefined> {
     const stream = await this.listen(id).catch((err: unknown) => {
       if (id === undefined || !missing(err)) throw err
       return this.listen()
     })
-    // In Firefox, the user can select another device than the default in the question of the browser.
     const got = stream.getAudioTracks()[0].getSettings().deviceId
     this.release()
-    return id ?? (got || undefined)
+    return got || undefined
   }
 
   /** Opens the microphone of the den, and never another one: only the id decides, because two devices can have one name. */
-  private async open(before: Inputs, id?: string) {
-    const { list, standard } = before
+  private async open({ list, standard }: Inputs, id?: string) {
     const track = (await this.listen(id)).getAudioTracks()[0]
     const got = track.getSettings().deviceId
     if (id && (got ? got !== id : !list.some((d) => d.id === id && d.label === track.label))) throw new Ended('other')
@@ -462,11 +459,19 @@ export class Microphone {
     // Firefox gives two equal devices the same id. So nobody can say which one runs.
     if (list.filter((d) => d.id === this.running).length > 1) throw new Ended('unclear')
     this.known = list
-    // On Linux, the system moves a stream from its old default to the new one, also when it asked for its device by name.
-    this.standard = (!this.opts.device || systemMovesMicrophone()) && standard?.id === this.running
+    this.follow(standard)
     this.records = this.device()
     track.onended = () => this.end('unplugged')
     track.addEventListener('configurationchange', this.moved)
+  }
+
+  /**
+   * When the device that runs is the system default, a new default ends the microphone from now on. On Linux, this is also
+   * right for a selected device: the system moves its stream to a new default, also when it became the default later.
+   * PipeWire never takes this back, so standard does not go back to false.
+   */
+  private follow(standard?: Device) {
+    this.standard ||= (!this.opts.device || systemMovesMicrophone()) && standard?.id === this.running
   }
 
   /**
@@ -484,9 +489,9 @@ export class Microphone {
     this.turn++
     this.opening = false
     this.seen = this.sure = NEVER
-    // The sound must flow again before the sign.
+    // The sound of the new stream must flow before the sign.
     this.behind = true
-    this.flows = this.last
+    this.began = this.flows = this.last
     this.listenWith()
   }
 
@@ -517,13 +522,14 @@ export class Microphone {
     const added = (d: Device) => !known.some((k) => k.id === d.id) && !d.label.startsWith('Monitor of ')
     if (none || (list.length > 0 && same.length === 0) || same.some(other)) this.end('unplugged')
     else if (same.length > 1) this.end('unclear')
-    else if (systemMovesMicrophone() && known.length > 0 && list.some(added)) {
-      if (this.live || this.reopened) this.end('new-device')
-      else this.openAgain().catch((err: unknown) => this.end(reason(err)))
+    else if (systemMovesMicrophone() && list.some(added)) {
+      if (this.caution.again && !this.live && !this.reopened) this.openAgain().catch((err: unknown) => this.end(reason(err)))
+      else this.end('new-device')
       return false
     } else if (this.device() !== this.records || (this.standard && standard && standard.id !== this.running)) this.end('default-changed')
     if (this.closed || same.length === 0) return false
     this.known = list
+    this.follow(standard)
     return true
   }
 

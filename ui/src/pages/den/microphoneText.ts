@@ -30,7 +30,7 @@ export function endText(why: MicrophoneEnd, device: string): string {
     case 'other':
       return `The browser opened another microphone than ${device}, so Knoll stopped it. Select the microphone again.`
     case 'unknown-default':
-      return 'This browser does not say which microphone is the system default. Select a microphone in the list.'
+      return 'Knoll cannot tell here which microphone is the system default. Select a microphone in the list.'
     case 'unplugged':
       return `${device} is not available any more.`
     case 'default-changed':

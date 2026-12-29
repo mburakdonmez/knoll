@@ -15,7 +15,7 @@ const WHO_HEARS =
 // No browser tells each change: the user selects another default, or a headset and the internal microphone are one device.
 const UNPLUG = 'Turn the microphone off before you unplug a headset.'
 const MOVES =
-  'On Linux, the system can change to another microphone, and the browser does not always tell Knoll. Turn the microphone off before you unplug a headset or change the sound settings.'
+  'On Linux, the system can change to another microphone, and the browser does not always tell Knoll. Turn the microphone off before you connect or unplug a headset, or change the sound settings.'
 
 interface MicrophoneControlProps {
   nodeId: string

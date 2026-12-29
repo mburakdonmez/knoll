@@ -100,6 +100,7 @@ export function stubMicrophone(first: FakeMic[], browser: keyof typeof AGENTS = 
   FakeWorklet.last = undefined
   const chrome = ['chrome', 'chrome-mac', 'linux'].includes(browser)
   let mics = first
+  let permitted: string | undefined
   const tracks: FakeTrack[] = []
   /** Runs in place of the next questions; it can refuse. */
   const ask = vi.fn(async () => {})
@@ -114,7 +115,7 @@ export function stubMicrophone(first: FakeMic[], browser: keyof typeof AGENTS = 
     }),
     getUserMedia: vi.fn(async ({ audio }: { audio: true | { deviceId?: { exact: string } } }) => {
       const id = audio === true ? undefined : audio.deviceId?.exact
-      const mic = id === undefined ? mics[0] : named ? mics.find((m) => m.id === id) : undefined
+      const mic = id === undefined ? (mics.find((m) => m.id === permitted) ?? mics[0]) : named ? mics.find((m) => m.id === id) : undefined
       if (!mic) throw Object.assign(new Error('no such device'), { name: id === undefined ? 'NotFoundError' : 'OverconstrainedError' })
       await ask()
       named = true
@@ -131,6 +132,8 @@ export function stubMicrophone(first: FakeMic[], browser: keyof typeof AGENTS = 
     media,
     ask,
     tracks,
+    /** Firefox permitted this device in the last hour, and gives it to a request without an id. */
+    permit: (id: string) => void (permitted = id),
     /** The microphones that are open now. */
     open: () => tracks.filter((t) => t.stopped === 0).map((t) => t.label),
     /** Another list: a plug, an unplug or a new default. quiet: the browser tells nothing. */
