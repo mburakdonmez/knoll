@@ -23,7 +23,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - Knoll reads the keys `routes_url`, `relay_ports` and `builtin_engine` of `config.json`. Before, it ignored them, although the docs name them. Look at these keys in your file before you update, because they apply now.
 - A change on the Settings page does not write the value of a flag or an environment variable into `config.json` any more. It also does not start the relay again when no option of the relay changed.
 - **Update to vX…** and **Share this machine with a team…** in the tray menu open their section of the Settings page. Before, the page opened at its top.
-- The update of a Linux AppImage works again. Before, the updater started the new version when it checked it, and went back to the old version after the next quit.
+- **Update now** works for the Linux AppImage, also from 0.3.3 and older. Before, the updater started the new version when it checked it, and the old version came back after the next quit.
 - In mode **Auto**, the quit of a desktop app that runs a relay does not install a downloaded update. Only the relay operator updates a relay host. **Settings**, **Updates** now says so for Homebrew and the `.deb` too.
 
 ## [0.3.3] - 2026-12-29
