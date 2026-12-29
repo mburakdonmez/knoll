@@ -424,8 +424,9 @@ export class Microphone {
     if (device && !list.some((d) => d.id === device.id)) throw new Ended(list.some((d) => d.label === device.label) ? 'unclear' : 'gone')
     if (!device && !standard) throw new Ended('unknown-default')
     // The default also opens with its id. Without one, Chrome follows a new default by itself, and Firefox gives another
-    // device that it permitted in the last hour, and does not ask. WebKit asks for no single device, and it handles its
-    // default in another way when the request has an id. The tests of an unplug on macOS do not cover that.
+    // device that it permitted in the last hour, and does not ask. In WebKit on macOS, the first start after a page load
+    // opens the id that the permission gave: the track ends when the device goes away. A later start asks for no id: WebKit
+    // moves the track to the new default, and the looks end the microphone before that.
     await this.open(before, device?.id ?? (webkit() ? got : standard?.id))
     if (this.closed) return
     this.opts.onState({ kind: 'connecting' })

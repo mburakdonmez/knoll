@@ -67,7 +67,7 @@ The microphone starts only with your click, for one den and one window. It never
 - you move the display to the pop-out window or back
 - the den stops or restarts, or the connection ends
 - the device goes away, or the system changes its default device while you use **System default**
-- on Linux, you connect another microphone, or the browser tells that the system has another default than your microphone. The system can then change your microphone too.
+- on Linux, you connect another microphone, or your microphone was the default of the system and the browser tells another default. The system can then change your microphone too.
 - the browser does not say in time which microphones are connected
 - your computer sleeps, or its clock changes by some seconds, forward or back
 - you lose the permission `use` or the access to the den, or your session ends. Knoll looks at this every few seconds while the microphone is on.
