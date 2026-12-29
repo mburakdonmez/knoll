@@ -8,6 +8,9 @@ import "strings"
 // Version of this build.
 var Version = "dev"
 
+// VersionLine is the answer of knoll and of the desktop app to --version. The updaters of all versions compare it.
+func VersionLine() string { return "knoll version " + Version }
+
 // releaseMark is "knoll-release-version:<version>;" in release builds (scripts/lib.sh). The updater
 // reads the version of a new binary from this text in its file, without a start.
 var releaseMark string

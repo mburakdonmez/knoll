@@ -65,6 +65,10 @@ type Server struct {
 	home   string
 	token  string
 	nodeID string
+	// hostName is the node name without an option.
+	hostName string
+
+	unlock func() // frees cfg.Home for another server
 
 	agentCommand func() string // Config.AgentCommand
 	agentsMu     sync.Mutex    // one agents change at a time
@@ -127,6 +131,7 @@ type hostRelay struct {
 
 // Start opens the state in cfg.Home, migrates a phase-1 config.json,
 // starts listening and applies cfg. A runner that cannot start is logged.
+// A HomeInUseError: another server has the lock of cfg.Home.
 func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.NodeName == "" {
 		cfg.NodeName = defaultNodeName()
@@ -137,6 +142,20 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
 		return nil, fmt.Errorf("create home %s: %w", cfg.Home, err)
 	}
+	unlock, err := lockHome(ctx, cfg.Home)
+	if err != nil {
+		return nil, err
+	}
+	s, err := startLocked(ctx, cfg, unlock)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return s, nil
+}
+
+// startLocked is Start for a caller that has the lock of cfg.Home. Close of the server calls unlock.
+func startLocked(ctx context.Context, cfg Config, unlock func()) (*Server, error) {
 	if update.BrokenForTest(buildinfo.Version) {
 		return nil, fmt.Errorf("this update test build (%s) is broken on purpose", buildinfo.Version)
 	}
@@ -166,6 +185,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		home:         cfg.Home,
 		token:        token,
 		nodeID:       nodeID,
+		hostName:     defaultNodeName(),
 		ctx:          sctx,
 		cancel:       cancel,
 		localLn:      ln,
@@ -180,6 +200,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		engineBack:   make(chan struct{}, 1),
 		jobs:         jobs.New(nodeID),
 		agentCommand: cfg.AgentCommand,
+		unlock:       unlock,
 	}
 	s.removeCtx, s.stopRemovals = context.WithCancel(sctx)
 	s.linkMu.Lock() // until findOrphans ends: no link change comes before it
@@ -194,11 +215,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		if uc.Version == "" {
 			uc.Version = buildinfo.Version
 		}
-		uc.RelayHost = func() bool {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			return s.cfg.RelayHost
-		}
+		uc.RelayHost = s.RelayHost
 		s.updates = update.New(uc)
 		s.releases = &hubReleases{home: cfg.Home, newSource: uc.NewSource, log: slog.Default().With("component", "releases")}
 		if s.releases.newSource == nil {
@@ -264,6 +281,13 @@ func (s *Server) LocalURL() string { return s.localURL }
 // LocalToken is the bearer token of the local listener.
 func (s *Server) LocalToken() string { return s.token }
 
+// RelayHost reports whether this process hosts a relay, also while the relay starts again.
+func (s *Server) RelayHost() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.RelayHost
+}
+
 // RelayAddr is the address of the relay listener, "" when no relay runs.
 func (s *Server) RelayAddr() string {
 	s.mu.Lock()
@@ -297,6 +321,7 @@ func (s *Server) Close() error {
 	}
 	s.closed = true
 	s.mu.Unlock()
+	defer s.unlock()
 	s.stopRemovals()
 
 	if s.hub != nil {
@@ -679,15 +704,20 @@ func (s *Server) Settings() model.Settings {
 	defer s.mu.Unlock()
 	relayHost, runnerOn := s.cfg.RelayHost, !s.cfg.NoRunner
 	onboarded, notch, install := s.onboarded, s.notchView, s.installCLI
+	relayOpts := s.cfg.Relay
 	st := model.Settings{
 		NodeName:       s.cfg.NodeName,
 		RelayHost:      &relayHost,
+		PublicURL:      &relayOpts.PublicURL,
+		RoutesURL:      &relayOpts.RoutesURL,
+		TrustedProxy:   &relayOpts.TrustedProxy,
 		Links:          links,
 		RunnerEnabled:  &runnerOn,
 		DefaultRuntime: s.cfg.Runtime,
 		Onboarded:      &onboarded,
 		NotchView:      &notch,
 		InstallCLI:     &install,
+		InApp:          len(s.cfg.ExtraHandlers) > 0,
 	}
 	if s.cfg.RelayHost {
 		st.RelayListen = cmp.Or(s.cfg.RelayListen, DefaultRelayListen)
@@ -1351,15 +1381,13 @@ func (s *Server) fillTeamsOnce(ctx context.Context) (done bool) {
 	return done
 }
 
-// UpdateSettings implements hub.Backend. Nil pointers and empty strings
-// keep the current value; links are changed through /api/v1/links. The
-// result is saved to config.json and applied without a restart.
+// UpdateSettings implements hub.Backend: it applies in without a restart. Nil pointers and empty strings keep the value.
+// Clients send back what they read, so the value of a flag or a variable goes to config.json only when it changes.
 func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.Settings, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	s.mu.Lock()
-	old := s.cfg
-	oldOnboarded, oldNotch, oldInstall := s.onboarded, s.notchView, s.installCLI
+	old, oldOnboarded, oldNotch, oldInstall := s.cfg, s.onboarded, s.notchView, s.installCLI
 	s.mu.Unlock()
 
 	next := old
@@ -1372,9 +1400,17 @@ func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.S
 	if in.RelayHost != nil {
 		next.RelayHost = *in.RelayHost
 	}
-	if in.RelayListen != "" && in.RelayListen != s.RelayAddr() { // the address in use is no change
-		next.RelayListen = in.RelayListen
+	if v := strings.TrimSpace(in.RelayListen); v != "" && v != s.RelayAddr() { // the address in use is no change
+		next.RelayListen = v
 	}
+	option := func(dst, v *string) {
+		if v != nil {
+			*dst = strings.TrimSpace(*v)
+		}
+	}
+	option(&next.Relay.PublicURL, in.PublicURL)
+	option(&next.Relay.RoutesURL, in.RoutesURL)
+	option(&next.Relay.TrustedProxy, in.TrustedProxy)
 	if in.RunnerEnabled != nil {
 		next.NoRunner = !*in.RunnerEnabled
 	}
@@ -1421,13 +1457,17 @@ func (s *Server) UpdateSettings(ctx context.Context, in model.Settings) (model.S
 		return model.Settings{}, hub.Conflict("%v", err)
 	}
 	if err := UpdateFileConfig(s.home, func(f *FileConfig) error {
-		f.NodeName = next.NodeName
-		f.RelayHost = next.RelayHost
-		if next.RelayListen != old.RelayListen { // else it can come from a flag, or startHost saved it
-			f.RelayListen = next.RelayListen
-		}
-		f.Runtime = next.Runtime
-		f.NoRunner = next.NoRunner
+		plain := Defaults(s.home) // without flags and variables
+		plain.NodeName = s.hostName
+		f.applyTo(&plain)
+		setChanged(&f.RelayListen, old.RelayListen, next.RelayListen) // no change: it can come from a flag, or startHost saved it
+		saveOption(&f.NodeName, in.NodeName != "", old.NodeName, next.NodeName, plain.NodeName)
+		saveOption(&f.PublicURL, in.PublicURL != nil, old.Relay.PublicURL, next.Relay.PublicURL, plain.Relay.PublicURL)
+		saveOption(&f.RoutesURL, in.RoutesURL != nil, old.Relay.RoutesURL, next.Relay.RoutesURL, plain.Relay.RoutesURL)
+		saveOption(&f.TrustedProxy, in.TrustedProxy != nil, old.Relay.TrustedProxy, next.Relay.TrustedProxy, plain.Relay.TrustedProxy)
+		saveOption(&f.Runtime, in.DefaultRuntime != "", old.Runtime, next.Runtime, plain.Runtime)
+		saveOption(&f.RelayHost, in.RelayHost != nil, old.RelayHost, next.RelayHost, plain.RelayHost)
+		saveOption(&f.NoRunner, in.RunnerEnabled != nil, old.NoRunner, next.NoRunner, plain.NoRunner)
 		f.Onboarded = onboarded
 		f.NotchView = &notch
 		f.InstallCLI = &install

@@ -48,9 +48,10 @@ func LoopbackURL(listen string) (string, error) {
 	return "http://" + net.JoinHostPort(host, port), nil
 }
 
-// WindowURL is page ("/", "/profiles?add=1") in the app window. shell=desktop and os mark the desktop app;
+// WindowURL is page ("/", "/profiles?add=1", "/settings#updates") in the app window. shell=desktop and os mark the desktop app;
 // the UI reads the token from the fragment once, so it never reaches a server log.
 func WindowURL(base, token, goos, page string) string {
+	page, section, _ := strings.Cut(page, "#")
 	path, rawQuery, _ := strings.Cut(page, "?")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -58,7 +59,10 @@ func WindowURL(base, token, goos, page string) string {
 	q, _ := url.ParseQuery(rawQuery)
 	q.Set("shell", "desktop")
 	q.Set("os", goos)
-	return strings.TrimRight(base, "/") + path + "?" + q.Encode() + "#token=" + url.QueryEscape(token)
+	if section != "" {
+		section += "&"
+	}
+	return strings.TrimRight(base, "/") + path + "?" + q.Encode() + "#" + section + "token=" + url.QueryEscape(token)
 }
 
 // BannerJS returns a script that puts label as the first line of the page,

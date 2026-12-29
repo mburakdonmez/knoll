@@ -13,6 +13,11 @@ import (
 // asks to leave the job object of this process (CREATE_BREAKAWAY_FROM_JOB).
 const detachFlags = windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP
 
+// DetachAttr is for a child that must not end with this process: no console window, and its own process group.
+func DetachAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{CreationFlags: detachFlags, HideWindow: true}
+}
+
 // StartDetached starts l without a console window, in its own process group, and
 // does not wait for it. l.Env nil keeps the environment of this process. pid is the process of l.
 func StartDetached(l Launch) (pid int, err error) {

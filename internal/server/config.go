@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,7 +75,7 @@ type RelayConfig struct {
 	RelayPorts          string  // KNOLL_RELAY_PORTS, --relay-ports: the relay port range, "20000-20099"
 	Signup              string  // KNOLL_SIGNUP, --signup: open, invite, closed
 	OwnerEmail          string  // KNOLL_OWNER_EMAIL, --owner-email
-	Plans               bool    // KNOLL_PLANS, --plans on|off
+	Plans               bool    // KNOLL_PLANS, --plans on|off, config plans
 	FreeMembers         int     // KNOLL_FREE_MEMBERS, --free-members
 	FreeNodes           int     // KNOLL_FREE_NODES, --free-nodes
 	FreeDens            int     // KNOLL_FREE_DENS, --free-dens
@@ -159,30 +160,35 @@ func ConfigFromEnv() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg := Defaults(home)
 	if err := Migrate(context.Background(), home); err != nil {
-		return cfg, err
+		return Defaults(home), err
 	}
 	fc, err := ReadFileConfig(home)
 	if err != nil {
-		return cfg, err
+		return Defaults(home), err
 	}
+	return ConfigFor(home, fc, os.Getenv)
+}
+
+// ConfigFor is the Config of a server with the state folder home, the config.json fc and the environment getenv.
+func ConfigFor(home string, fc FileConfig, getenv func(string) string) (Config, error) {
+	cfg := Defaults(home)
 	fc.applyTo(&cfg)
-	if err := applyEnv(&cfg); err != nil {
+	if err := applyEnv(&cfg, getenv); err != nil {
 		return cfg, err
 	}
 	return cfg, cfg.Validate()
 }
 
-func applyEnv(cfg *Config) error {
+func applyEnv(cfg *Config, getenv func(string) string) error {
 	str := func(key string, dst *string) {
-		if v := os.Getenv(key); v != "" {
+		if v := getenv(key); v != "" {
 			*dst = v
 		}
 	}
 	var errs []error
 	boolean := func(key string, dst *bool) {
-		if v := os.Getenv(key); v != "" {
+		if v := getenv(key); v != "" {
 			b, err := ParseBool(v)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", key, err))
@@ -191,7 +197,7 @@ func applyEnv(cfg *Config) error {
 		}
 	}
 	integer := func(key string, dst *int) {
-		if v := os.Getenv(key); v != "" {
+		if v := getenv(key); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %q is not a number", key, v))
@@ -209,7 +215,7 @@ func applyEnv(cfg *Config) error {
 	str("KNOLL_NODE_NAME", &cfg.NodeName)
 	str("KNOLL_METRICS", &cfg.Metrics)
 	integer("KNOLL_METRICS_HISTORY_DAYS", &cfg.MetricsHistoryDays)
-	if v := os.Getenv("KNOLL_PORT_IDLE_TIMEOUT"); v != "" {
+	if v := getenv("KNOLL_PORT_IDLE_TIMEOUT"); v != "" {
 		d, err := ParseIdleTimeout(v)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("KNOLL_PORT_IDLE_TIMEOUT: %w", err))
@@ -230,7 +236,7 @@ func applyEnv(cfg *Config) error {
 	integer("KNOLL_SEAT_MEMBERS", &r.SeatMembers)
 	integer("KNOLL_SEAT_NODES", &r.SeatNodes)
 	integer("KNOLL_SEAT_DENS", &r.SeatDens)
-	if v := os.Getenv("KNOLL_SEAT_PRICE_USD"); v != "" {
+	if v := getenv("KNOLL_SEAT_PRICE_USD"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("KNOLL_SEAT_PRICE_USD: %q is not a number", v))
@@ -243,7 +249,7 @@ func applyEnv(cfg *Config) error {
 	str("KNOLL_STRIPE_PRICE_ID", &r.StripePriceID)
 	str("KNOLL_SMTP_URL", &r.SMTPURL)
 	str("KNOLL_SMTP_FROM", &r.SMTPFrom)
-	if v := os.Getenv("KNOLL_REQUIRE_EMAIL_VERIFICATION"); v != "" {
+	if v := getenv("KNOLL_REQUIRE_EMAIL_VERIFICATION"); v != "" {
 		b, err := ParseBool(v)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("KNOLL_REQUIRE_EMAIL_VERIFICATION: %w", err))
@@ -402,8 +408,10 @@ type FileConfig struct {
 	PublicURL     string       `json:"public_url,omitempty"`
 	RoutesURL     string       `json:"routes_url,omitempty"`
 	RelayPorts    string       `json:"relay_ports,omitempty"`
+	TrustedProxy  string       `json:"trusted_proxy,omitempty"`
 	Signup        string       `json:"signup,omitempty"`
 	OwnerEmail    string       `json:"owner_email,omitempty"`
+	Plans         string       `json:"plans,omitempty"` // "on" or "off" (default)
 	InsecureRelay bool         `json:"insecure_relay,omitempty"`
 	NoRunner      bool         `json:"no_runner,omitempty"`
 	BuiltinEngine string       `json:"builtin_engine,omitempty"` // "off": the runner never touches the built-in engine
@@ -432,13 +440,15 @@ type FileConfig struct {
 	MetricsHistoryDays int    `json:"metrics_history_days,omitempty"`
 }
 
-// fileKeys are the keys FileConfig owns in config.json.
-var fileKeys = []string{
-	"listen", "node_name", "relay_host", "relay_listen", "public_url", "signup", "owner_email",
-	"insecure_relay", "no_runner", "runtime", "onboarded", "notch_view", "notch_max_items", "notch_previews", "install_cli", "links",
-	"image_update_mode", "image_source", "secrets_store", "secrets_passphrase_file", "secrets_versions", "agents_auto_update", "engine_auto_update", "start_at_login",
-	"metrics", "metrics_history_days",
-}
+// fileKeys are the keys FileConfig owns in config.json: the names in its struct tags.
+var fileKeys = func() []string {
+	t := reflect.TypeFor[FileConfig]()
+	keys := make([]string, t.NumField())
+	for i := range keys {
+		keys[i], _, _ = strings.Cut(t.Field(i).Tag.Get("json"), ",")
+	}
+	return keys
+}()
 
 // AgentsAutoUpdateOn is agents_auto_update, default on.
 func (fc FileConfig) AgentsAutoUpdateOn() bool {
@@ -509,8 +519,12 @@ func (fc FileConfig) applyTo(cfg *Config) {
 	set(&cfg.Relay.PublicURL, fc.PublicURL)
 	set(&cfg.Relay.RoutesURL, fc.RoutesURL)
 	set(&cfg.Relay.RelayPorts, fc.RelayPorts)
+	set(&cfg.Relay.TrustedProxy, fc.TrustedProxy)
 	set(&cfg.Relay.Signup, fc.Signup)
 	set(&cfg.Relay.OwnerEmail, fc.OwnerEmail)
+	if fc.Plans != "" {
+		cfg.Relay.Plans = fc.Plans == "on"
+	}
 	set(&cfg.Relay.SecretsStore, fc.SecretsStore)
 	set(&cfg.Relay.SecretsPassphraseFile, fc.SecretsPassphraseFile)
 	if fc.SecretVersions != 0 {
@@ -551,6 +565,9 @@ func decodeFileConfig(home string, raw map[string]json.RawMessage) (FileConfig, 
 	}
 	if err := json.Unmarshal(b, &fc); err != nil {
 		return fc, fmt.Errorf("parse %s: %w", configfile.Path(home), err)
+	}
+	if fc.Plans != "" && fc.Plans != "on" && fc.Plans != "off" {
+		return fc, fmt.Errorf("%s: plans %q: want on or off", configfile.Path(home), fc.Plans)
 	}
 	if err := checkLinkIDs(fc.Links); err != nil {
 		return fc, fmt.Errorf("%s: %w. Correct the file, or restore a copy of it. Knoll keeps all dens", configfile.Path(home), err)

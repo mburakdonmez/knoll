@@ -304,8 +304,8 @@ knoll serve --relay-host \
 - A routes port that is in use stays closed: the relay logs `routes port is not free` and starts the other ports. A relay port that is in use gives an error on the entrance, with a free port.
 - When the hub or the relay address is in use, `knoll serve` stops. The error names the address, and the flag, the environment variable and the `config.json` key that choose another one.
 - `knoll serve` writes the real hub address to `listen` in `config.json` at each start. The CLI and MCP of the same `KNOLL_HOME` read it there, so they find the hub on its new port. `KNOLL_LISTEN` in the environment of a command wins.
-- A relay without an address saves the default as `relay_listen` in `config.json` at its first start. The flag and the environment variable win over the saved address, and Knoll does not copy them to the file.
-- A second Knoll server on the same machine needs its own `--home`. Two servers with one `KNOLL_HOME` share one database.
+- A relay without an address saves the default as `relay_listen` in `config.json` at its first start. The flag and the environment variable win over the saved address. Only `knoll move-server --to app` copies them to the file, because the app gets no flags.
+- A second Knoll server on the same machine needs its own `--home`. A server locks `server.lock` in its `KNOLL_HOME` while it runs. A second server with the same folder waits at most 10 seconds for the first one to end, then it stops with "Another Knoll server uses the folder". Knoll 0.3.3 and older do not know this lock: there, only the port that is in use stops the second server.
 - With `tailscale serve`, give the relay its own HTTPS port when the other service has `443`: `tailscale serve --bg --https=8443 http://127.0.0.1:7790`, and add `:8443` to `--public-url`. Give each routes port HTTPS on its own number, as in [Tailscale-only hosting](#tailscale-only-hosting).
 - The nodes need no open ports: they connect to the relay URL. A node joins with that URL, for example `knoll link add --relay https://relay.example.com:8443 --code ABCD-EFGH`.
 
@@ -443,7 +443,7 @@ Upgrading from a relay of version 0.1: the first start moves `relay.db` to the n
 
 Use the same commands with `all-in-one.yml` or `host-docker.yml`. Make a [backup](#backup) before an upgrade.
 
-Knoll does not update a container itself. On the **Relays** page, the operator sees the new version and these commands. A relay host that runs the `knoll` binary (from `install.sh` or a release archive) updates from the **Relays** page with **Upgrade relay**, or with `knoll relay upgrade`. See [Updates](updates.md#remote-upgrades).
+Knoll does not update a container itself. On the **Relays** page, the operator sees the new version and these commands. A relay host that runs the `knoll` binary (from `install.sh` or a release archive) or the desktop app updates from the **Relays** page with **Upgrade relay**, or with `knoll relay upgrade`. See [Updates](updates.md#remote-upgrades).
 
 ## Secrets
 

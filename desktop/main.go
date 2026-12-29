@@ -29,9 +29,12 @@ import (
 	"github.com/mburakdonmez/knoll/desktop/internal/autostart"
 	"github.com/mburakdonmez/knoll/desktop/internal/clipath"
 	"github.com/mburakdonmez/knoll/desktop/internal/launch"
+	"github.com/mburakdonmez/knoll/desktop/internal/session"
 	"github.com/mburakdonmez/knoll/internal/buildinfo"
+	"github.com/mburakdonmez/knoll/internal/configfile"
 	"github.com/mburakdonmez/knoll/internal/model"
 	"github.com/mburakdonmez/knoll/internal/roothelper"
+	"github.com/mburakdonmez/knoll/internal/server"
 	"github.com/mburakdonmez/knoll/internal/update"
 )
 
@@ -60,13 +63,18 @@ type desktop struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	quitting atomic.Bool
-	status   atomic.Pointer[pageStatus] // shown by the startup page
-	hub      atomic.Pointer[launch.Hub]
-	cli      atomic.Pointer[clipath.Manager]   // nil until the bundled knoll is located
-	login    atomic.Pointer[autostart.Manager] // nil until start, and in a hidden test run
-	started  chan struct{}                     // closed when startup ends, with or without a server
-	refresh  chan struct{}                     // asks statusLoop for an early tick
+	quitting    atomic.Bool
+	asking      atomic.Bool                   // the question before a quit is open
+	sessionEnds atomic.Bool                   // Windows ends the session of the user
+	srv         atomic.Pointer[server.Server] // the server in this process; nil when attached to another one
+	watcher     *launch.Watcher               // starts the app again after a crash; nil when it cannot
+
+	status  atomic.Pointer[pageStatus] // shown by the startup page
+	hub     atomic.Pointer[launch.Hub]
+	cli     atomic.Pointer[clipath.Manager]   // nil until the bundled knoll is located
+	login   atomic.Pointer[autostart.Manager] // nil until start, and in a hidden test run
+	started chan struct{}                     // closed when startup ends, with or without a server
+	refresh chan struct{}                     // asks statusLoop for an early tick
 
 	mu           sync.Mutex
 	stop         func() error // closes the in-process server; nil when attached to another one
@@ -91,8 +99,15 @@ type pageStatus struct {
 const removeCLIFlag = "--remove-cli"
 
 func run() int {
+	if len(os.Args) == 2 && os.Args[1] == "--version" { // the updater asks a new AppImage
+		fmt.Println(buildinfo.VersionLine())
+		return 0
+	}
 	if len(os.Args) == 2 && os.Args[1] == removeCLIFlag {
 		return removeCLI()
+	}
+	if len(os.Args) == 2 && os.Args[1] == launch.WatchFlag {
+		return runWatcher()
 	}
 	cfg, cfgErr := loadConfig()
 	home := cfg.Home
@@ -116,6 +131,12 @@ func run() int {
 			slog.Warn("the previous version still runs", "pid", pid)
 		}
 	}
+	// While the app is open, `knoll move-server` moves no server into it.
+	if unlock, err := configfile.TryLock(server.DesktopLockPath(home)); err != nil {
+		slog.Warn("cannot lock the state folder for the app", "err", err)
+	} else {
+		defer unlock()
+	}
 	// os.Args keeps the flag: the single-instance handoff sends it to a running copy.
 	background := autostart.HasBackgroundFlag(os.Args[1:])
 	slog.Info("knoll desktop starting", "version", buildinfo.Version, "home", home, "os", runtime.GOOS, "arch", runtime.GOARCH, "background", background)
@@ -127,6 +148,7 @@ func run() int {
 		label:      os.Getenv("KNOLL_DESKTOP_LABEL"),
 		hidden:     os.Getenv("KNOLL_DESKTOP_TEST_HIDDEN") == "1",
 		background: background,
+		watcher:    newWatcher(),
 	}
 	policy := application.ActivationPolicyRegular
 	if d.hidden {
@@ -157,6 +179,7 @@ func run() int {
 		Windows: application.WindowsOptions{
 			DisableQuitOnLastWindowClosed: true,
 			WebviewUserDataPath:           filepath.Join(home, "webview"),
+			WndProcInterceptor:            d.windowsMessage,
 		},
 		Linux: application.LinuxOptions{ProgramName: "knoll-desktop", ApplicationID: appID},
 		SingleInstance: &application.SingleInstanceOptions{
@@ -169,7 +192,7 @@ func run() int {
 				}
 			},
 		},
-		ShouldQuit: func() bool { d.quitting.Store(true); return true },
+		ShouldQuit: func() bool { return d.mayQuit(d.sessionEnds.Load() || session.Ends()) },
 		OnShutdown: d.shutdown,
 		// Own handler: the default one cannot quit while a dialog sheet is open.
 		DisableDefaultSignalHandler: true,
@@ -200,15 +223,16 @@ func run() int {
 	})
 	// macOS and Windows keep running in the tray when the window closes. Linux
 	// quits, because not every Linux desktop shows tray icons.
-	if runtime.GOOS != "linux" {
-		d.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-			if d.quitting.Load() {
-				return
-			}
+	d.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		switch {
+		case d.quitting.Load():
+		case runtime.GOOS != "linux":
 			e.Cancel()
 			d.window.Hide()
-		})
-	}
+		case !d.mayQuit(false):
+			e.Cancel()
+		}
+	})
 	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.showWindow() })
 	d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go d.start(cfg, cfgErr)
@@ -306,7 +330,11 @@ func (d *desktop) fillMenu(st launch.Status) {
 			slog.Warn("cannot open logs folder", "err", err)
 		}
 	})
-	m.Add("Quit Knoll").OnClick(func(*application.Context) { d.quit() })
+	m.Add("Quit Knoll").OnClick(func(*application.Context) {
+		if d.mayQuit(false) {
+			d.quit()
+		}
+	})
 	m.Update()
 }
 
@@ -383,10 +411,50 @@ func (d *desktop) showWindow() {
 	d.window.Focus()
 }
 
+// windowsMessage sees each message of Windows. WM_ENDSESSION comes at a logout, restart or shutdown, before the toolkit quits.
+func (d *desktop) windowsMessage(_ uintptr, msg uint32, _, _ uintptr) (uintptr, bool) {
+	const wmEndSession = 0x0016
+	if msg == wmEndSession {
+		d.sessionEnds.Store(true)
+	}
+	return 0, false
+}
+
+// mayQuit reports whether the app quits now. When the user must decide first, it opens the question and returns at once.
+func (d *desktop) mayQuit(sessionEnds bool) bool {
+	q := launch.Quit{RelayHere: d.hostsRelay(), Decided: d.quitting.Load(), SessionEnds: sessionEnds, Hidden: d.hidden}
+	if q.Ask() {
+		go d.askQuit()
+		return false
+	}
+	d.quitting.Store(true)
+	return true
+}
+
+// askQuit asks before the relay stops. Cancel is the button of Escape.
+func (d *desktop) askQuit() {
+	d.showWindow()
+	if !d.asking.CompareAndSwap(false, true) {
+		return
+	}
+	title, msg := d.labelled(launch.QuitTitle, launch.QuitMessage)
+	dlg := d.app.Dialog.Question().SetTitle(title).SetMessage(msg).AttachToWindow(d.window)
+	dlg.AddButton("Quit").OnClick(func() {
+		d.asking.Store(false)
+		slog.Info("the user quits the app and its relay")
+		go d.quit()
+	})
+	cancel := dlg.AddButton("Cancel").SetAsCancel().OnClick(func() { d.asking.Store(false) })
+	if runtime.GOOS != "darwin" { // on macOS, the default button loses the Escape key
+		cancel.SetAsDefault()
+	}
+	dlg.Show()
+}
+
 // quitGrace is how long quit waits for the toolkit before it exits on its own.
 const quitGrace = 3 * time.Second
 
-// quit asks the toolkit to quit. AppKit ignores that while a dialog sheet is
+// quit makes the toolkit quit, without a question. AppKit ignores that while a dialog sheet is
 // open, so after quitGrace the app stops the server and exits by itself.
 func (d *desktop) quit() {
 	d.quitting.Store(true)
@@ -426,8 +494,21 @@ func (d *desktop) start(cfg config, cfgErr error) {
 		slog.Warn("updates are off: cannot find this app", "err", err)
 	}
 	slog.Info("update method", "method", plan.Method, "kind", plan.Kind, "target", plan.Target, "detail", plan.Detail)
+	service, waited := d.waitForService(cfg)
+	if d.ctx.Err() != nil {
+		return // the app quits
+	}
+	if waited && service == nil { // config.json can be a new one, and the wait compared only that file with the service
+		for _, k := range launch.OptionVars(os.Environ()) {
+			os.Unsetenv(k)
+		}
+		if cfg, cfgErr = loadConfig(); cfgErr != nil {
+			d.fail("Knoll cannot read its configuration", cfgErr)
+			return
+		}
+	}
 	cfg.AgentCommand = d.agentCommand
-	hub, stop, err := startServer(d.ctx, cfg, launch.WindowHandlers{
+	hub, srv, err := startServer(d.ctx, cfg, service, launch.WindowHandlers{
 		CLI:               d.cliHandler(),
 		StartAtLogin:      d.loginHandler(),
 		OpenLoginItems:    d.openLoginItemsHandler(),
@@ -436,21 +517,28 @@ func (d *desktop) start(cfg config, cfgErr error) {
 		ScreenWindow:      d.screenWindowHandler(),
 		CloseScreenWindow: d.closeScreenWindowHandler(),
 		Clipboard:         d.clipboardHandler(),
+		Quit:              d.quitHandler(),
 	}, &update.Config{Plan: plan, Desktop: true, Args: relaunchArgs(), Quit: d.quit, UpdaterExe: clipath.Bundled()}, d.wake, d.hubStuck)
 	if err != nil {
+		if d.ctx.Err() != nil {
+			return // the app quits: fail would wait for the main thread, which waits for this function
+		}
 		d.fail("Knoll cannot start its server", err)
 		return
 	}
 	d.mu.Lock()
-	if d.closed {
+	if d.closed || d.ctx.Err() != nil { // the app quits: SetURL would wait for the main thread
 		d.mu.Unlock()
-		if stop != nil {
-			stop()
+		if srv != nil {
+			srv.Quit()
 		}
 		return
 	}
-	d.stop = stop
+	if srv != nil {
+		d.stop = srv.Quit // it also installs a downloaded update
+	}
 	d.mu.Unlock()
+	d.srv.Store(srv)
 	d.hub.Store(hub)
 
 	slog.Info("opening UI", "url", hub.Base())
@@ -492,6 +580,19 @@ func (d *desktop) labelled(title, msg string) (string, string) {
 	return d.label, d.label + "\n\n" + title + "\n\n" + msg
 }
 
+// showStatus shows st in the tray menu and its tooltip.
+func (d *desktop) showStatus(st launch.Status) {
+	if d.tray == nil {
+		return
+	}
+	d.fillMenu(st)
+	tip := d.name()
+	if st.Relay != "" {
+		tip += "\n" + st.Relay
+	}
+	d.tray.SetTooltip(tip + "\n" + st.Engine)
+}
+
 // statusLoop refreshes the tray lines, the notch view and the knoll command
 // every 5 s, and at once after a settings change (notch_view, install_cli).
 func (d *desktop) statusLoop(hub *launch.Hub) {
@@ -500,6 +601,7 @@ func (d *desktop) statusLoop(hub *launch.Hub) {
 	var last launch.Status
 	first := true
 	for {
+		d.syncWatcher()
 		ctx, cancel := context.WithTimeout(d.ctx, 5*time.Second)
 		snap, err := hub.Snapshot(ctx)
 		cancel()
@@ -518,13 +620,8 @@ func (d *desktop) statusLoop(hub *launch.Hub) {
 			d.syncCLI(snap.Settings.InstallCLI)
 			d.syncLogin(snap.Settings.StartAtLogin)
 		}
-		if (first || !st.Equal(last)) && d.tray != nil {
-			d.fillMenu(st)
-			tip := d.name()
-			if st.Relay != "" {
-				tip += "\n" + st.Relay
-			}
-			d.tray.SetTooltip(tip + "\n" + st.Engine)
+		if first || !st.Equal(last) {
+			d.showStatus(st)
 			last, first = st, false
 		}
 		select {
@@ -625,6 +722,9 @@ func (d *desktop) shutdown() { d.shutdownOnce.Do(d.stopServer) }
 
 func (d *desktop) stopServer() {
 	d.quitting.Store(true)
+	if d.watcher != nil {
+		d.watcher.End()
+	}
 	d.cancel()
 	select {
 	case <-d.started:

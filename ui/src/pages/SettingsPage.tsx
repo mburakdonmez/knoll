@@ -134,9 +134,62 @@ function RelayHostCard({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
           Relay listener: <code>{s.relay_listen}</code>. Open it in a browser to create the first account.
         </p>
       )}
+      {on && s.in_app && <p className="muted small">While it runs a relay, Knoll starts again after a crash.</p>}
       <RelaySetupCode settings={s} />
       <ErrorNote error={save.error} />
+      {s.relay_host && s.public_url !== undefined && <RelayOptionsForm s={s} onSaved={onSaved} />}
     </Section>
+  )
+}
+
+const RELAY_OPTIONS = [
+  { key: 'relay_listen', label: 'Listener', example: '127.0.0.1:7780', hint: 'The address and port of the relay on this machine. 0.0.0.0:7780 lets other machines connect.' },
+  { key: 'public_url', label: 'Public URL', example: 'https://relay.example.com', hint: 'The address that people and nodes use. Links in invites have it.' },
+  { key: 'trusted_proxy', label: 'Trusted proxy', example: '127.0.0.1', hint: 'The IP addresses of your reverse proxy, separated by commas. Leave it empty without a proxy.' },
+  { key: 'routes_url', label: 'Routes URL', example: 'https://*.apps.example.com', hint: 'The address of the routes of dens. A value that the operator set on the relay wins.' },
+] as const
+
+type RelayOptions = Partial<Record<(typeof RELAY_OPTIONS)[number]['key'], string>>
+
+function RelayOptionsForm({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => void }) {
+  const { client } = useApp()
+  const [edit, setEdit] = useState<RelayOptions>({})
+  const save = useSave((next) => {
+    setEdit({})
+    onSaved(next)
+  })
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    void save.run(async () => client.saveSettings({ ...(await client.settings()), ...edit }))
+  }
+  return (
+    <form className="stack" aria-label="Relay options" onSubmit={submit}>
+      {RELAY_OPTIONS.map((o) => (
+        <label className="field" key={o.key}>
+          <span className="label">{o.label}</span>
+          <input
+            value={edit[o.key] ?? s[o.key] ?? ''}
+            placeholder={o.example}
+            required={o.key === 'relay_listen'}
+            spellCheck={false}
+            autoCapitalize="off"
+            onChange={(e) => {
+              const value = e.target.value
+              setEdit((cur) => ({ ...cur, [o.key]: value }))
+            }}
+          />
+          <span className="muted small">{o.hint}</span>
+        </label>
+      ))}
+      <p className="muted small">Save starts the relay again. Nodes and people connect again after some seconds.</p>
+      <ErrorNote error={save.error} />
+      <div className="actions start">
+        <button type="submit" className="btn primary" disabled={save.busy}>
+          {save.busy ? 'Saving…' : 'Save'}
+        </button>
+        {save.saved && <span className="ok-text small" role="status">Saved.</span>}
+      </div>
+    </form>
   )
 }
 

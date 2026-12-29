@@ -22,7 +22,7 @@ func main() {
 	}
 	switch args := strings.Join(os.Args[1:], " "); args {
 	case "--version":
-		fmt.Println("knoll version " + buildinfo.Version)
+		fmt.Println(buildinfo.VersionLine())
 	case "update run --protocol":
 		if hangs != "" {
 			os.WriteFile(hangs, nil, 0o600)

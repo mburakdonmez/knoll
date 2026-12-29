@@ -32,6 +32,38 @@ Set `--public-url` (or `KNOLL_PUBLIC_URL`) to the address that people use. Knoll
 
 Behind a reverse proxy, set `--trusted-proxy` (or `KNOLL_TRUSTED_PROXY`) to the address of the proxy, for example `127.0.0.1`. You can give IP addresses and CIDRs, separated by commas. The relay reads `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` only from these addresses. Without it, the relay ignores these headers: rate limits, IP allowlists and the activity log then see the address of the proxy.
 
+### Run the relay in the desktop app
+
+On a Mac, the desktop app can do the job of the launchd service of `install.sh --service`: one app with a tray icon that starts at login. The app uses the same `~/.knoll`, so the relay, the users, the nodes, the dens and the secrets stay the same.
+
+Before you start:
+
+- Install Knoll.app with the version of the service. **Settings**, **Updates** of the app and `knoll --version` show the versions.
+- Log in to the desktop of the Mac as the user of the service.
+
+Then move the server:
+
+1. Quit Knoll if it is open: menu bar icon, **Quit Knoll**.
+2. Run `knoll move-server --to app`. The command shows its question one time. The relay and the node are away for some seconds, and running jobs stop.
+3. When the command says that macOS waits for your permission, allow Knoll in **System Settings**, **General**, **Login Items**.
+4. Check the result: `knoll node ls` shows the nodes online, `knoll admin secrets status` shows the health `ok`, and **Settings**, **Start at login** is on.
+
+What the command does:
+
+- It writes the flags and variables of the service into `config.json` (see [Options in config.json](#options-in-configjson)) and turns **Start at login** on. When an option has no key, for example `--smtp-url`, the command names it and changes nothing.
+- It renames the file of the service, `~/Library/LaunchAgents/com.mburakdonmez.knoll.serve.plist`, to `….plist.off`, and stops the service.
+- It opens the app and waits until the server and the relay answer. When this fails, it starts the service again.
+
+While the service is installed, the app waits for it and uses its server. When launchd does not have the service, the app runs the server itself only when `config.json` has the options of the service. Else the window names the options and tells how to start the service. When you remove the service, quit Knoll and open it again: an open app does not start a server in its place. The log of the service is `~/Library/Logs/Knoll/serve.log`.
+
+The way back is `knoll move-server --to service`. It needs the `.plist.off` file, and a `knoll` with the version of the app. When the `knoll` of the service is older, run `knoll update --version <version>` with the version of the app. For a `knoll` from Homebrew, run `brew upgrade knoll`. When it is newer, update the app. The separate `knoll` of `install.sh` stays on the disk after the move, and it does not update with the app. An older version cannot open the `relay.db` of a newer one.
+
+When you run `knoll move-server --to app` again and the service is off, the options of the service replace the ones in `config.json`. The command names the ones that differ before its question.
+
+The options of the service win again after the way back. The command names the ones that you changed in the app. The keys stay in `config.json`.
+
+The relay operator updates the app with **Upgrade relay** on the **Relays** page, or with `knoll relay upgrade`. The app asks before you quit it, and it starts again after a crash. See [Desktop app](desktop-app.md#run-a-relay-in-the-app).
+
 ### The first account: the owner setup code
 
 A new relay has no owner. The account that becomes the relay operator needs the **owner setup code**. This stops a stranger who reaches the relay first from taking it.
@@ -65,6 +97,33 @@ Important options of a relay:
 | `--secrets-versions` | `10` | The versions that the relay keeps for each secret |
 
 The [CLI reference](cli.md) and `knoll serve --help` list all flags.
+
+### Options in config.json
+
+The desktop app gets no flags. It reads the options from `config.json` in `$KNOLL_HOME` (default `~/.knoll`). `knoll serve` reads the same keys. A flag wins over the environment variable, which wins over the key.
+
+| Flag | Environment | Key | Value of the key |
+|---|---|---|---|
+| `--relay-host` | `KNOLL_RELAY_HOST` | `relay_host` | `true` or `false` |
+| `--listen` | `KNOLL_LISTEN` | `listen` | text |
+| `--relay-listen` | `KNOLL_RELAY_LISTEN` | `relay_listen` | text |
+| `--public-url` | `KNOLL_PUBLIC_URL` | `public_url` | text |
+| `--trusted-proxy` | `KNOLL_TRUSTED_PROXY` | `trusted_proxy` | text |
+| `--routes-url` | `KNOLL_ROUTES_URL` | `routes_url` | text |
+| `--relay-ports` | `KNOLL_RELAY_PORTS` | `relay_ports` | text |
+| `--signup` | `KNOLL_SIGNUP` | `signup` | `"open"`, `"invite"` or `"closed"` |
+| `--owner-email` | `KNOLL_OWNER_EMAIL` | `owner_email` | text |
+| `--plans` | `KNOLL_PLANS` | `plans` | `"on"` or `"off"` |
+| `--builtin-engine` | `KNOLL_BUILTIN_ENGINE` | `builtin_engine` | `"on"` or `"off"` |
+| `--no-runner` | `KNOLL_NO_RUNNER` | `no_runner` | `true` or `false` |
+| `--insecure-relay` | `KNOLL_INSECURE_RELAY` | `insecure_relay` | `true` or `false` |
+| `--secrets-store` | `KNOLL_SECRETS_STORE` | `secrets_store` | text |
+| `--secrets-passphrase-file` | `KNOLL_SECRETS_PASSPHRASE_FILE` | `secrets_passphrase_file` | text |
+| `--secrets-versions` | `KNOLL_SECRETS_VERSIONS` | `secrets_versions` | number |
+
+These options have a key too: `--node-name` (`node_name`), `--runtime` (`runtime`), `--metrics` (`metrics`) and `--metrics-history-days` (`metrics_history_days`). The rest, for example SMTP, the plan limits and Stripe, has no key.
+
+While the relay is on, **Settings**, **Host a relay** changes the listener, the public URL, the trusted proxy and the routes URL. **Save** starts the relay again, and nodes and people connect again after some seconds. It does not write the value of a flag or a variable that you did not change. For the other keys, quit Knoll, change the file, and start Knoll again.
 
 ## How a node joins a team
 

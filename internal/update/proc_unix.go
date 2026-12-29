@@ -21,7 +21,7 @@ func StartDetached(l Launch) (pid int, err error) {
 	args := append([]string{"-c", `"$0" "$@" </dev/null >/dev/null 2>&1 & echo $!`, l.Path}, l.Args...)
 	cmd := exec.Command("/bin/sh", args...)
 	cmd.Env = l.Env
-	cmd.SysProcAttr = detachAttr()
+	cmd.SysProcAttr = DetachAttr()
 	out, err := cmd.Output()
 	if err != nil {
 		return 0, err
@@ -30,7 +30,8 @@ func StartDetached(l Launch) (pid int, err error) {
 	return pid, nil
 }
 
-func detachAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }
+// DetachAttr is for a child that must not end with this process: its own session.
+func DetachAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }
 
 // hideConsole: only Windows opens a console for a child.
 func hideConsole(*exec.Cmd) {}

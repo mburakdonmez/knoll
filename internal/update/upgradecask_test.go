@@ -214,3 +214,86 @@ func TestUpgradeCaskFromRemote(t *testing.T) {
 		t.Fatalf("steps %v, want %v", ids, want)
 	}
 }
+
+// The relay operator upgrades a relay that runs in the desktop app: the updater starts, and then the app quits. The
+// updater starts the app again.
+func TestRelayOperatorUpgradesTheApp(t *testing.T) {
+	app := filepath.Join(t.TempDir(), "Knoll.app")
+	cask := casePlan(caskPrefix(t, false), testTap)
+	cask.Target = app
+	macApp := Plan{Method: model.UpdateMethodSelf, Kind: KindMacApp, Target: app, GOOS: "darwin", GOARCH: "arm64"}
+	knoll := filepath.Join(t.TempDir(), "knoll")
+	if err := os.WriteFile(knoll, []byte("the bundled knoll"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, plan := range []Plan{macApp, cask} {
+		t.Run(string(plan.Kind), func(t *testing.T) {
+			home, repo, q := t.TempDir(), newFakeRepo(t), jobs.New("n1")
+			defer q.Close()
+			repo.add(&fakeRelease{tag: "v0.2.91", files: map[string][]byte{plan.Asset(Version{Minor: 2, Patch: 91}): []byte("the app")}})
+			quit, started := make(chan struct{}, 2), make(chan string, 2)
+			m := New(Config{
+				Home: home, Version: "v0.2.90", Plan: plan, Desktop: true, Jobs: q, FirstCheck: time.Hour, UpdaterExe: knoll,
+				RelayHost: func() bool { return true }, Quit: func() { quit <- struct{}{} },
+				Environ: []string{"PATH=/usr/bin"}, GUILogin: func() bool { return true },
+				NewSource: func(Settings) *Source { return repo.source() },
+				StartUpdater: func(_, id string) error {
+					f, err := ReadRun(home, id)
+					if err != nil {
+						return err
+					}
+					f.UpdaterPID = os.Getpid()
+					started <- id
+					return WriteRun(home, f)
+				},
+			})
+			defer m.Close()
+			// The download is there already: the tests of Stage and of brew cover it.
+			v := Version{Minor: 2, Patch: 91}
+			m.mu.Lock()
+			m.rel, m.state = &Release{Version: v}, model.UpdateReady
+			if plan.Kind == KindBrewCask {
+				m.verified = true
+			} else {
+				m.staged = &Staged{Plan: plan, Version: v, item: filepath.Join(home, "staged", "Knoll.app")}
+			}
+			m.mu.Unlock()
+
+			if _, err := m.Upgrade(context.Background(), Request{By: ByLocal}); err == nil {
+				t.Fatal("Update now upgrades a relay host")
+			}
+			res, err := m.Upgrade(context.Background(), Request{By: ByRelay})
+			if err != nil || res.Job == nil {
+				t.Fatalf("upgrade = %+v, %v", res, err)
+			}
+			select {
+			case <-quit:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("the app does not quit: %+v", m.Status())
+			}
+			f, err := ReadRun(home, <-started)
+			if err != nil || f.Request.Start != StartApp || !f.Request.Relaunch || f.Request.Launch == nil ||
+				f.Request.Launch.Path != "/usr/bin/open" || !slices.Equal(f.Request.Launch.Args, []string{app}) {
+				t.Fatalf("request %+v, %v", f, err)
+			}
+			if len(quit) != 0 || len(started) != 0 {
+				t.Fatal("the app quits or the updater starts a second time")
+			}
+		})
+	}
+}
+
+// Update now refuses on a relay host, so the status names the relay operator for each method that installs.
+func TestRelayHostDetail(t *testing.T) {
+	for method, want := range map[string]bool{
+		model.UpdateMethodSelf: true, model.UpdateMethodService: true, model.UpdateMethodHomebrew: true, model.UpdateMethodDeb: true,
+		model.UpdateMethodImage: false, model.UpdateMethodNone: false,
+	} {
+		m := New(Config{Home: t.TempDir(), Version: "v0.2.90", Plan: Plan{Method: method, Detail: "how it installs"},
+			RelayHost: func() bool { return true }})
+		if got := m.Status().Detail; (got == RelayHostDetail) != want {
+			t.Errorf("%s: detail %q", method, got)
+		}
+		m.Close()
+	}
+}

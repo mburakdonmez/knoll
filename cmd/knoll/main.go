@@ -23,6 +23,8 @@ var rootCmd = &cobra.Command{
 	SilenceErrors: true,
 }
 
+func init() { rootCmd.SetVersionTemplate(buildinfo.VersionLine() + "\n") }
+
 // printError prints the error that ends the process.
 func printError(w io.Writer, err error) { sayln(w, "knoll:", err) }
 

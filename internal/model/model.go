@@ -829,6 +829,10 @@ type Settings struct {
 	NodeName    string `json:"node_name"`
 	RelayHost   *bool  `json:"relay_host,omitempty"` // this process also runs a relay
 	RelayListen string `json:"relay_listen,omitempty"`
+	// PublicURL, RoutesURL and TrustedProxy are options of the relay in this process. PUT "" clears one. Not in Knoll 0.3.3 and older.
+	PublicURL    *string `json:"public_url,omitempty"`
+	RoutesURL    *string `json:"routes_url,omitempty"`
+	TrustedProxy *string `json:"trusted_proxy,omitempty"`
 	// RelaySetupCode is read only: the owner setup code of the relay of this process while it has no owner.
 	RelaySetupCode string     `json:"relay_setup_code,omitempty"`
 	Links          []NodeLink `json:"links"` // read only here: use /api/v1/links
@@ -856,6 +860,8 @@ type Settings struct {
 	// StartAtLogin makes the desktop app start, in the background, when the user logs in (default off).
 	// Only the desktop app applies it: GET /api/v1/desktop/start-at-login shows the result.
 	StartAtLogin *bool `json:"start_at_login,omitempty"`
+	// InApp is read only: the server runs in the desktop app.
+	InApp bool `json:"in_app,omitempty"`
 }
 
 // Range and default of Settings.NotchMaxItems.
