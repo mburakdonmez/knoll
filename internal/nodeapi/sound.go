@@ -121,6 +121,40 @@ func (s *sound) accept(w http.ResponseWriter, req *http.Request) (c *websocket.C
 	return c, id, codec
 }
 
+// soundReader has the end of the goroutine that reads the messages of a client. A close waits for the answer of the client,
+// and a client that is gone gives none for a long time. So the den must be free before each close.
+type soundReader struct {
+	c          *websocket.Conn
+	ctx, good  context.Context // ctx ends with the reader, and good also with a refused message
+	stop, free context.CancelFunc
+	closed     chan struct{}
+}
+
+func newSoundReader(ctx context.Context, c *websocket.Conn) *soundReader {
+	r := &soundReader{c: c, closed: make(chan struct{})}
+	r.ctx, r.stop = context.WithCancel(ctx)
+	r.good, r.free = context.WithCancel(r.ctx)
+	return r
+}
+
+// refuse closes the connection after a wrong message. The handler frees the den at the same time.
+func (r *soundReader) refuse(why string) {
+	r.free()
+	r.c.Close(websocket.StatusPolicyViolation, why)
+}
+
+// done is the end of the goroutine.
+func (r *soundReader) done() {
+	r.stop()
+	close(r.closed)
+}
+
+// end is the end of the handler. It waits for the goroutine, so that the client gets the close code.
+func (r *soundReader) end() {
+	r.stop()
+	<-r.closed
+}
+
 // opened reports whether the helper of c runs. If not, it closes c with the reason.
 func (s *sound) opened(ctx context.Context, c *websocket.Conn, id string, conn runner.PortConn, err error) bool {
 	switch {
@@ -166,27 +200,28 @@ func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(ackSize)
-	ctx, cancel := context.WithCancel(req.Context())
-	defer cancel()
+	in := newSoundReader(req.Context(), c)
+	defer in.end()
+	ctx := in.ctx
 	var win soundWindow
 	var lastAck atomic.Int64
 	go func() {
-		defer cancel()
+		defer in.done()
 		for {
 			typ, data, err := c.Read(ctx)
 			if err != nil {
 				return
 			}
 			if typ != websocket.MessageBinary || len(data) != ackSize || data[0] != soundAck || !win.ack(binary.BigEndian.Uint32(data[1:])) {
-				c.Close(websocket.StatusPolicyViolation, "this connection takes only acks")
+				in.refuse("this connection takes only acks")
 				return
 			}
 			lastAck.Store(time.Now().UnixNano())
 		}
 	}()
 
-	conn, codec, err := s.r.OpenSpeaker(ctx, id, codec)
-	if !s.opened(ctx, c, id, conn, err) {
+	conn, codec, err := s.r.OpenSpeaker(in.good, id, codec)
+	if !s.opened(in.good, c, id, conn, err) {
 		return
 	}
 	defer conn.Close()
@@ -195,7 +230,11 @@ func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
 	}
 	var sent int64
 	end := s.openSpeaker(id, activity.CallerFrom(req.Context()), codec)
-	defer func() { end(sent) }()
+	free := sync.OnceFunc(func() {
+		conn.Close()
+		end(sent)
+	})
+	defer free()
 	lastAck.Store(time.Now().UnixNano())
 
 	// The queue has room for each frame without an ack, and for some heartbeats. So the reader never waits for the
@@ -214,12 +253,14 @@ func (s *sound) speaker(w http.ResponseWriter, req *http.Request) {
 				return // the client is gone, for example a suspended laptop
 			}
 		case err := <-den:
-			if conn.Reason() == "" && ctx.Err() == nil && !errors.Is(err, io.EOF) {
+			reason := conn.Reason()
+			if reason == "" && in.good.Err() == nil && !errors.Is(err, io.EOF) {
 				s.log.Warn("den sound ended", "den", id, "err", err)
 			}
-			s.ended(ctx, c, id, conn.Reason())
+			free()
+			s.ended(ctx, c, id, reason)
 			return
-		case <-ctx.Done():
+		case <-in.good.Done():
 			return
 		}
 	}
@@ -236,25 +277,26 @@ func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(audioHead + maxOpusFrame)
-	ctx, cancel := context.WithCancel(req.Context())
-	defer cancel()
+	in := newSoundReader(req.Context(), c)
+	defer in.end()
+	ctx := in.ctx
 	started, frames := make(chan string, 1), make(chan []byte)
 	go func() {
-		defer cancel()
-		in := voice{pace: soundPace{rate: voiceRate, burst: voiceBurst}}
+		defer in.done()
+		v := voice{pace: soundPace{rate: voiceRate, burst: voiceBurst}}
 		for {
 			typ, msg, err := c.Read(ctx)
 			if err != nil {
 				return
 			}
-			if in.codec == "" {
+			if v.codec == "" {
 				select {
-				case in.codec = <-started:
+				case v.codec = <-started:
 				default:
 				}
 			}
-			if typ != websocket.MessageBinary || !in.check(msg, time.Now()) {
-				c.Close(websocket.StatusPolicyViolation, "this connection takes only the sound of a microphone, in real time")
+			if typ != websocket.MessageBinary || !v.check(msg, time.Now()) {
+				in.refuse("this connection takes only the sound of a microphone, in real time")
 				return
 			}
 			select {
@@ -265,8 +307,8 @@ func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 		}
 	}()
 
-	conn, codec, err := s.r.OpenMicrophone(ctx, id, codec)
-	if !s.opened(ctx, c, id, conn, err) {
+	conn, codec, err := s.r.OpenMicrophone(in.good, id, codec)
+	if !s.opened(in.good, c, id, conn, err) {
 		return
 	}
 	defer conn.Close()
@@ -276,7 +318,11 @@ func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 	}
 	var got int64
 	end := s.openMicrophone(id, activity.CallerFrom(req.Context()), codec)
-	defer func() { end(got) }()
+	free := sync.OnceFunc(func() {
+		conn.Close()
+		end(got)
+	})
+	defer free()
 	heard := time.Now()
 
 	var win soundWindow
@@ -284,10 +330,12 @@ func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 	den := make(chan error, 1)
 	go func() { den <- s.read(conn, "", &win, beats, acks) }() // no codec: the helper sends no sound
 	stop := func(err error) {
-		if conn.Reason() == "" && ctx.Err() == nil && !errors.Is(err, io.EOF) {
+		reason := conn.Reason()
+		if reason == "" && in.good.Err() == nil && !errors.Is(err, io.EOF) {
 			s.log.Warn("den microphone ended", "den", id, "err", err)
 		}
-		s.ended(ctx, c, id, conn.Reason())
+		free()
+		s.ended(ctx, c, id, reason)
 	}
 	for {
 		select {
@@ -324,7 +372,7 @@ func (s *sound) microphone(w http.ResponseWriter, req *http.Request) {
 		case err := <-den:
 			stop(err)
 			return
-		case <-ctx.Done():
+		case <-in.good.Done():
 			return
 		}
 	}

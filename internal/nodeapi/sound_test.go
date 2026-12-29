@@ -747,6 +747,35 @@ func TestMicrophoneEndsWithoutSound(t *testing.T) {
 	}
 }
 
+// A client can leave the close of the node without an answer, for example a computer that sleeps. Its place in the den
+// must be free then, and the activity log must say that it ended.
+func TestSoundEndsWithoutAnAnswerToTheClose(t *testing.T) {
+	for _, way := range []string{"speaker", "microphone"} {
+		for name, end := range map[string]func(*websocket.Conn, *fakeSpeaker){
+			"the sound server ends":     func(_ *websocket.Conn, conn *fakeSpeaker) { conn.den.Close() },
+			"the client sends nonsense": func(c *websocket.Conn, _ *fakeSpeaker) { c.Write(t.Context(), websocket.MessageText, []byte("x")) },
+		} {
+			t.Run(way+", "+name, func(t *testing.T) {
+				f := &fakeSound{}
+				c, conn, _ := f.started(t, f.dial(t, way, "opus", slow))
+				<-f.events // open
+				end(c, conn)
+				soon := time.After(3 * time.Second) // the WebSocket library waits 5 s for the answer
+				select {
+				case <-conn.done:
+				case <-soon:
+					t.Fatal("the place in the den is not free")
+				}
+				select {
+				case <-f.events:
+				case <-soon:
+					t.Fatal("the activity log has no end")
+				}
+			})
+		}
+	}
+}
+
 func TestSoundRefusals(t *testing.T) {
 	f := &fakeSound{}
 	s := &sound{r: f, fail: func(w http.ResponseWriter, _ *http.Request, err error) { w.WriteHeader(Status(runner.Code(err))) }}
