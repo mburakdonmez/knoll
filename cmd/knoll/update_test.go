@@ -442,7 +442,7 @@ func TestWaitRelayEnds(t *testing.T) {
 			defer srv.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			got, err := waitRelay(ctx, apiclient.New(srv.URL, "tok"), "0.3.3", io.Discard)
+			got, err := waitRelay(ctx, apiclient.New(srv.URL, "tok"), "", "0.3.3", io.Discard)
 			if tt.want == "" && (err != nil || got != "0.3.3") || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) || ctx.Err() != nil {
 				t.Fatalf("%q, %v", got, err)
 			}

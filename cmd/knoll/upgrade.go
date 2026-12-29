@@ -147,8 +147,17 @@ cancels that clone.`,
 	return cmd
 }
 
-// waitUpgrade follows the upgrade job, then waits until the node answers
-// with version target. The node is offline while it restarts.
+// upgradeError is the error of an upgrade that ended in state, "failed" or "canceled". The updater says itself that the
+// update failed, and which version runs.
+func upgradeError(state, why string) error {
+	if strings.HasPrefix(why, "Update failed") {
+		return errors.New(why)
+	}
+	return fmt.Errorf("upgrade %s: %s", state, dash(why))
+}
+
+// waitUpgrade follows the upgrade job until the node answers with version target, or until the job failed. The node is
+// offline while it restarts. After that, it shows the job again with its result, also when its old version is back.
 func waitUpgrade(ctx context.Context, c *apiclient.Client, ref string, job *model.Job, target string, log io.Writer) (*model.NodeInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
@@ -159,40 +168,56 @@ func waitUpgrade(ctx context.Context, c *apiclient.Client, ref string, job *mode
 			last = s
 		}
 	}
-	jobDone := job == nil
+	id := ""
+	if job != nil {
+		id = job.ID
+	}
+	done := id == ""
 	for {
-		if !jobDone {
+		running := false
+		var canceled error
+		if !done {
 			js, err := c.Jobs(ctx, ref)
-			got, missing := apiclient.PickJobs(js, []string{job.ID})
-			switch {
-			case err != nil || missing != "":
-				jobDone = true // the node restarts
-			case got[0].State == model.JobFailed || got[0].State == model.JobCanceled:
-				return nil, fmt.Errorf("upgrade %s: %s", got[0].State, dash(got[0].Error))
-			case got[0].State == model.JobDone:
-				jobDone = true
-				say("Installed. The node restarts")
-			case got[0].Progress != nil:
-				say(fmt.Sprintf("%s %.0f%%", got[0].Progress.Step, got[0].Progress.Percent))
+			// No answer or no job is not the end of the job: the node restarts, or the connection broke.
+			if got, missing := apiclient.PickJobs(js, []string{id}); err == nil && missing == "" {
+				switch j := got[0]; j.State {
+				case model.JobFailed:
+					return nil, upgradeError(j.State, j.Error)
+				case model.JobCanceled: // by a user, or because the node restarts: only the node knows
+					canceled = upgradeError(j.State, j.Error)
+				case model.JobDone:
+					done = true
+					say("Installed. The node restarts")
+				default:
+					running = true
+					if j.Progress != nil {
+						say(fmt.Sprintf("%s %.0f%%", j.Progress.Step, j.Progress.Percent))
+					}
+				}
 			}
 		}
-		if jobDone {
+		if !running {
 			info, err := c.NodeInfo(ctx, ref)
 			switch {
-			case err == nil && (target == "" || strings.TrimPrefix(info.Version, "v") == target):
-				return info, nil
-			case err == nil && info.Update != nil && info.Update.State == model.UpdateError:
-				return nil, fmt.Errorf("upgrade failed: %s", info.Update.Error)
-			case err == nil && info.Update != nil && info.Update.State == model.UpdateReady && info.Update.Command != "":
-				return nil, fmt.Errorf("the new version is installed: run on that machine: %s", info.Update.Command)
 			case err != nil:
 				say("Waiting for the node to come back")
+			case target == "" && canceled == nil || strings.TrimPrefix(info.Version, "v") == target:
+				return info, nil
+			case info.Update.FailedRun(id) != "":
+				return nil, upgradeError(model.JobFailed, info.Update.FailedRun(id))
+			case canceled != nil && !info.Update.Runs(id):
+				return nil, canceled
+			case info.Update == nil:
+			case info.Update.State == model.UpdateError:
+				return nil, upgradeError(model.JobFailed, info.Update.Error)
+			case info.Update.State == model.UpdateReady && info.Update.Command != "":
+				return nil, fmt.Errorf("the new version is installed: run on that machine: %s", info.Update.Command)
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("the node did not come back with v%s: %w", target, ctx.Err())
-		case <-time.After(time.Second):
+		case <-time.After(pollInterval):
 		}
 	}
 }
@@ -375,7 +400,11 @@ func runRelayUpgrade(cmd *cobra.Command, yes bool, node string) error {
 	}
 	target := strings.TrimPrefix(res.Status.Latest, "v")
 	say(cmd.ErrOrStderr(), "Upgrade to v%s started\n", target)
-	got, err := waitRelay(ctx, c, target, cmd.ErrOrStderr())
+	id := ""
+	if res.Job != nil {
+		id = res.Job.ID
+	}
+	got, err := waitRelay(ctx, c, id, target, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -450,8 +479,8 @@ func printRefusal(out io.Writer, err error, name string) bool {
 	return true
 }
 
-// waitRelay polls the relay until it reports version target.
-func waitRelay(ctx context.Context, c *apiclient.Client, target string, log io.Writer) (string, error) {
+// waitRelay polls the relay until it reports version target, or until the update of job id failed.
+func waitRelay(ctx context.Context, c *apiclient.Client, id, target string, log io.Writer) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	last := ""
@@ -459,8 +488,11 @@ func waitRelay(ctx context.Context, c *apiclient.Client, target string, log io.W
 		st, err := c.RelayUpdate(ctx)
 		line := "Waiting for the relay to come back"
 		if err == nil {
+			if why := st.FailedRun(id); why != "" {
+				return "", upgradeError(model.JobFailed, why)
+			}
 			if st.State == model.UpdateError {
-				return "", fmt.Errorf("upgrade failed: %s", st.Error)
+				return "", upgradeError(model.JobFailed, st.Error)
 			}
 			line = st.State
 			if st.Progress != nil {
@@ -477,7 +509,7 @@ func waitRelay(ctx context.Context, c *apiclient.Client, target string, log io.W
 		select {
 		case <-ctx.Done():
 			return "", fmt.Errorf("the relay did not come back with v%s: %w", target, ctx.Err())
-		case <-time.After(time.Second):
+		case <-time.After(pollInterval):
 		}
 	}
 }

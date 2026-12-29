@@ -20,7 +20,8 @@ type fakeAllHub struct {
 	plan    model.UpgradeAll
 	runs    []model.UpgradeAll
 	started bool
-	version string // GET /api/v1/updates after the restart
+	version string               // GET /api/v1/updates after the restart
+	updates []model.UpdateStatus // the first answers of GET /api/v1/updates, before version
 }
 
 func (f *fakeAllHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,11 @@ func (f *fakeAllHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.runs = f.runs[1:]
 		j(200, run)
 	case "GET /api/v1/updates":
+		if len(f.updates) > 0 {
+			j(200, f.updates[0])
+			f.updates = f.updates[1:]
+			return
+		}
 		j(200, model.UpdateStatus{Current: f.version})
 	default:
 		j(404, model.ErrorBody{Error: model.ErrorDetail{Code: model.ErrNotFound, Message: "no such endpoint"}})
@@ -143,5 +149,36 @@ func TestUpgradeAllCLINeedsConfirm(t *testing.T) {
 	r := runCLI(t, tempDir(t), "", "upgrade", "--all", "--url", srv.URL, "--token", "tok")
 	if r.err == nil || !strings.Contains(r.err.Error(), "--yes") || hub.started {
 		t.Fatalf("upgrade without confirm: %v (started %v)", r.err, hub.started)
+	}
+}
+
+// The Knoll of this machine can go back to its old version. The answers of the process before the restart, and of the
+// old version while the updater still works, are not the end. The end has the reason.
+func TestUpgradeAllCLIThisMachineGoesBack(t *testing.T) {
+	old := upgradeAllPoll
+	upgradeAllPoll = time.Millisecond
+	t.Cleanup(func() { upgradeAllPoll = old })
+	const back = "Update failed, back on v0.2.30: v0.2.31 did not answer within 2m0s"
+	local := allTarget("local", model.UpgradeAllLocal, "MacBook", model.UpgradeAllPending, nil)
+	running := local
+	running.State = model.UpgradeAllRunning
+	run := func(state, result string) *model.UpdateRun {
+		return &model.UpdateRun{ID: "r1", From: "0.2.30", To: "0.2.31", State: state, Result: result}
+	}
+	hub := &fakeAllHub{
+		plan:    model.UpgradeAll{Targets: []model.UpgradeAllTarget{local}},
+		runs:    []model.UpgradeAll{{State: model.UpgradeAllRunRunning, Targets: []model.UpgradeAllTarget{running}}},
+		version: "0.2.30",
+		updates: []model.UpdateStatus{
+			{Current: "0.2.30", State: model.UpdateDownloading},
+			{Current: "0.2.30", State: model.UpdateInstalling, Run: run(model.UpdateRunRunning, "")},
+			{Current: "0.2.30", State: model.UpdateIdle, Run: run(model.UpdateRunRolledBack, back)},
+		},
+	}
+	srv := httptest.NewServer(hub)
+	t.Cleanup(srv.Close)
+	r := runCLI(t, tempDir(t), "", "upgrade", "--all", "--yes", "--url", srv.URL, "--token", "tok")
+	if r.err == nil || !strings.Contains(r.stdout, "  Failed MacBook: "+back+"\n") {
+		t.Fatalf("got %+v", r)
 	}
 }

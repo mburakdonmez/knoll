@@ -1,6 +1,7 @@
 package apiclient
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -224,10 +225,14 @@ func (c *Client) localAfterRestart(ctx context.Context, run *model.UpgradeAll, i
 	defer cancel()
 	for {
 		st, err := c.LocalUpdate(ctx)
-		if err == nil {
+		// The process before the restart and the old version that came back answer too, while the updater still works.
+		if err == nil && (!model.VersionNewer(t.To, st.Current) || st.State != model.UpdateDownloading && st.State != model.UpdateInstalling) {
 			t.Progress = nil
 			if model.VersionNewer(t.To, st.Current) {
 				t.State, t.Reason = model.UpgradeAllFailed, fmt.Sprintf("Still on %s after the restart.", displayVersion(st.Current))
+				if r := st.Run; r != nil && r.To == strings.TrimPrefix(t.To, "v") {
+					t.Reason = cmp.Or(st.FailedRun(r.ID), t.Reason)
+				}
 			} else {
 				t.State = model.UpgradeAllDone
 			}

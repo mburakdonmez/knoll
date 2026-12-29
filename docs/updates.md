@@ -259,6 +259,8 @@ After **Upgrade**, the dialog shows the progress of the target:
 
 The view reads the jobs of the node (`GET /api/v1/nodes/{ref}/api/v1/jobs`) every second. The new process of the node shows the job with the same id, the start time of the job before the restart, and the result of its run file, so the view continues after the restart. To open the view again, select **Show progress** or **Show steps** on the job in the **Jobs** panel, or **Upgrade progress** (**Last upgrade** after the end) on the node page. **Upgrade relay** shows the same view from the run of the relay host (`GET /api/v1/admin/update`), and **Update now** from the update status of this app (`GET /api/v1/updates`).
 
+`knoll node upgrade`, `knoll relay upgrade` and `knoll upgrade --all` follow the same job and the same run through the restart. They end when the target runs the new version, or when the update failed. A target that restarts, or that still answers with its old version while the updater works, is not the end.
+
 ### System installs
 
 A `knoll` binary in a folder that the user of Knoll cannot write (for example `/usr/local/bin/knoll`, owned by root) has the update method `system` on Linux and macOS. The updater runs as the user. The [root helper](security.md#the-root-helper) does each root step:
