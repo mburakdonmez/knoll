@@ -67,6 +67,10 @@ The path (`via`) is `relay` (with the relay host, the source IP and the request 
 
 Change the values for each den (**Settings** on the Activity tab, or `knoll den activity mode --retention --max-size`), or the node defaults (`PUT /api/v1/activity/defaults`). A deleted den keeps its log for 7 days. If the den comes back in that time (see [Dens in another engine](runtimes.md#dens-in-another-engine)), the log stays, with its entries and its settings.
 
+When the basic log is larger than a new size cap, the node removes the oldest basic entries until the log has 90 % of the new cap.
+
+Retention removes entries from the oldest one on, and stops at the first entry that is not old. When the clock of the node was wrong, an entry with an old time can stay until the entries before it are old too.
+
 The node compresses each entry with zstd and a dictionary that is part of Knoll. Entries of a node before compression stay readable.
 
 Measured disk use, a 12-minute session of each kind through a relay on a test node (November 2026). "Before" is the same session without compression:
@@ -87,7 +91,7 @@ Compression costs about 15 µs for each entry (34 µs at p99). The node compress
 
 ## Tamper evidence
 
-The node keeps three hash chains for each den: basic, detailed, and the log's own entries. The hash of each entry is SHA-256 of the hash before it and the entry. Retention and **Delete log** remove only the oldest entries of a chain. The chain stores the hash of the last removed entry (the anchor), and a log entry records each new anchor.
+The node keeps three hash chains for each den: basic, detailed, and the log's own entries. The hash of each entry is SHA-256 of the hash before it and the entry. Retention and **Delete log** remove only the oldest entries of a chain. The chain stores the hash of the last removed entry (the anchor), and a log entry records each new anchor. One removal has one log entry, with the number of removed entries.
 
 **Verify** (`GET .../activity/verify`, `knoll den activity verify`) finds:
 

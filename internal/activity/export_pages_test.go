@@ -407,8 +407,8 @@ func TestWritesDuringHousekeeping(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			f.l.retain(den, Defaults, f.clk.now()) // nothing to remove: only the reads
-			f.l.trimBasic("ba9876543210", 1)
+			f.l.retain(den) // nothing to remove: only the reads
+			f.l.trimBasic(den)
 		}()
 		within(t, "the reads of the housekeeping during a write", done)
 	})

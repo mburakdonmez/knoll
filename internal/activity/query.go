@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -175,16 +176,67 @@ func (l *Log) Export(ctx context.Context, id string, q Query, format string, w i
 // to the recorded head, and the anchor of each chain must be the value that
 // the log's own entry of the last removal wrote.
 func (l *Log) Verify(ctx context.Context, id string) (model.ActivityVerify, error) {
-	l.Flush()
-	l.mu.RLock()
-	b := l.dens[id]
-	if b == nil {
-		l.mu.RUnlock()
-		return model.ActivityVerify{}, ErrUnknown
+	s, err := l.snapshot(ctx, id)
+	if err != nil {
+		return model.ActivityVerify{}, err
 	}
-	chains := b.chains
-	out := model.ActivityVerify{OK: true, Latest: b.seq}
-	l.mu.RUnlock()
+	defer s.close()
+	return s.verify(ctx)
+}
+
+// snapshot is the log of a den at one moment: the state in memory, and a read transaction for the entries.
+type snapshot struct {
+	id      string
+	latest  int64
+	chains  [numChains]chainState
+	unswept bool
+	conn    *sql.Conn
+	tx      *sql.Tx
+}
+
+func (s *snapshot) close() {
+	if s.tx != nil {
+		s.tx.Rollback()
+	}
+	s.conn.Close()
+}
+
+// snapshot starts the read transaction in the writer, so no write or removal comes between it and the state in memory.
+// It gets the connection before, so the writer does not wait for one.
+func (l *Log) snapshot(ctx context.Context, id string) (*snapshot, error) {
+	conn, err := l.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s := &snapshot{id: id, conn: conn}
+	var readErr error // it is not an error of the writer
+	err = l.do(func(*sql.Tx) error {
+		l.mu.RLock()
+		b := l.dens[id]
+		if b != nil {
+			s.latest, s.chains, s.unswept = b.seq, b.chains, b.unswept
+		}
+		l.mu.RUnlock()
+		if b == nil {
+			readErr = ErrUnknown
+			return nil
+		}
+		if s.tx, readErr = conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); readErr == nil {
+			var n int // SQLite takes the snapshot at the first read
+			readErr = s.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM dens WHERE id = ?`, id).Scan(&n)
+		}
+		return nil
+	})
+	if err = errors.Join(err, readErr); err != nil {
+		s.close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *snapshot) verify(ctx context.Context) (model.ActivityVerify, error) {
+	id, chains := s.id, s.chains
+	out := model.ActivityVerify{OK: true, Latest: s.latest}
 	fail := func(seq int64, format string, a ...any) {
 		if out.OK {
 			out.OK, out.BrokenAt, out.Problem = false, seq, fmt.Sprintf(format, a...)
@@ -195,7 +247,11 @@ func (l *Log) Verify(ctx context.Context, id string) (model.ActivityVerify, erro
 		cs := chains[c]
 		info := model.ActivityChain{Name: chainNames[c], First: cs.anchorCseq + 1, Last: cs.headCseq, Removed: cs.anchorCseq, Anchor: cs.anchorHash, Head: cs.headHash}
 		out.Chains = append(out.Chains, info)
-		rows, err := l.db.QueryContext(ctx, `SELECT seq, cseq, fmt, body, hash FROM events WHERE den = ? AND chain = ? ORDER BY cseq`, id, c)
+		after := int64(math.MinInt64)
+		if s.unswept { // the sweep deletes the rows up to the anchor
+			after = cs.anchorCseq
+		}
+		rows, err := s.tx.QueryContext(ctx, `SELECT seq, cseq, fmt, body, hash FROM events WHERE den = ? AND chain = ? AND cseq > ? ORDER BY cseq`, id, c, after)
 		if err != nil {
 			return out, err
 		}
@@ -209,6 +265,10 @@ func (l *Log) Verify(ctx context.Context, id string) (model.ActivityVerify, erro
 				return out, err
 			}
 			out.Checked++
+			if cseq < want {
+				fail(seq, "entry %d is not a part of the %s chain", seq, chainNames[c])
+				continue
+			}
 			if cseq != want {
 				fail(seq, "%s entries %d to %d are missing", chainNames[c], want, cseq-1)
 				want = cseq
@@ -259,77 +319,23 @@ func (l *Log) Verify(ctx context.Context, id string) (model.ActivityVerify, erro
 // Delete removes the basic and detailed entries of den id and writes an
 // activity.delete entry. The log's own entries stay.
 func (l *Log) Delete(ctx context.Context, id string, c Caller) (model.ActivityStatus, error) {
-	if !l.Known(id) {
-		return model.ActivityStatus{}, ErrUnknown
+	all := func(b *denState) (cuts [numChains]cut, ok bool) {
+		for _, c := range []int{chainBasic, chainDetailed} {
+			s := b.chains[c]
+			cuts[c] = cut{s.headCseq, s.headHash, s.count, s.bytes}
+		}
+		return cuts, true
 	}
-	l.Flush()
-	var count int64
-	anchors, err := l.removeOldest(id, map[int]int64{chainBasic: -1, chainDetailed: -1}, &count)
+	done, err := l.moveAnchors(id, all, func(count int64) model.ActivityEvent {
+		return l.event(id, c, "activity.delete", fmt.Sprintf("Deleted the activity log (%d entries)", count), map[string]any{})
+	})
 	if err != nil {
 		return model.ActivityStatus{}, err
 	}
-	l.Add(l.event(id, c, "activity.delete", fmt.Sprintf("Deleted the activity log (%d entries)", count),
-		map[string]any{"count": count, "anchors": anchors}))
-	l.Flush()
+	if !done {
+		return model.ActivityStatus{}, ErrUnknown
+	}
+	l.sweep(id)
 	l.applyCaps(map[string]bool{id: true})
 	return l.Status(id)
-}
-
-// removeOldest removes the oldest entries of chains: n entries of each chain
-// in counts (-1: all). It returns the new anchor of every chain.
-func (l *Log) removeOldest(id string, counts map[int]int64, removed *int64) (map[string]any, error) {
-	anchors := map[string]any{}
-	err := l.do(func(tx *sql.Tx) error {
-		l.mu.RLock()
-		b := l.dens[id]
-		l.mu.RUnlock()
-		if b == nil {
-			return ErrUnknown
-		}
-		chains := []int{}
-		for c := range counts {
-			chains = append(chains, c)
-		}
-		sort.Ints(chains)
-		for _, c := range chains {
-			n := counts[c]
-			l.mu.RLock()
-			cs := b.chains[c]
-			l.mu.RUnlock()
-			through := cs.headCseq
-			if n >= 0 {
-				through = min(cs.anchorCseq+n, cs.headCseq)
-			}
-			if through <= cs.anchorCseq {
-				continue
-			}
-			var hash string
-			if err := tx.QueryRow(`SELECT hash FROM events WHERE den = ? AND chain = ? AND cseq = ?`, id, c, through).Scan(&hash); err != nil {
-				return fmt.Errorf("anchor of %s: %w", chainNames[c], err)
-			}
-			var cnt, size sql.NullInt64
-			if err := tx.QueryRow(`SELECT COUNT(*), SUM(size) FROM events WHERE den = ? AND chain = ? AND cseq <= ?`, id, c, through).Scan(&cnt, &size); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`DELETE FROM events WHERE den = ? AND chain = ? AND cseq <= ?`, id, c, through); err != nil {
-				return err
-			}
-			l.mu.Lock()
-			s := &b.chains[c]
-			s.anchorCseq, s.anchorHash = through, hash
-			s.bytes = max(0, s.bytes-size.Int64)
-			s.count = max(0, s.count-cnt.Int64)
-			l.mu.Unlock()
-			*removed += cnt.Int64
-		}
-		l.mu.RLock()
-		for c := range numChains {
-			if b.chains[c].anchorCseq > 0 {
-				anchors[chainNames[c]] = b.chains[c].anchorHash
-			}
-		}
-		l.mu.RUnlock()
-		return l.saveHeads(tx, map[string]bool{id: true})
-	})
-	return anchors, err
 }

@@ -39,6 +39,10 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - A stop of Knoll and a change of the settings wait at most 2 minutes for an image load that the engine does not end. Then Knoll leaves the load to the engine (#121).
 - A canceled gVisor update, install or start of the built-in runtime shows as canceled, not as failed. When a stop of Knoll or a change of the settings interrupted the automatic gVisor update, the next start does it again (#108).
 - A `DOCKER_HOST` without a scheme works as in the Docker CLI: `localhost:2375` is `tcp://localhost:2375`. A `DOCKER_HOST` or a `DOCKER_CERT_PATH` that Knoll cannot use does not hide the other Docker engines and the built-in runtime any more, and the Docker card shows the error of `DOCKER_HOST` (#113).
+- A lower size cap of the activity log removes only the oldest entries, down to 90 % of the new cap. Before, the node removed about the same number of entries two times. So a cap below half of the size could delete almost the complete basic log.
+- Two retention checks at the same time do not remove newer entries of the activity log any more. An entry with a wrong old time, for example after a change of the clock, does not remove a newer entry any more.
+- The removal of many entries of the activity log does not stop new entries for seconds any more. It takes the entries out of the log in one step, and deletes them from the disk in small parts. **Verify** gives a correct result also during a removal and after Knoll ended in it.
+- Two changes of the activity log settings of one den at the same time both stay. Before, one of them could get lost.
 
 ## [0.3.3] - 2026-12-29
 
