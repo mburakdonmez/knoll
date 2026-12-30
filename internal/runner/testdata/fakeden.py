@@ -161,9 +161,16 @@ class Den:
 
     def xdotool(self, arguments, stdin):
         table = {code: list(symbols) for code, symbols in self.keymap.items()}
-        if arguments == ["-"]:
+        if arguments == ["-"]:  # a "sleep" is the time from the start of the key before it: the node and typekeys.py do that
+            started = self.clock
             for line in stdin.splitlines():
-                self.xdotool_line(line.split(" "), table)
+                words = line.split(" ")
+                if words[0] == "sleep":
+                    self.advance(max(0, started + float(words[1]) * 1000 - self.clock))
+                    continue
+                if words[0] != "getmouselocation":
+                    started = self.clock
+                self.xdotool_line(words, table)
             return 0
         if arguments[-2:] == ["--file", "-"]:
             arguments = arguments[:-2] + ["--", stdin]
@@ -172,8 +179,6 @@ class Den:
 
     def xdotool_line(self, words, table):
         command, rest, delay = words[0], words[1:], 12
-        if command == "sleep":
-            return self.advance(float(rest[0]) * 1000)
         if command == "keyup":
             self.down = [code for code in self.down if "%03d" % code not in rest]
             return None

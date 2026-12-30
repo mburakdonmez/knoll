@@ -44,6 +44,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - The removal of many entries of the activity log does not stop new entries for seconds any more. It takes the entries out of the log in one step, and deletes them from the disk in small parts. **Verify** gives a correct result also during a removal and after Knoll ended in it.
 - Two changes of the activity log settings of one den at the same time both stay. Before, one of them could get lost.
 - `type_text`, `press_keys`, `knoll den input` and typed secrets do not lose ASCII characters that the keyboard layout of the den does not have, for example `^` with the layout `de` or `ctrl+c` with `ru` alone. Such a character needs `python3` in the den, else the call fails before the first key. Before, an app could lose it, and Knoll reported success. See `docs/agents-mcp.md`, "Characters outside ASCII" (#136).
+- In the typing modes `fixed` and `human`, the keys do not come faster than the selected wait on a fast computer. Before, Knoll subtracted a fixed time for each key, so in a gVisor den a wait of 25 ms or less gave no wait at all (#136).
 - A secret that is too long to type gets this reason. Before, the error said that it has characters that cannot be typed (#136).
 
 ## [0.3.3] - 2026-12-29

@@ -105,29 +105,29 @@ func TestTypingRareWaitRange(t *testing.T) {
 	}
 }
 
-// The first sleep has no key before it, so no key cost comes off it. The later ones lose the cost.
+// The time of a key does not change the waits. The limit and the timeout count a key that takes longer than its wait.
 func TestTypingRareWaitAndKeyCost(t *testing.T) {
 	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: 100, MaxMS: 100, PauseMS: new(0)}
 	got, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: "&ü&"}, o, 25*time.Millisecond, seeded())
 	want := "sleep 0.050\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
-		"sleep 0.075\ntype --clearmodifiers --delay 0 -- ü\ngetmouselocation\n" +
-		"sleep 0.125\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n"
+		"sleep 0.100\ntype --clearmodifiers --delay 0 -- ü\ngetmouselocation\n" +
+		"sleep 0.150\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n"
 	if err != nil || got != want || keys != 3 || total != 300*time.Millisecond {
 		t.Fatalf("%d keys, %s, %v, script\n%s\nwant\n%s", keys, total, err, got, want)
 	}
 }
 
-// A key that takes longer than the normal wait does not use up the extra wait.
+// A key that takes longer than its wait with the extra wait counts with its own time.
 func TestTypingRareWaitWithShortWaits(t *testing.T) {
 	o := model.TypingOptions{Mode: model.TypingHuman, MinMS: 10, MaxMS: 10, PauseMS: new(0)}
 	got, keys, total, err := scriptOf(model.InputRequest{Action: model.InputType, Text: "a&ü&b"}, o, 25*time.Millisecond, seeded())
 	want := "key --clearmodifiers --delay 0 a\ngetmouselocation\n" +
-		"sleep 0.005\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
-		"type --clearmodifiers --delay 0 -- ü\ngetmouselocation\n" +
-		"sleep 0.005\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
-		"key --clearmodifiers --delay 0 b\ngetmouselocation\n"
-	// The real time: a 25, & 5+25, ü 25, & 5+25 ms. b is the last key.
-	if err != nil || got != want || keys != 5 || total != 110*time.Millisecond {
+		"sleep 0.015\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
+		"sleep 0.010\ntype --clearmodifiers --delay 0 -- ü\ngetmouselocation\n" +
+		"sleep 0.015\nkey --clearmodifiers --delay 0 ampersand\ngetmouselocation\n" +
+		"sleep 0.010\nkey --clearmodifiers --delay 0 b\ngetmouselocation\n"
+	// The time for the timeout: 25 ms for each key. b is the last key.
+	if err != nil || got != want || keys != 5 || total != 100*time.Millisecond {
 		t.Fatalf("%d keys, %s, %v, script\n%s\nwant\n%s", keys, total, err, got, want)
 	}
 }

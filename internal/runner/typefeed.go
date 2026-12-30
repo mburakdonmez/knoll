@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -20,6 +21,9 @@ const keymapEnd = "knoll-keymap"
 
 // maxInputErrors bounds what the node keeps of the stderr of an input exec. A keymap has some tens of KiB.
 const maxInputErrors = 1 << 20
+
+// keyEnd follows each key in a script of typingScripts.
+const keyEnd = "\ngetmouselocation\n"
 
 // lineCombos bounds the key combinations in one line for "xdotool -", which reads at most 4095 bytes a line.
 const lineCombos = 20
@@ -152,7 +156,7 @@ func (e *inputErrors) message() string {
 
 // feedKeys writes the stdin of a run and closes it. When the keymap does not have all of run.ascii, it writes nothing, so
 // the command types nothing, and it returns what is missing. After a cancel it writes nothing.
-func feedKeys(ctx context.Context, stdin io.WriteCloser, run typingRun, keymap <-chan string) []string {
+func feedKeys(ctx context.Context, stdin io.WriteCloser, run typingRun, keymap <-chan string, sent <-chan struct{}) []string {
 	defer func() { _ = stdin.Close() }()
 	if len(run.ascii) > 0 {
 		select {
@@ -166,6 +170,44 @@ func feedKeys(ctx context.Context, stdin io.WriteCloser, run typingRun, keymap <
 	if ctx.Err() != nil {
 		return nil
 	}
-	_, _ = io.WriteString(stdin, run.stdin)
+	if run.counts && !run.keyCodes {
+		pace(ctx, stdin, run.stdin, sent)
+	} else {
+		_, _ = io.WriteString(stdin, run.stdin)
+	}
 	return nil
+}
+
+// pace is paceKeys. Tests that do not examine the time replace it.
+var pace = paceKeys
+
+// paceKeys gives a script of typingScripts to "xdotool -", which types each line when it reads it. sent has one item for
+// each key that xdotool typed. The wait counts from the start of a key, so the time of the key is a part of it, on each
+// computer. The next key goes out when the wait is over and at most one key is still on its way: a key that takes longer
+// than the wait does not wait for the way to the node and back, and after a delay in the den no keys come together.
+func paceKeys(ctx context.Context, stdin io.Writer, script string, sent <-chan struct{}) {
+	for i := 0; script != ""; i++ {
+		var key string
+		key, script, _ = strings.Cut(script, keyEnd)
+		// The wait after the first key starts when xdotool typed it, because xdotool needs time to start.
+		if i == 1 || i > 2 {
+			select {
+			case <-sent:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if s, ok := strings.CutPrefix(key, "sleep "); ok {
+			s, key, _ = strings.Cut(s, "\n")
+			wait, _ := time.ParseDuration(s + "s")
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return
+			}
+		}
+		if _, err := io.WriteString(stdin, key+keyEnd); err != nil {
+			return
+		}
+	}
 }

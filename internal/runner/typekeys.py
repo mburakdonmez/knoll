@@ -13,7 +13,7 @@ stdin is a JSON object:
     names  the key names that the keymap may not have, also those of ASCII characters
     keys   the number of keys
     cmd    the xdotool command
-    in     the standard input of the command
+    in     the script for "xdotool -", with a "sleep" line for each wait (type_script), or nothing
   keep   the ms from the last use of a key code to the moment when it is free for other characters
   wait   true: end only when the key codes are free, for a secret
 The exit code is the one of xdotool, or one of the codes below. stderr then ends with the detail.
@@ -55,10 +55,42 @@ def sleep(seconds):
     time.sleep(seconds)
 
 
-def run(command, stdin):
+KEY_END = "\ngetmouselocation\n"  # follows each key of a script and prints one line
+
+
+def type_script(xdotool, script):
+    """Gives xdotool one key at a time. A "sleep" line is the time from the start of a key to the start of the next one.
+
+    So the time of a key is a part of the wait, on each computer.
+    """
+    start = 0
+    for key in script.split(KEY_END)[:-1]:
+        if key.startswith("sleep "):
+            wait, key = key[len("sleep "):].split("\n", 1)
+            time.sleep(max(0, (start or time.monotonic()) + float(wait) - time.monotonic()))
+        first, start = not start, time.monotonic()
+        xdotool.stdin.write((key + KEY_END).encode())
+        xdotool.stdin.flush()
+        line = xdotool.stdout.readline()
+        if not line:
+            return
+        os.write(1, line)
+        if first:  # xdotool needs time to start
+            start = time.monotonic()
+
+
+def run(command, script):
     """Runs xdotool. Its stdout is the one of this program: the node counts the lines."""
     arguments = [argument.encode() for argument in command]
-    status = subprocess.run(arguments, input=stdin.encode()).returncode
+    if script:
+        try:
+            with subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as xdotool:
+                type_script(xdotool, script)
+        except BrokenPipeError:  # xdotool ended: its exit code tells why
+            pass
+        status = xdotool.returncode
+    else:
+        status = subprocess.run(arguments, stdin=subprocess.DEVNULL).returncode
     return status if status >= 0 else 128 - status
 
 

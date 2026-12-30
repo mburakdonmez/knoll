@@ -37,7 +37,7 @@ func TestTypingScriptFixed(t *testing.T) {
 	}
 	k := func(name string) string { return "key --clearmodifiers --delay 0 " + name + "\ngetmouselocation\n" }
 	ty := func(c string) string { return "type --clearmodifiers --delay 0 -- " + c + "\ngetmouselocation\n" }
-	full := "sleep 0.057\n" // 60 ms - 3 ms key cost
+	full := "sleep 0.060\n" // the time of a key does not come off
 	want := k("minus") + full + k("a") + full + k("space") + full + k("quotedbl") + full + k("q") + full + k("quotedbl") + full +
 		k("dollar") + full + k("backslash") + full + k("Return") + full + ty("ü") + full + k("Tab") + full + ty("😀")
 	if got != want {
@@ -170,7 +170,7 @@ func TestInputTypingExec(t *testing.T) {
 		t.Fatalf("fixed: %+v %v", res, err)
 	}
 	if e := execs[1]; !reflect.DeepEqual(e.Cmd, []string{"xdotool", "-"}) || e.Env["DISPLAY"] != ":1" || e.Env["KNOLL_INPUT"] == "" ||
-		stdins[1] != "key --clearmodifiers --delay 0 h\ngetmouselocation\nsleep 0.053\nkey --clearmodifiers --delay 0 i\ngetmouselocation\n" {
+		stdins[1] != "key --clearmodifiers --delay 0 h\ngetmouselocation\nsleep 0.060\nkey --clearmodifiers --delay 0 i\ngetmouselocation\n" {
 		t.Fatalf("fixed exec %+v stdin %q", e, stdins[1])
 	}
 	if _, err := r.Input(context.Background(), id, model.InputRequest{Action: model.InputType, Text: "x", Typing: &model.TypingOptions{Mode: "fast"}}); Code(err) != model.ErrBadRequest {

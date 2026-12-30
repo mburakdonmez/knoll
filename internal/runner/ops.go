@@ -1313,7 +1313,7 @@ func (r *Runner) runInput(ctx context.Context, rec store.Record, be backend.Back
 		Env: map[string]string{"DISPLAY": ":1", "KNOLL_INPUT": marker},
 	}
 	errb := newInputErrors(len(run.ascii) > 0)
-	var sent lineCounter
+	sent := lineCounter{lines: make(chan struct{}, 4)}
 	opts.Stderr = errb
 	typed := func() string { return "unknown" }
 	if run.counts {
@@ -1336,7 +1336,7 @@ func (r *Runner) runInput(ctx context.Context, rec store.Record, be backend.Back
 		opts.Stdin = stdin
 		go func() {
 			defer close(fed)
-			missing = feedKeys(feedCtx, keys, run, errb.keymap)
+			missing = feedKeys(feedCtx, keys, run, errb.keymap, sent.lines)
 		}()
 	} else {
 		close(fed)
