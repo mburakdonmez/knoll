@@ -121,6 +121,8 @@ type Updater struct {
 	left bool
 	// background is the process of the old server that runs in the background after a way back; 0 when none.
 	background int
+	// serverGone: Req.PID is not the server that asked (StartServer), so no step looks at this process or stops it.
+	serverGone bool
 	// stuck is a server that did not end; 0 when none.
 	stuck int
 }
@@ -425,6 +427,7 @@ func (u *Updater) Run(ctx context.Context) error {
 		return err
 	}
 	defer release()
+	var requested time.Time // zero without the run file of a manager
 	if prev, err := ReadRun(u.Home, r.ID); err == nil {
 		switch {
 		case prev.Run.State != model.UpdateRunRunning:
@@ -435,6 +438,12 @@ func (u *Updater) Run(ctx context.Context) error {
 			return fmt.Errorf("%w: %s", ErrNotOwner, prev.Request.Updater)
 		}
 		r.Updater, r.Fallback = prev.Request.Updater, prev.Request.Fallback // the manager changes them on a fallback
+		requested = prev.Run.StartedAt
+	}
+	releasePID, same := holdPID(r.PID, requested)
+	defer releasePID()
+	if u.serverGone = !same; u.serverGone && r.Start == StartServer {
+		u.Log.Info("the process with the id of the server is not the one that asked for the update: the server counts as ended", "pid", r.PID)
 	}
 	r.fill()
 	u.Req = r
@@ -743,13 +752,16 @@ func (u *Updater) userStopped() bool {
 	return true
 }
 
+// serverAlive reports whether the server that asked for the update still runs.
+func (u *Updater) serverAlive() bool { return !u.serverGone && u.Sys.Alive(u.Req.PID) }
+
 // serverStop is how long a server has to end.
 const serverStop = 15 * time.Second
 
 // answering is the version of the Knoll that answers after the server of this run ended; the zero value when none does.
 // The user can start a new one at once, so it looks some times.
 func (u *Updater) answering(ctx context.Context) (v Version, ok bool) {
-	if !u.Sys.WaitPID(u.Req.PID, serverStop) {
+	if !u.serverGone && !u.Sys.WaitPID(u.Req.PID, serverStop) {
 		u.stuck = u.Req.PID
 	}
 	for i := range 6 {
@@ -767,7 +779,7 @@ func (u *Updater) answering(ctx context.Context) (v Version, ok bool) {
 // the user stopped the server.
 func (u *Updater) serverLeft(ctx context.Context) string {
 	r := u.Req
-	if !u.userStopped() && u.Sys.Alive(r.PID) {
+	if !u.userStopped() && u.serverAlive() {
 		if !u.changed {
 			return ""
 		}
@@ -1053,7 +1065,8 @@ func (u *Updater) startOld(ctx context.Context, old Version) error {
 		answers := err == nil && ok && (v == u.from || v == old)
 		// The server ran in a terminal and became the new version in place (exec): stop it, start the old one. When the old
 		// version answers, the server never restarted, or the user started another one next to a new version that hangs.
-		if r.PID > 0 && u.Sys.Alive(r.PID) && !(answers && (me.PID == 0 || me.PID == r.PID)) {
+		serves := func(pid int) bool { return answers && (me.PID == 0 || me.PID == pid) }
+		if r.PID > 0 && u.serverAlive() && !serves(r.PID) {
 			u.note("Stopping the new server (process %d)", r.PID)
 			u.Sys.Stop(r.PID)
 			if !u.Sys.WaitPID(r.PID, serverStop) { // it can hold the port, and then no Knoll answers
@@ -1064,6 +1077,7 @@ func (u *Updater) startOld(ctx context.Context, old Version) error {
 				}
 			}
 		}
+		u.endRestarted(serves)
 		if answers {
 			u.left = true
 			u.dropStep(StepStartOld)
