@@ -42,7 +42,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}'],
+    include: ['src/**/*.test.{ts,tsx}', 'mock/**/*.test.ts'],
     // Above the 5 s of asyncUtilTimeout (src/test/setup.ts), so a slow wait fails with its own message.
     testTimeout: 15_000,
     // pointer.test.ts reads notch.css?raw and Nodes.test.tsx reads styles.css?raw (only main.tsx
