@@ -162,9 +162,9 @@ func checkTypingTime(keys []typedKey, o model.TypingOptions, keyCost, extra time
 		return nil
 	}
 	if keysOnly > model.MaxTypingDuration {
-		return badRequest("%s; a key takes up to %s in this den, also with a shorter wait", err, slowest)
+		err = fmt.Errorf("%w; a key takes up to %s in this den, also with a shorter wait", err, slowest)
 	}
-	return badRequest("%s", err)
+	return &Error{Code: model.ErrBadRequest, Message: err.Error(), tooLong: true}
 }
 
 // meanGapMS is the mean time in ms from one key to the next when the key itself takes keyMS: the mean of the larger of
