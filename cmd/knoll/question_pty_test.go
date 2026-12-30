@@ -132,6 +132,7 @@ const (
 type knollRun struct {
 	t      *testing.T
 	user   *os.File    // the side of the user of the terminal
+	stdin  *os.File    // the side of the command
 	before *term.State // of the terminal, before the command started
 	pid    int
 	ended  chan struct{}
@@ -153,7 +154,7 @@ func startOnTerminal(t *testing.T, env []string, argv ...string) *knollRun {
 	user, command := openPTY(t)
 	reports, reportsEnd := testPipe(t)
 	holdEnd, hold := testPipe(t)
-	k := &knollRun{t: t, user: user, ended: make(chan struct{}), code: -1}
+	k := &knollRun{t: t, user: user, stdin: command, ended: make(chan struct{}), code: -1}
 	k.before = k.state()
 	home := tempDir(t)
 	sh := exec.Command("/bin/sh", append([]string{"-c", shell, "sh"}, argv...)...)

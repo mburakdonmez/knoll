@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -381,4 +382,95 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// A node that goes back to its old version ends its part of the run with the reason, not after allWait. An error of the
+// job list for a moment does not hide a cancel.
+func TestUpgradeAllFollowsTheJobOfANode(t *testing.T) {
+	const back = "Update failed, back on v0.2.30: v0.2.31 did not answer within 2m0s"
+	job := func(state, text string) []model.Job { return []model.Job{{ID: "j1", State: state, Error: text}} }
+	node := func(version string, run *model.UpdateRun) *model.NodeInfo {
+		return &model.NodeInfo{ID: "n1", Version: version, Update: &model.UpdateStatus{Current: version, State: model.UpdateIdle, Run: run}}
+	}
+	run := func(id, state, result string) *model.UpdateRun {
+		return &model.UpdateRun{ID: id, State: state, Result: result}
+	}
+	old := node("0.2.30", run("j0", model.UpdateRunRolledBack, "older"))
+	running := job(model.JobRunning, "")
+	type poll struct {
+		jobs []model.Job     // nil: no answer
+		node *model.NodeInfo // nil: no answer
+	}
+	for name, tc := range map[string]struct {
+		polls []poll
+		want  string
+	}{
+		"goes back":                            {[]poll{{running, old}, {nil, old}, {}, {running, old}, {job(model.JobFailed, back), old}}, back},
+		"only the status has the result":       {[]poll{{running, old}, {}, {[]model.Job{}, node("0.2.30", run("j1", model.UpdateRunRolledBack, back))}}, back},
+		"canceled after an error":              {[]poll{{running, old}, {}, {job(model.JobCanceled, ""), old}}, "The upgrade canceled."},
+		"canceled by the restart, new version": {[]poll{{running, old}, {job(model.JobCanceled, ""), node("0.2.30", run("j1", model.UpdateRunRunning, ""))}, {}, {[]model.Job{}, node("0.2.31", nil)}}, ""},
+		"canceled by the restart, goes back": {[]poll{{running, old}, {job(model.JobCanceled, ""), nil}, {job(model.JobCanceled, ""), node("0.2.30", run("j1", model.UpdateRunRunning, ""))}, {},
+			{job(model.JobFailed, back), old}}, back},
+		"new version": {[]poll{{running, old}, {}, {[]model.Job{}, old}, {[]model.Job{}, node("0.2.31", nil)}}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			fr := newFakeRelay(t, "s1", map[string][]string{"t1": {"n1"}})
+			var now poll // the runner sends one request after the other
+			next := func() {
+				now = tc.polls[0]
+				if len(tc.polls) > 1 {
+					tc.polls = tc.polls[1:]
+				}
+			}
+			jobsRead := false // in this look: a look is the jobs, the node, or first the jobs and then the node
+			fr.api = func(string) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/v1/jobs":
+						next()
+						jobsRead = true
+						if now.jobs != nil {
+							writeJSON(w, 200, now.jobs)
+							return
+						}
+					case "/api/v1/node":
+						if !jobsRead {
+							next()
+						}
+						jobsRead = false
+						if now.node != nil {
+							writeJSON(w, 200, now.node)
+							return
+						}
+					}
+					writeError(w, http.StatusBadGateway, model.ErrUnavailable, "node did not answer")
+				})
+			}
+			e.addProfile("p1", fr, "s1")
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			target := model.UpgradeAllTarget{Kind: model.UpgradeAllNode, Name: "box", Ref: NodeRef("p1", "t1", "n1"), To: "0.2.31"}
+			err := hubOps{h: e.h, poll: time.Millisecond}.wait(ctx, target, "j1", func(*model.Progress) {})
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tc.want || len(tc.polls) != 1 {
+				t.Errorf("got %q with %d polls left, want %q with 1", got, len(tc.polls), tc.want)
+			}
+		})
+	}
+}
+
+// A relay host shows the run of its upgrade: the way back is the end, and the run of an earlier upgrade is not.
+func TestUpgradeAllReadsTheRunOfARelay(t *testing.T) {
+	st := model.UpdateStatus{Current: "0.2.30", State: model.UpdateIdle, Run: &model.UpdateRun{ID: "j1", State: model.UpdateRunRolledBack, Result: "back"}}
+	target := model.UpgradeAllTarget{Kind: model.UpgradeAllRelay, To: "0.2.31"}
+	for job, want := range map[string]string{"j1": "back", "j2": ""} {
+		done, err := statusDone(st, target, job, func(*model.Progress) {})
+		if done || (err != nil) != (want != "") || err != nil && err.Error() != want {
+			t.Errorf("job %s: done %v, %v", job, done, err)
+		}
+	}
 }

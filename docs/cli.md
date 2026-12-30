@@ -137,6 +137,16 @@ Ctrl-C while a runtime installs or starts asks if you want to cancel. At that qu
 
 SIGTERM ends a command that waits for a runtime or for jobs with exit code 143. The install, the start or the jobs go on in the background.
 
+### Input from a terminal or a pipe
+
+Some commands read standard input to its end, for example `knoll den input <den> type --file -`, `knoll den exec -i`, `knoll den cp -`, `knoll fs cp -`, `knoll den import -` and `knoll secret set`. At a terminal, Ctrl-D ends the input (Windows: Ctrl-Z, then Enter).
+
+Ctrl-C ends such a command with exit code 130 while it reads, and SIGTERM ends it with exit code 143. The command does not send the input, or its upload breaks off. So nothing changes in the den or on the node: no new file, no part of a file, no change of an old file and no new den. This is also true in a pipeline, for example `tar cz src | knoll den cp - dev:src.tgz`.
+
+There is one exception: with a link as the destination, the upload writes directly into the file behind it, so an upload that breaks off can leave a part there.
+
+A signal that comes after the end of the input is too late to stop the change. `cp -` and `import -` then say that they sent all of the input and that the file or the den can be there, with exit code 130 or 143. The other commands end with exit code 1 then. For a pipe, the command waits 50 ms for a signal after the end of the input. At a console of Windows, it waits 1 second.
+
 ## Sign in
 
 Knoll has no built-in relay. Give the relay URL the first time:
@@ -830,6 +840,8 @@ knoll upgrade --all --yes
 ```
 
 `knoll node upgrade` needs the `upgrade` action on the node. The node restarts into the new version; its dens keep running. The upgrade fails while a job runs or waits on the node that the restart cancels, for example a build of a den image: the error tells which job. The upgrade waits at most 6 hours, from the first refusal. After that, the next try runs, and the restart cancels the job. No upgrade waits for a job that runs, or waits in the queue, for more than 6 hours: `knoll node upgrade` names it before the question, but `knoll relay upgrade` and `knoll upgrade --all` do not. A node with Knoll 0.3.1 or older refuses only for a runtime job, unless a `knoll serve` or the app on your machine looks at its jobs first. It cannot see a clone of a den that your team may not see. The same rule applies to `knoll relay upgrade` and to each target of `knoll upgrade --all`. See [Jobs that run during an update](updates.md#jobs-that-run-during-an-update). A node that Knoll cannot update itself (Homebrew, the `.deb` package, a container) prints the command to run on that machine. A node that also runs the relay (`knoll serve --relay-host`) upgrades as the relay: it is the same upgrade as `knoll relay upgrade`, and it needs the relay operator role. The question says that the relay restarts too.
+
+When the new version does not start, the target goes back to its old version. `knoll node upgrade` and `knoll relay upgrade` then end with exit code 1 and the reason, for example "Update failed, back on v0.3.90: v0.3.91 did not answer within 2m0s". `knoll upgrade --all` shows the reason at the target.
 
 `knoll upgrade --all` runs through the Knoll of this machine (`knoll serve` or the app). It prints the plan, asks once, and prints a line for each change of a target:
 

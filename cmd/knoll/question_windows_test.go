@@ -35,25 +35,29 @@ const (
 func TestQuestionsOnWindowsConsole(t *testing.T) {
 	login := []string{"login", "--password", "--email", "ann@example.com", "--relay"}
 	remove := []string{"team", "rm", "crew", "--token", "ws_test", "--url"}
+	input := []string{"den", "input", "dev", "type", "--file", "-", "--token", "ws_test", "--url"}
 	for _, tc := range []struct {
 		name     string
 		args     []string
+		typed    string // before the question: the console shows it only when the command reads
 		question string // hidden when it is the password
 		keys     string
 		code     int      // docs/cli.md, "Questions"
 		requests []string // at the relay
 		password string
 	}{
-		{"Backspace", login, "ann@example.com:", "secrex" + backspace + "t\r", 0, []string{"POST /api/v1/auth/login"}, "secret"},
-		{"Backspace after a character outside ASCII", login, "ann@example.com:", "secre\u00e9" + backspace + "t\r", 0, []string{"POST /api/v1/auth/login"}, "secret"},
-		{"Ctrl+Backspace", login, "ann@example.com:", "my wrong" + ctrlBackspace + "secret\r", 0, []string{"POST /api/v1/auth/login"}, "my secret"},
-		{"Ctrl-C at a hidden question", login, "ann@example.com:", "secre" + ctrlC, 130, nil, ""},
-		{"Ctrl-C at a [y/N] question", remove, "[y/N]", "y" + ctrlC, 130, nil, ""},
+		{"Backspace", login, "", "ann@example.com:", "secrex" + backspace + "t\r", 0, []string{"POST /api/v1/auth/login"}, "secret"},
+		{"Backspace after a character outside ASCII", login, "", "ann@example.com:", "secre\u00e9" + backspace + "t\r", 0, []string{"POST /api/v1/auth/login"}, "secret"},
+		{"Ctrl+Backspace", login, "", "ann@example.com:", "my wrong" + ctrlBackspace + "secret\r", 0, []string{"POST /api/v1/auth/login"}, "my secret"},
+		{"Ctrl-C at a hidden question", login, "", "ann@example.com:", "secre" + ctrlC, 130, nil, ""},
+		{"Ctrl-C at a [y/N] question", remove, "", "[y/N]", "y" + ctrlC, 130, nil, ""},
+		{"Ctrl-C while a command reads its input", input, "half", "half", ctrlC, 130, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			relay := newTestRelay(t)
-			hidden := tc.question != "[y/N]"
+			hidden := tc.question == "ann@example.com:"
 			c := startConsole(t, append(slices.Clone(tc.args), relay.url))
+			c.types(tc.typed)
 			c.shows(tc.question)
 			if hidden {
 				c.reports("hidden")

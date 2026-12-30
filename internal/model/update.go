@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // Update modes (Settings.update_mode).
 const (
@@ -138,6 +141,20 @@ type UpdateRun struct {
 	PkgVersion string     `json:"pkg_version,omitempty"`
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// FailedRun is why the update of the app_update job id failed or went back to the old version, or "". The new process shows
+// the result only there: its State is that of a process that just started.
+func (s *UpdateStatus) FailedRun(id string) string {
+	if s == nil || s.Run == nil || id == "" || s.Run.ID != id || s.Run.State != UpdateRunFailed && s.Run.State != UpdateRunRolledBack {
+		return ""
+	}
+	return cmp.Or(s.Run.Result, s.Run.Error, "The install failed.")
+}
+
+// Runs reports whether the updater works on the app_update job id. It goes on when the job ends because the process stops.
+func (s *UpdateStatus) Runs(id string) bool {
+	return s != nil && s.Run != nil && id != "" && s.Run.ID == id && s.Run.State == UpdateRunRunning
 }
 
 // UpgradeRequest is POST /api/v1/upgrade (Node API) and POST

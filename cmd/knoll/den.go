@@ -812,7 +812,7 @@ func denExecCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			code, err := runExec(ctx, c, args[0], args[1:], o, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			code, err := runExec(ctx, c, args[0], args[1:], o, newInput(ctx, cmd), cmd.OutOrStdout(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}

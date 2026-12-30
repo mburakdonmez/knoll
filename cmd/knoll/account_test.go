@@ -40,7 +40,13 @@ func runCLIEnv(t *testing.T, home, listen, profile, stdin string, args ...string
 // runCLIInput is runCLIEnv with any reader as stdin.
 func runCLIInput(t *testing.T, home, listen, profile string, stdin io.Reader, args ...string) result {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
+	return runCLIContext(t, t.Context(), home, listen, profile, stdin, args...)
+}
+
+// runCLIContext is runCLIInput with a context: its end is that of the context of main.
+func runCLIContext(t *testing.T, ctx context.Context, home, listen, profile string, stdin io.Reader, args ...string) result {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if in, ok := stdin.(*interruptedInput); ok {
 		catchInterrupts(t)

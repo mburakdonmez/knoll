@@ -69,12 +69,12 @@ func inputIsTerminal(cmd *cobra.Command) bool {
 // lineReaders keeps one buffered reader per input so several questions share it.
 var lineReaders = map[io.Reader]*bufio.Reader{}
 
-func lineReader(cmd *cobra.Command) *bufio.Reader {
-	in := cmd.InOrStdin()
-	r, ok := lineReaders[in]
+func lineReader(cmd *cobra.Command, in io.Reader) *bufio.Reader {
+	key := cmd.InOrStdin()
+	r, ok := lineReaders[key]
 	if !ok {
 		r = bufio.NewReader(in)
-		lineReaders[in] = r
+		lineReaders[key] = r
 	}
 	return r
 }
@@ -127,7 +127,7 @@ func readHidden(in io.Reader) typed {
 
 // readLine reads one line of an input that is not a terminal.
 func readLine(cmd *cobra.Command) (string, error) {
-	line, err := readTyped(lineReader(cmd)).text()
+	line, err := readTyped(lineReader(cmd, newInput(contextOf(cmd), cmd))).text()
 	return string(line), err
 }
 
@@ -185,7 +185,7 @@ func readAnswer(ctx context.Context, cmd *cobra.Command, hidden bool) ([]byte, e
 		if hidden {
 			go func() { got <- readHidden(in) }()
 		} else {
-			r := lineReader(cmd)
+			r := lineReader(cmd, in)
 			go func() { got <- readTyped(r) }()
 		}
 		for open := true; open; {

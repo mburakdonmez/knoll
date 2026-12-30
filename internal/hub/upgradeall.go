@@ -742,20 +742,21 @@ func (o hubOps) check(ctx context.Context, t model.UpgradeAllTarget, job string,
 		}
 		return statusDone(st, t, job, progress)
 	}
+	var canceled error
 	if !*jobDone {
 		var jobs []model.Job
-		if err := o.h.selfJSON(cctx, http.MethodGet, nodePath(t)+"/api/v1/jobs", nil, &jobs); err != nil {
-			*jobDone = true // the node restarts
-		} else if i := slices.IndexFunc(jobs, func(j model.Job) bool { return j.ID == job }); i < 0 {
-			*jobDone = true
-		} else {
+		_ = o.h.selfJSON(cctx, http.MethodGet, nodePath(t)+"/api/v1/jobs", nil, &jobs)
+		// No answer or no job: the node restarts. After it, the node shows the job again with its result.
+		if i := slices.IndexFunc(jobs, func(j model.Job) bool { return j.ID == job }); i >= 0 {
 			j := jobs[i]
 			if j.Progress != nil {
 				progress(j.Progress)
 			}
 			switch j.State {
-			case model.JobFailed, model.JobCanceled:
-				return false, fmt.Errorf("%s", firstOf(j.Error, "The upgrade "+j.State+"."))
+			case model.JobFailed:
+				return false, errors.New(firstOf(j.Error, "The upgrade failed."))
+			case model.JobCanceled: // by a user, or because the node restarts: only the node knows
+				canceled = errors.New(firstOf(j.Error, "The upgrade canceled."))
 			case model.JobDone:
 				*jobDone = true
 			default:
@@ -770,8 +771,11 @@ func (o hubOps) check(ctx context.Context, t model.UpgradeAllTarget, job string,
 	if reached(info.Version, t.To) {
 		return true, nil
 	}
+	if canceled != nil && info.Update.FailedRun(job) == "" && !info.Update.Runs(job) {
+		return false, canceled
+	}
 	if info.Update != nil {
-		return statusDone(*info.Update, t, "", progress)
+		return statusDone(*info.Update, t, job, progress)
 	}
 	return false, nil
 }
@@ -781,14 +785,12 @@ func statusDone(st model.UpdateStatus, t model.UpgradeAllTarget, run string, pro
 	if reached(st.Current, t.To) {
 		return true, nil
 	}
-	if st.Run != nil && run != "" && st.Run.ID == run {
-		switch st.Run.State {
-		case model.UpdateRunFailed, model.UpdateRunRolledBack:
-			return false, fmt.Errorf("%s", firstOf(st.Run.Result, st.Run.Error, "The install failed."))
-		case model.UpdateRunRunning:
-			p := st.Run.Progress
-			progress(&p)
-		}
+	if why := st.FailedRun(run); why != "" {
+		return false, errors.New(why)
+	}
+	if st.Runs(run) {
+		p := st.Run.Progress
+		progress(&p)
 	}
 	installed := st.Installed && st.State != model.UpdateDownloading && st.State != model.UpdateInstalling // else it can still go back
 	switch {

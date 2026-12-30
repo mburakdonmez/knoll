@@ -162,7 +162,8 @@ commands to run.`,
 			}
 			ctx, cancel := commandContext(cmd)
 			defer cancel()
-			var in io.Reader = cmd.InOrStdin()
+			stdin := newInput(ctx, cmd)
+			var in io.Reader = stdin
 			var size int64
 			if args[0] != "-" {
 				f, err := os.Open(args[0])
@@ -196,6 +197,9 @@ commands to run.`,
 				pr.report = downloadProgress(cmd.ErrOrStderr())
 			}
 			b, err := t.Client.ImportDen(ctx, apiclient.NodeRef(n), pr, size, req)
+			if args[0] == "-" {
+				err = stdin.sendError(err, "the den")
+			}
 			if err != nil {
 				return visibleError{err}
 			}
