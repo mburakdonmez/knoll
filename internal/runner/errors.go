@@ -22,6 +22,7 @@ type Error struct {
 	silent  bool          // DetailEngineNotReady: the engine takes calls and does not answer them (isSilent)
 	away    error         // the proof that the engine is away (awayProof), or nil
 	proof   bool          // the engine answered that a den did not start (didNotStart)
+	tooLong bool          // the typing of a text takes longer than the limit
 }
 
 func (e *Error) Error() string { return e.Message }

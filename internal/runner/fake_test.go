@@ -68,6 +68,7 @@ type fakeBackend struct {
 	// execHook, when set, runs the execs of running containers.
 	execHook func(ctx context.Context, opts backend.ExecOptions) (backend.ExecResult, error)
 	ptyHook  func() (backend.PTY, error) // opens each terminal
+	keymap   func() string               // the output of xmodmap in a den. nil: the layout us
 	// ports maps a container port to a local TCP address that Forward dials.
 	ports map[int]string
 	// udpPorts maps a container UDP port to a local UDP address that
@@ -696,7 +697,7 @@ func (f *fakeBackend) Exec(ctx context.Context, id string, opts backend.ExecOpti
 		return backend.ExecResult{}, backend.ErrNotRunning
 	}
 	if hook != nil {
-		return hook(ctx, opts)
+		return hook(ctx, f.showKeymap(opts))
 	}
 	return backend.ExecResult{}, nil
 }

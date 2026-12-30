@@ -1263,11 +1263,8 @@ func (r *Runner) input(ctx context.Context, id string, req model.InputRequest, s
 		keyCost = keyCostRunsc
 	}
 	run := typingRun{cmd: cmd}
-	stopScript := stopInputScript
-	keyboard := req.Action == model.InputType || req.Action == model.InputKey
-	if keyboard {
-		stopScript += "; " + releaseKeysScript
-		if run, err = planTyping(req, typing, cmd, keyCost, secret); err != nil {
+	if req.Action == model.InputType || req.Action == model.InputKey {
+		if run, err = planTyping(req, typing, cmd, keyCost, secret, nil); err != nil {
 			return out, err
 		}
 		out.Keys, out.Mode = run.keys, typing.Mode
@@ -1284,24 +1281,45 @@ func (r *Runner) input(ctx context.Context, id string, req model.InputRequest, s
 		return out, err
 	}
 	r.touch(rec.ID)
+	start := time.Now()
+	missing, err := r.runInput(ctx, rec, be, req, run, secret, start, &out)
+	if err != nil || len(missing) == 0 {
+		return out, err
+	}
+	if ctx.Err() != nil {
+		return out, fmt.Errorf("input stopped before the first key: %w", ctx.Err())
+	}
+	// Nothing was typed. The second exec puts the missing characters in the keymap.
+	if run, err = planTyping(req, typing, cmd, keyCost, secret, missing); err != nil {
+		return out, err
+	}
+	_, err = r.runInput(ctx, rec, be, req, run, secret, start, &out)
+	return out, err
+}
+
+// runInput runs the exec of an input action. missing are the ASCII characters that the keymap does not have. Then
+// nothing was typed.
+func (r *Runner) runInput(ctx context.Context, rec store.Record, be backend.Backend, req model.InputRequest, run typingRun, secret bool,
+	start time.Time, out *model.InputResult) (missing []string, err error) {
+	stopScript := stopInputScript
+	keyboard := req.Action == model.InputType || req.Action == model.InputKey
+	if keyboard {
+		stopScript += "; " + releaseKeysScript
+	}
 	timeout := inputTimeout(run.took)
 	marker := randomHex(8)
 	opts := backend.ExecOptions{
 		Cmd: run.cmd, User: r.displayUser(rec), Timeout: timeout,
 		Env: map[string]string{"DISPLAY": ":1", "KNOLL_INPUT": marker},
 	}
-	var errb bytes.Buffer
-	var sent lineCounter
-	opts.Stderr = &errb
-	if run.stdin != "" {
-		opts.Stdin = strings.NewReader(run.stdin)
-	}
+	errb := newInputErrors(len(run.ascii) > 0)
+	sent := lineCounter{lines: make(chan struct{}, 4)}
+	opts.Stderr = errb
 	typed := func() string { return "unknown" }
 	if run.counts {
 		opts.Stdout = &sent
 		typed = func() string { return strconv.FormatInt(sent.n.Load(), 10) }
 	}
-	start := time.Now()
 	// The exec outlives a cancel until the stop exec kills it, so sent counts every key.
 	execCtx, cancelExec := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelExec()
@@ -1310,29 +1328,50 @@ func (r *Runner) input(ctx context.Context, id string, req model.InputRequest, s
 		err error
 	}
 	done := make(chan execEnd, 1)
+	fed := make(chan struct{})
+	feedCtx, endFeed := context.WithCancel(ctx)
+	defer endFeed()
+	stdin, keys := io.Pipe()
+	if run.stdin != "" {
+		opts.Stdin = stdin
+		go func() {
+			defer close(fed)
+			missing = feedKeys(feedCtx, keys, run, errb.keymap, sent.lines)
+		}()
+	} else {
+		close(fed)
+	}
 	go func() {
 		res, err := be.Exec(execCtx, rec.ContainerID, opts)
+		endFeed()
+		_ = stdin.CloseWithError(io.ErrClosedPipe) // unblocks a pending write
+		<-fed
 		done <- execEnd{res, err}
 	}()
 	var end execEnd
-	canceled := false
+	ended, canceled := false, false
 	select {
 	case end = <-done:
+		ended = true
 	case <-ctx.Done():
 		canceled = true
+	case <-errb.full:
 	}
+	noKeymap := !canceled && errb.isFull()
 	out.DurationMS = time.Since(start).Milliseconds()
-	res, err := end.res, end.err
+	res := end.res
+	err = end.err
 	// The clock of the den can be a little ahead: then the exec ends with this code before TimedOut is set.
 	timedOut := res.TimedOut || res.ExitCode == exitTimeout
-	refused := run.keyCodes && res.ExitCode >= exitNoPython && res.ExitCode <= exitFewKeyCodes
-	if canceled || timedOut || keyboard && !refused && (err != nil || res.ExitCode != 0) {
+	refused := ended && len(missing) > 0 || run.keyCodes && res.ExitCode >= exitNoPython && res.ExitCode <= exitFewKeyCodes
+	if canceled || noKeymap || timedOut || keyboard && !refused && (err != nil || res.ExitCode != 0) {
+		_ = keys.Close() // a command that starts after the stop script gets no keys
 		stopCtx, cancel := context.WithTimeout(execCtx, 10*time.Second)
 		_, kerr := be.Exec(stopCtx, rec.ContainerID, backend.ExecOptions{
 			Cmd: []string{"/bin/sh", "-c", stopScript, marker}, User: opts.User, Env: map[string]string{"DISPLAY": ":1"},
 		})
 		cancel()
-		if canceled {
+		if !ended {
 			select {
 			case <-done:
 			case <-time.After(10 * time.Second):
@@ -1340,31 +1379,37 @@ func (r *Runner) input(ctx context.Context, id string, req model.InputRequest, s
 				<-done
 			}
 		}
-		r.log.Info("input stopped", "den", rec.Name, "action", req.Action, "mode", out.Mode, "keys", out.Keys,
-			"keys_sent", typed(), "after", time.Since(start).Round(time.Millisecond), "stop_err", kerr)
+		log := r.log.With("den", rec.Name, "action", req.Action, "mode", out.Mode)
+		if !secret {
+			log = log.With("keys", out.Keys, "keys_sent", typed())
+		}
+		log.Info("input stopped", "after", time.Since(start).Round(time.Millisecond), "stop_err", kerr)
 	}
 	if canceled {
-		return out, fmt.Errorf("input stopped after %s of %d keys: %w", typed(), out.Keys, ctx.Err())
+		return nil, fmt.Errorf("input stopped after %s of %d keys: %w", typed(), out.Keys, ctx.Err())
+	}
+	if noKeymap {
+		return nil, errorf(model.ErrInternal, "the node cannot read the keymap of the den: it is longer than %d MiB. Nothing was typed.", maxInputErrors>>20)
 	}
 	if timedOut {
-		return out, errorf(model.ErrUnavailable, "xdotool timed out after %s; keys sent: %s of %d", timeout, typed(), out.Keys)
+		return nil, errorf(model.ErrUnavailable, "xdotool timed out after %s; keys sent: %s of %d", timeout, typed(), out.Keys)
 	}
-	if err != nil {
-		return out, err
+	if err != nil || len(missing) > 0 {
+		return missing, err
 	}
 	if res.ExitCode != 0 {
-		msg := strings.TrimSpace(errb.String())
+		msg := errb.message()
 		if run.keyCodes {
 			if err := typeKeysError(res.ExitCode, msg, out.Keys, secret); err != nil {
-				return out, err
+				return nil, err
 			}
 		}
 		if strings.Contains(msg, "Invalid") || strings.Contains(msg, "(symbol) No such key") {
-			return out, badRequest("xdotool: %s", msg)
+			return nil, badRequest("xdotool: %s", msg)
 		}
-		return out, errorf(model.ErrInternal, "xdotool exit %d: %s", res.ExitCode, msg)
+		return nil, errorf(model.ErrInternal, "xdotool exit %d: %s", res.ExitCode, msg)
 	}
-	return out, nil
+	return nil, nil
 }
 
 // Terminal opens a login shell on a pseudo terminal in a running den.

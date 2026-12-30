@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/mburakdonmez/knoll/internal/model"
 )
@@ -61,7 +63,7 @@ type typeKeysJob struct {
 
 type typeKeysPart struct {
 	Text  map[string]string `json:"text"`  // the characters outside ASCII, each with its letterPair
-	Names []string          `json:"names"` // the key names that the keymap may not have
+	Names []string          `json:"names"` // the key names that the keymap may not have, also those of ASCII characters
 	Keys  int               `json:"keys"`  // the number of keys
 	Cmd   []string          `json:"cmd"`   // the xdotool command that types the part
 	In    string            `json:"in"`    // its stdin
@@ -96,6 +98,30 @@ func comboNeeds(combo string) []string {
 	return needs
 }
 
+// asciiNeeds has the name of each ASCII character that a keyboard layout may not have. All layouts have the blank, Tab
+// and Return.
+var asciiNeeds = func() (needs [0x80][]string) {
+	for c := rune('!'); c <= '~'; c++ {
+		name, ok := asciiKeysyms[c]
+		if !ok {
+			name = string(c)
+		}
+		needs[c] = []string{name}
+	}
+	return needs
+}()
+
+// comboASCII are the ASCII characters of a key combination, as in asciiNeeds.
+func comboASCII(combo string) []string {
+	var names []string
+	for name := range strings.SplitSeq(combo, "+") {
+		if len(name) == 1 || asciiNames[name] && name != "space" && name != "Return" && name != "Tab" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // letterPair are the characters of the key code for r, without and with Shift: a letter and its other case, or r two
 // times. A letter whose other case is in ASCII, such as the Turkish i without a dot, has no pair: ASCII stays on its own
 // keys.
@@ -108,8 +134,12 @@ func letterPair(r rune) string {
 	return string(r) + string(r)
 }
 
-// keyCodeOf names the key code that a need gets: the letterPair of a character, or the key name.
+// keyCodeOf names the key code that a need gets: the letterPair of a character, or the key name. The two cases of an
+// ASCII letter share one key code.
 func keyCodeOf(need string) string {
+	if len(need) == 1 {
+		return strings.ToLower(need)
+	}
 	if r := []rune(need); len(r) == 1 {
 		return letterPair(r[0])
 	}
@@ -166,7 +196,7 @@ func typeKeysStdin(action string, keys []typedKey, secret bool, command func(par
 			for _, need := range k.needs {
 				switch {
 				case seen[need]:
-				case action == model.InputType:
+				case action == model.InputType && need[0] >= utf8.RuneSelf:
 					p.Text[need] = keyCodeOf(need)
 				default:
 					p.Names = append(p.Names, need)
@@ -189,7 +219,7 @@ func typeKeysError(code int, stderr string, keys int, secret bool) error {
 	const nothing = "Nothing was typed."
 	switch code {
 	case exitNoPython:
-		return conflict("this den has no python3. Install python3 in the den, or use only ASCII characters and standard keys. %s", nothing)
+		return conflict("this den has no python3. Install python3 in the den, or use only standard keys and the ASCII characters of its keyboard layout. %s", nothing)
 	case exitUnknownName:
 		return badRequest("no key has the name %q. %s", detail, nothing)
 	case exitNoKeymap:
@@ -198,8 +228,11 @@ func typeKeysError(code int, stderr string, keys int, secret bool) error {
 		if secret {
 			return badRequest("the keymap has too few spare key codes")
 		}
-		return conflict("the keymap of this den has too few spare key codes for the characters outside ASCII. %s Put the text in the clipboard of the den, and paste it.", nothing)
+		return conflict("the keymap of this den has too few spare key codes for the characters that its keyboard layout does not have. %s Put the text in the clipboard of the den, and paste it.", nothing)
 	case exitKeymapChanged:
+		if secret {
+			return conflict("another program changed the keymap of the den during the typing. The app can have a part of the secret, or wrong characters.")
+		}
 		// Only a number: a program in the den can write anything here, also a secret.
 		typed := "a part"
 		if n, err := strconv.Atoi(detail); err == nil && n >= 0 && n <= keys {
@@ -251,11 +284,13 @@ type typingRun struct {
 	took     time.Duration // the real time, without the random spread, and with the wait for the key codes
 	counts   bool          // stdout has one line for each key that xdotool sent
 	keyCodes bool          // runs typeKeysProgram
+	ascii    []string      // what the keymap must have before the first key. Then cmd runs lookScript.
 }
 
 // planTyping makes the exec of a type or key action. cmd is the command of the immediate mode. An action whose keys
-// are all in every keymap runs xdotool alone.
-func planTyping(req model.InputRequest, o model.TypingOptions, cmd []string, keyCost time.Duration, secret bool) (typingRun, error) {
+// are all in the keymap runs xdotool alone. missing are the ASCII characters that an earlier exec of this action did not
+// find in the keymap (typingRun.ascii), or nil.
+func planTyping(req model.InputRequest, o model.TypingOptions, cmd []string, keyCost time.Duration, secret bool, missing []string) (typingRun, error) {
 	immediate := o.Mode == model.TypingImmediate
 	run := typingRun{cmd: cmd, counts: !immediate}
 	var keys []typedKey
@@ -267,6 +302,16 @@ func planTyping(req model.InputRequest, o model.TypingOptions, cmd []string, key
 	}
 	if err != nil {
 		return run, err
+	}
+	if missing == nil {
+		run.ascii = asciiOf(keys)
+	}
+	for i := range keys {
+		for _, name := range keys[i].ascii {
+			if slices.Contains(missing, name) {
+				keys[i].needs = append(keys[i].needs, name)
+			}
+		}
 	}
 	run.keys, run.keyCodes = len(keys), divideKeys(keys, secret)
 	var extra time.Duration
@@ -313,6 +358,12 @@ func planTyping(req model.InputRequest, o model.TypingOptions, cmd []string, key
 		if run.stdin, err = typeKeysStdin(req.Action, keys, secret, command); err != nil {
 			return run, err
 		}
+	}
+	if len(run.ascii) > 0 {
+		if immediate && !run.keyCodes {
+			run.cmd, run.stdin = immediateStdin(req, keys)
+		}
+		run.cmd = append([]string{"/bin/sh", "-c", lookScript, "sh"}, run.cmd...)
 	}
 	return run, nil
 }

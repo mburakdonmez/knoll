@@ -47,7 +47,8 @@ func typingDen(t *testing.T, isolation string) (*Runner, string, *[]typedExec) {
 	return r, b.ID, execs
 }
 
-// scriptTime is the time that xdotool needs for a script when each key takes the measured time, without the last key.
+// scriptTime is the time of a script when each key takes the measured time, without the last key. A "sleep" line counts
+// from the start of the key before it.
 func scriptTime(t *testing.T, script string, keyCost time.Duration) time.Duration {
 	t.Helper()
 	var total, last time.Duration
@@ -59,7 +60,7 @@ func scriptTime(t *testing.T, script string, keyCost time.Duration) time.Duratio
 			if err != nil {
 				t.Fatal(err)
 			}
-			total += time.Duration(math.Round(f*1000)) * time.Millisecond
+			total += max(time.Duration(math.Round(f*1000))*time.Millisecond-last, 0)
 		case strings.HasPrefix(line, "key "):
 			last = keyCost
 			total += last

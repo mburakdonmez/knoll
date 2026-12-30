@@ -85,7 +85,7 @@ func (r *Runner) motionInput(ctx context.Context, id string, req model.InputRequ
 	marker := randomHex(8)
 	stdin, script := io.Pipe()
 	feed := newLineFeed()
-	var errb bytes.Buffer
+	errb := capped{max: maxInputErrors}
 	opts := backend.ExecOptions{
 		Cmd: []string{"xdotool", "-"}, User: r.displayUser(rec), Timeout: timeout,
 		Env:   map[string]string{"DISPLAY": ":1", "KNOLL_INPUT": marker},

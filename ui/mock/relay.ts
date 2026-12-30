@@ -548,6 +548,14 @@ export class MockRelay {
     if (nodeLevel.includes(parts[0])) return need(node, 'manage')
     if (parts[0] === 'dens' && parts.length === 1) return need(node, method === 'POST' ? 'create' : 'view')
     if (parts[0] === 'clones' || parts[0] === 'imports') return need(node, 'create')
+    if (parts[0] === 'metrics' && method === 'GET') {
+      if (parts.length === 2 && (parts[1] === 'current' || parts[1] === 'node')) return need(node, 'view')
+      if (parts[1] === 'dens' && parts[2] && (parts.length === 3 || (parts.length === 4 && parts[3] === 'processes'))) {
+        const b = n.dens.get(parts[2])
+        if (!b || !this.denVisible(t, userId, b)) throw new HttpError(404, 'not_found', `den ${parts[2]} not found`)
+        return need(this.denTarget(t, b), parts[3] ? 'use' : 'view')
+      }
+    }
     if (parts[0] === 'dens' && parts[2] === 'clone' && parts[3] === 'source') {
       const b = n.dens.get(parts[1])
       if (!b || !this.denVisible(t, userId, b)) throw new HttpError(404, 'not_found', `den ${parts[1]} not found`)

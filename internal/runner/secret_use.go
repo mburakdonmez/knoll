@@ -328,14 +328,22 @@ func (r *Runner) typeSecret(ctx context.Context, id string, value []byte, out *m
 	if len(value) == 0 {
 		return conflict("the secret is empty")
 	}
-	res, err := r.input(ctx, id, model.InputRequest{Action: model.InputType, Text: string(value),
-		Typing: &model.TypingOptions{Mode: model.TypingFixed}}, true)
+	const tooLong = "the secret is too long to type. Use the clipboard or a file."
+	req := model.InputRequest{Action: model.InputType, Text: string(value), Typing: &model.TypingOptions{Mode: model.TypingFixed}}
+	if _, err := req.ResolveTyping(); err != nil { // the options are correct, so it is the time
+		return conflict(tooLong)
+	}
+	res, err := r.input(ctx, id, req, true)
 	out.Keys = res.Keys
 	if err == nil {
 		return nil
 	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("the typing stopped, and the app can have a part of the secret: %w", ctx.Err())
+	}
+	var e *Error
+	if errors.As(err, &e) && e.tooLong {
+		return conflict(tooLong)
 	}
 	switch Code(err) {
 	case model.ErrBadRequest:

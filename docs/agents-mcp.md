@@ -301,7 +301,7 @@ When the API refuses a call, the tool error tells the agent what to do next:
 | `forbidden` for a node folder (`dir`, `save_on_node_dir`) | Lists the folders the node accepts. Use one of them, or leave the folder out. |
 | Needs a newer Knoll (`needs_upgrade`) | Names the Knoll version the node needs, and the upgrade command. Ask the user to upgrade the node. |
 | Typing takes too long (`bad_request`) | The estimated typing time is over 5 minutes. Split the text or the key sequence, or choose a faster mode. `immediate` accepts every text of up to 10,000 characters. A shorter wait does not help when the keys alone take more than 5 minutes. |
-| Typing needs `python3`, or the keymap has too few spare keys (`conflict`) | Nothing was typed. The text has characters outside ASCII, or a key name is not a standard key. Install `python3` in the den, or use the clipboard. See [Characters outside ASCII](#characters-outside-ascii). |
+| Typing needs `python3`, or the keymap has too few spare keys (`conflict`) | Nothing was typed. The text has characters outside ASCII or characters that the keyboard layout of the den does not have, or a key name is not a standard key. Install `python3` in the den, or use the clipboard. See [Characters outside ASCII](#characters-outside-ascii). |
 | Another program changed the keymap during the typing (`conflict`) | A part of the text was typed, and the error gives the number of keys. Look at the app before you type the text again. |
 
 ## Typing speed
@@ -342,16 +342,17 @@ Measured wait between key presses, on one Linux node (linux-box, 31 Oct 2026), w
 
 Knoll had no extra wait before a rare symbol at the time of this measurement. So the `human` values do not include it. Knoll also typed the characters outside ASCII in another way at that time.
 
-gVisor adds more spread than `runc`. The node subtracts the measured cost of a key (25 ms in gVisor, 7 ms in `runc`) from each wait after a key, but not from the extra wait before a rare symbol, so the mean stays near the request. In every mode, `type_text` presses Return for a new line (`\n` or `\r\n`).
+gVisor adds more spread than `runc`. The wait counts from the start of a key to the start of the next one, so it includes the time of the key. The keys do not come faster than the wait, also on a fast computer. When a key takes longer than the wait, the next key follows at once. In every mode, `type_text` presses Return for a new line (`\n` or `\r\n`).
 
 ### Characters outside ASCII
 
-The keymap of a den has the characters of its keyboard layout. For another character, for example `ü`, `€` or `中`, Knoll puts the character on a spare key before it types the first key. This needs `python3` in the den. The Knoll images have it. `press_keys` does the same, and also needs `python3`, for a key name that is not a standard key. Examples are `udiaeresis`, `F13`, `Hyper_L` and all `XF86...` names, also when the layout has them.
+The keymap of a den has the characters of its keyboard layout. The layout `us` has all ASCII characters. For another character, for example `ü`, `€` or `中`, or `^` with the layout `de`, Knoll puts the character on a spare key before it types the first key. This needs `python3` in the den. The Knoll images have it. `press_keys` does the same, and also needs `python3`, for a key name that is not a standard key. Examples are `udiaeresis`, `F13`, `Hyper_L` and all `XF86...` names, also when the layout has them.
 
 What Knoll makes sure of:
 
 - The characters outside ASCII of a text with at most 10 different ones arrive complete, also when the app is busy for some seconds. A small and a capital letter count as one, so all Turkish letters are 7 characters. The app must read its keys in the 5 s after the last key. Some layout variants are an exception: see below.
-- When Knoll cannot type a character outside ASCII, the call fails before the first key: the den has no `python3`, its keymap has too few spare keys, or the key name does not exist.
+- The same is true for ASCII characters that the keyboard layout of the den does not have. Examples: `de`, `es` and `ca` have no `^` and no `` ` ``, `pt`, `se` and `ch` also have no `~`, and `ru` alone has no Latin letters. They count as characters outside ASCII, so a small and a capital letter also count as one. Knoll looks at the keymap before it types. This needs `xmodmap` in the den. The Knoll images have it.
+- When Knoll cannot type one of these characters, the call fails before the first key: the den has no `python3`, its keymap has too few spare keys, or the key name does not exist.
 - When another program changes one of these characters in the keymap during the typing, for example `setxkbmap`, and does not change it back, the call fails and says how many keys it typed.
 - The `type_text` and `press_keys` calls of one den run one after the other, also with only ASCII characters. So the texts of two callers do not mix. After a crash of the node, the old text can go on, and the next one can mix with it. A person who types in the VNC view does not wait.
 - A call that ends in the middle, for example after a cancel or a timeout, leaves no key down. The next call starts after that.
@@ -360,7 +361,7 @@ What Knoll cannot make sure of:
 
 - **A text with more than 10 different characters outside ASCII**, for example a Chinese text. Knoll uses the spare keys again and again. An app that does not read its keys for more than about 0.25 s can then get a wrong character, and the call does not fail. The clipboard is the safe way for such a text.
 - **An app that does not read its keys in the 5 s after the last key.** It can then lose characters outside ASCII or get wrong ones, and the call does not fail. This is also true for a typed secret.
-- **ASCII characters that the keyboard layout of the den does not have.** Examples: `de`, `es` and `ca` have no `^` and no `` ` ``, `pt`, `se` and `ch` also have no `~`, `be` has no `` ` `` and no `~`, and `ru` alone has no Latin letters. Knoll types these characters without this protection. An app can lose them, also when it is not busy, and the call does not fail. This is also true for a typed secret. The layout `us` has all ASCII characters.
+- **ASCII characters that the keyboard layout does not have, in a den without `xmodmap`.** This is possible with an own image. An app can lose these characters, and the call does not fail. Install the package `x11-xserver-utils` in the den.
 - **A change of the keymap that is taken back during the typing.** Knoll looks at the keymap before and after the text (a text with more than 10 different characters: also between its parts). When a program changes the layout and changes it back between two looks, characters can be lost or wrong, and the call does not fail.
 - **Characters that a layout variant types in a special way.** For example, with the variants `modern` and `apostrophe` of the layout `lv`, `Š` arrives as `"Š`. With the variant `unicode` of `hr`, `ǋ` can arrive as `ǌ`. The call does not fail. Of 98 layouts without a variant, none had this fault. Of 491 variants, 19 had it.
 - A person who types characters outside ASCII in the VNC view during a `type_text` or `press_keys` call can lose some of them. The VNC server causes this, also when Knoll types only ASCII.

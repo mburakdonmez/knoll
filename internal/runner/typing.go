@@ -19,8 +19,8 @@ var typingRand = func() *rand.Rand {
 	return rand.New(rand.NewChaCha8(seed))
 }
 
-// Measured mean cost of one key and its getmouselocation (a WSL test machine, 2026-10-31), subtracted from the next sleep.
-// A key never takes less than this, so the limit and the timeout of an action count it too.
+// Measured mean time of one key and its getmouselocation on a slow computer (a WSL test machine, 2026-10-31). The limit
+// and the timeout of an action count it when it is longer than the wait. The wait itself does not depend on it: see paceKeys.
 const (
 	keyCostRunsc = 25 * time.Millisecond
 	keyCostRunc  = 7 * time.Millisecond
@@ -52,6 +52,8 @@ type typedKey struct {
 	// needs are its characters or key names that the keymap may not have. divideKeys sets its part and the least time
 	// that it takes.
 	needs []string
+	// ascii are the names of its ASCII characters. Most keymaps have them.
+	ascii []string
 	part  int
 	least time.Duration
 }
@@ -73,9 +75,9 @@ func typingKeys(req model.InputRequest, o model.TypingOptions) ([]typedKey, erro
 			}
 			k := typedKey{pause: model.TypingPauseAfter(c), rare: o.Mode == model.TypingHuman && model.TypingRare(c)}
 			if name, ok := asciiKeysyms[c]; ok {
-				k.line = "key --clearmodifiers --delay 0 " + name
+				k.line, k.ascii = "key --clearmodifiers --delay 0 "+name, asciiNeeds[c]
 			} else if c < 0x80 {
-				k.line = "key --clearmodifiers --delay 0 " + string(c)
+				k.line, k.ascii = "key --clearmodifiers --delay 0 "+string(c), asciiNeeds[c]
 			} else {
 				// typeKeysProgram puts it in the keymap.
 				k.line, k.needs = "type --clearmodifiers --delay 0 -- "+string(c), []string{string(c)}
@@ -88,7 +90,7 @@ func typingKeys(req model.InputRequest, o model.TypingOptions) ([]typedKey, erro
 			if err != nil {
 				return nil, err
 			}
-			keys = append(keys, typedKey{line: "key --clearmodifiers --delay 0 " + norm, needs: comboNeeds(norm)})
+			keys = append(keys, typedKey{line: "key --clearmodifiers --delay 0 " + norm, needs: comboNeeds(norm), ascii: comboASCII(norm)})
 		}
 	default:
 		return nil, badRequest("typing is only for the type and key actions")
@@ -105,7 +107,7 @@ func immediateKeys(req model.InputRequest) ([]typedKey, error) {
 			if err != nil {
 				return nil, err
 			}
-			keys = append(keys, typedKey{line: norm, needs: comboNeeds(norm)})
+			keys = append(keys, typedKey{line: norm, needs: comboNeeds(norm), ascii: comboASCII(norm)})
 		}
 		return keys, nil
 	}
@@ -118,6 +120,8 @@ func immediateKeys(req model.InputRequest) ([]typedKey, error) {
 		k := typedKey{line: string(c)}
 		if c >= 0x80 {
 			k.needs = []string{k.line}
+		} else {
+			k.ascii = asciiNeeds[c]
 		}
 		keys = append(keys, k)
 	}
@@ -162,9 +166,9 @@ func checkTypingTime(keys []typedKey, o model.TypingOptions, keyCost, extra time
 		return nil
 	}
 	if keysOnly > model.MaxTypingDuration {
-		return badRequest("%s; a key takes up to %s in this den, also with a shorter wait", err, slowest)
+		err = fmt.Errorf("%w; a key takes up to %s in this den, also with a shorter wait", err, slowest)
 	}
-	return badRequest("%s", err)
+	return &Error{Code: model.ErrBadRequest, Message: err.Error(), tooLong: true}
 }
 
 // meanGapMS is the mean time in ms from one key to the next when the key itself takes keyMS: the mean of the larger of
@@ -204,35 +208,33 @@ func inputTimeout(d time.Duration) time.Duration {
 	return min(30*time.Second+d*3/2, maxInputTimeout)
 }
 
-// typingScripts are the "xdotool -" scripts of a fixed or human action, one for each part, and their real time: for each
-// key but the last, the larger of its wait and the time that the key takes, plus the extra waits before rare symbols.
-// getmouselocation after each key prints one line: the output counts the keys sent.
+// typingScripts are the scripts of a fixed or human action, one for each part, and their real time: for each key but the
+// last, the larger of the time that it takes and its wait, with the extra wait before a rare symbol.
+// getmouselocation after each key prints one line: the output counts the keys sent. A "sleep" line is not for xdotool. It
+// is the time from the start of a key to the start of the next one, for paceKeys and typekeys.py.
 func typingScripts(keys []typedKey, o model.TypingOptions, keyCost time.Duration, rng *rand.Rand) ([]string, time.Duration) {
 	var scripts []string
 	var b strings.Builder
 	var total time.Duration
 	for i, k := range keys {
-		// The time of the previous key comes off the wait after it, never off the extra wait of a rare symbol.
-		var s time.Duration
+		var s, key time.Duration
 		if i > 0 {
 			prev := keys[i-1]
-			s = max(typingWait(o, prev.pause, rng)-keyCost, 0)
-			total += max(keyCost+s, prev.least)
+			s, key = typingWait(o, prev.pause, rng), max(keyCost, prev.least)
 			if k.part != prev.part {
 				scripts = append(scripts, b.String())
 				b.Reset()
 			}
 		}
 		if k.rare {
-			extra := rareWait(o, rng)
-			total += extra
-			s += extra
+			s += rareWait(o, rng)
 		}
+		total += max(s, key)
 		if s > 0 {
 			fmt.Fprintf(&b, "sleep %d.%03d\n", s/time.Second, (s%time.Second)/time.Millisecond)
 		}
 		b.WriteString(k.line)
-		b.WriteString("\ngetmouselocation\n")
+		b.WriteString(keyEnd)
 	}
 	return append(scripts, b.String()), total
 }
@@ -267,10 +269,20 @@ left=1; if [ $n -lt 20 ]; then kill "${p#/proc/}"; else kill -9 "${p#/proc/}"; f
 // server repeats this key and drops its next press.
 const releaseKeysScript = `xdotool keyup --delay 0 $(seq -w 8 255)`
 
-// lineCounter counts the lines written to it.
-type lineCounter struct{ n atomic.Int64 }
+// lineCounter counts the lines written to it, and tells paceKeys about each one.
+type lineCounter struct {
+	n     atomic.Int64
+	lines chan struct{}
+}
 
 func (c *lineCounter) Write(p []byte) (int, error) {
-	c.n.Add(int64(bytes.Count(p, []byte{'\n'})))
+	n := bytes.Count(p, []byte{'\n'})
+	c.n.Add(int64(n))
+	for range n {
+		select {
+		case c.lines <- struct{}{}:
+		default: // nobody waits for it
+		}
+	}
 	return len(p), nil
 }
