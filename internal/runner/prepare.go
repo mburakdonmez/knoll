@@ -225,6 +225,9 @@ func (r *Runner) runRuntime(ctx context.Context, id, action string, res *model.E
 		switch eng.Status {
 		case model.EngineInstalling, model.EngineStarting, model.EngineStopping:
 		case model.EngineError:
+			if ctx.Err() != nil { // a look with an ended context says nothing about the engine
+				return ctx.Err()
+			}
 			return fmt.Errorf("%s runtime: %s", engineName(id), eng.Detail)
 		default:
 			if action == model.EngineActionInstall {

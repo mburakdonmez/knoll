@@ -56,7 +56,7 @@ Each long task of a node is a job: a runtime install or start, an image download
 
 - Open the **Jobs** panel with the button in the header. It shows the jobs of every node: running, queued, and finished in the last hour.
 - **Cancel** stops a job and removes what it made: a canceled download deletes its partial file, and a canceled build removes the image layers that it made. Knoll deletes only what the job can name as its own. Containers and images that you make during the job stay, and a layer that you use or tag stays too.
-- **Retry** queues a failed or canceled job again.
+- **Retry** queues a failed or canceled job again, with the failed and canceled jobs that it needs. The retry of an image load also runs its download again, because the file can be gone. If the download is not in the list any more, prepare the image again. Knoll refuses it when a newer job does the same work.
 - From the CLI: `knoll job ls`, `knoll job cancel <id>`, `knoll job retry <id>`.
 
 ### Image updates
@@ -117,6 +117,8 @@ Knoll looks for a Docker engine in this order:
 1. `DOCKER_HOST`
 2. The current `docker context`
 3. The usual sockets: `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, `~/.colima/default/docker.sock`, `~/.rd/docker.sock`, and on Windows `npipe:////./pipe/docker_engine`
+
+A `DOCKER_HOST` without a scheme is a TCP address, as in the Docker CLI: `localhost:2375` is `tcp://localhost:2375`. The path of a socket or a pipe needs its scheme, for example `unix:///var/run/docker.sock`. When Knoll cannot use the value, it tries the other endpoints, and the Docker card shows the error. `DOCKER_CERT_PATH` applies to each `tcp://` endpoint, and not to sockets, named pipes and the built-in runtime. If its certificates are missing, `tcp://` endpoints do not work.
 
 If nothing answers, the Docker card shows **Not running**, buttons that open the download pages of Docker Desktop, OrbStack, Colima and Rancher Desktop, and **Use Built-in**. The arrow next to **Not running** shows the raw error, with a copy button. To use another endpoint, select the gear icon, or run `knoll runtime default docker --endpoint ...`.
 
@@ -257,7 +259,7 @@ Where Knoll runs the root steps:
 | macOS | In the Lima VM, with `sudo` |
 | Windows | In the WSL distribution, as root |
 
-**Automatic update.** The setting `engine_auto_update` (default `on`) is the switch **Update gVisor automatically after a Knoll update** on the card. When it is on, the node checks one time when it connects to the running built-in runtime. If gVisor is older than the pin, the node waits until no den on the runtime is created, started or stopped (at most 30 minutes), then it starts the job. The node logs the result and keeps it in `config.json` (`builtin_gvisor_update`). The node tries one time for each Knoll version. A failure stays on the card with its reason. The card shows **Update gVisor `<old>` → `<new>`** when the automatic update is off or failed.
+**Automatic update.** The setting `engine_auto_update` (default `on`) is the switch **Update gVisor automatically after a Knoll update** on the card. When it is on, the node checks one time when it connects to the running built-in runtime. If gVisor is older than the pin, the node waits until no den on the runtime is created, started or stopped (at most 30 minutes), then it starts the job. The node logs the result and keeps it in `config.json` (`builtin_gvisor_update`). The node tries one time for each Knoll version. A failure stays on the card with its reason. An update that you cancel counts too. If Knoll stops during the update, the next start does it again. The card shows **Update gVisor `<old>` → `<new>`** when the automatic update is off or failed.
 
 CLI: `knoll settings set engine_auto_update off`. API: the engine actions `update_gvisor` and `set_auto_update` (`auto_update`) of `builtin`, and `Engine.versions` and `Engine.auto_update`.
 

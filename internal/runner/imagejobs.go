@@ -134,8 +134,8 @@ func (m *imageManager) runDownload(ctx context.Context, id string, kind model.De
 }
 
 // runLoad streams the downloaded tarball into the engine and checks the tag.
-// It deletes the tarball after a load; a canceled or failed load leaves no
-// image (the tarball stays only after a failure).
+// The queue deletes the tarball after it (jobs.Spec.Unused); a canceled or
+// failed load leaves no image (the tarball stays only after a failure).
 func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKind, im releaseImage, report func(*model.Progress)) error {
 	_, be, info, err := m.r.engineBackend(ctx, id)
 	if err != nil {
@@ -145,7 +145,6 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 	ref := images.Tag(string(kind))
 	if st, _, _ := engineState(ctx, be, kind); st == model.ImageReady {
 		m.setKnown(id, info.Identity, kind, st)
-		removeFile(m.r, dst)
 		return nil
 	}
 	fi, err := os.Stat(dst)
@@ -168,13 +167,14 @@ func (m *imageManager) runLoad(ctx context.Context, id string, kind model.DenKin
 	}
 	stop()
 	if err != nil {
-		m.undo(be, before, ref, &out)
+		if !errors.Is(err, errLoadLeft) {
+			m.undo(be, before, ref, &out)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return err
 	}
-	removeFile(m.r, dst)
 	m.cleanup(ctx, id, be, before.identity, kind)
 	m.r.log.Info("image ready", "engine", id, "kind", kind, "source", model.ImageSourceRelease)
 	return nil
@@ -193,7 +193,7 @@ func loadFile(ctx context.Context, r *Runner, be backend.Backend, path, ref stri
 	defer end()
 	if err := be.LoadImage(lctx, &countingReader{ctx: ctx, r: f, moved: moved}, out.add); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return r.loadCanceled(ctx, lctx, ref)
 		}
 		return fmt.Errorf("load %s: %w", ref, err)
 	}
@@ -362,7 +362,7 @@ const stepsEnd = 10 * time.Second
 // undo removes only what a canceled or failed build or load can name as its own: the tag ref and the images of out.
 // Never delete something because it is new: the user works in the same engine (docs/ARCHITECTURE.md, "Jobs").
 func (m *imageManager) undo(be backend.Backend, before engineSnapshot, ref string, out *jobOutput) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.r.ctx), cleanupTimeout)
+	ctx, cancel := m.r.undoContext()
 	defer cancel()
 	ctx, end := m.r.whileAnswers(ctx, be)
 	defer end()

@@ -645,7 +645,9 @@ func (r *Runner) loadCloneImage(ctx context.Context, be backend.Backend, archive
 		}
 	}
 	if err != nil {
-		r.img.undo(be, before, ref, &out)
+		if !errors.Is(err, errLoadLeft) {
+			r.img.undo(be, before, ref, &out)
+		}
 		return err
 	}
 	return nil

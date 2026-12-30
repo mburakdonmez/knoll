@@ -545,8 +545,14 @@ func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel
 		Run: r.jobRun(func(ctx context.Context, report func(*model.Progress)) error {
 			return m.track(id, kind, source, m.runDownload(ctx, id, kind, rel, im, report))
 		}),
-		// A canceled download leaves nothing; a failed one keeps its .part for a retry.
-		OnCancel: func() { removeFile(r, dst+".part") },
+		// A canceled download leaves nothing; a failed one keeps its .part for a retry. Another engine can use the
+		// same file: the path has only the version of the image.
+		File: dst, Write: true,
+		Unused: func(state string) {
+			if state == model.JobCanceled {
+				removeFile(r, dst+".part")
+			}
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -557,7 +563,7 @@ func (m *imageManager) enqueue(id string, kind model.DenKind, source string, rel
 		Run: r.jobRun(func(ctx context.Context, report func(*model.Progress)) error {
 			return m.track(id, kind, source, m.runLoad(ctx, id, kind, im, report))
 		}),
-		OnCancel: func() { removeFile(r, dst) },
+		File: dst, Unused: func(string) { removeFile(r, dst) },
 	})
 	if err != nil {
 		return nil, err

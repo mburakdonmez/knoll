@@ -1,9 +1,12 @@
 package docker
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -44,7 +47,7 @@ func Candidates(custom string) []Candidate {
 		}
 	}
 	add(Candidate{Host: custom, Source: "custom endpoint", Selected: true, Named: true})
-	add(Candidate{Host: os.Getenv("DOCKER_HOST"), Source: "DOCKER_HOST", Selected: true, Named: true})
+	add(Candidate{Host: envHost(os.Getenv("DOCKER_HOST")), Source: "DOCKER_HOST", Selected: true, Named: true})
 	home, _ := os.UserHomeDir()
 	configDir := os.Getenv("DOCKER_CONFIG")
 	if configDir == "" && home != "" {
@@ -69,6 +72,26 @@ func Candidates(custom string) []Candidate {
 		}
 	}
 	return out
+}
+
+// envHost reads the value of DOCKER_HOST as the docker CLI does: without a scheme it is a TCP address, by default
+// localhost and port 2375. A value that is no address stays as it is, and the client gives the error. Unlike the CLI,
+// this is also so for the path of a socket or a pipe: whatever listens on port 2375 is not the engine that the user means.
+func envHost(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.Contains(v, "://") {
+		return v
+	}
+	for _, local := range []string{"/", `\\`, "unix:", "npipe:"} {
+		if strings.HasPrefix(v, local) {
+			return v
+		}
+	}
+	u, err := url.Parse("tcp://" + v)
+	if err != nil {
+		return v
+	}
+	return "tcp://" + net.JoinHostPort(cmp.Or(u.Hostname(), "localhost"), cmp.Or(u.Port(), "2375")) + u.Path
 }
 
 // SearchedPlaces describes where Candidates looks, for "not found" messages.

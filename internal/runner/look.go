@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -666,6 +667,7 @@ func (r *Runner) probeDocker(ctx context.Context, limit time.Duration, only func
 		}
 		start := time.Now()
 		be, err := r.deps.dial(c.Host)
+		unusable := ""
 		if err == nil {
 			var info backend.EngineInfo
 			if info, err = ask(ctx, limit, be.Info); err == nil {
@@ -676,6 +678,9 @@ func (r *Runner) probeDocker(ctx context.Context, limit time.Duration, only func
 				return be, p, nil
 			}
 			be.Close()
+		} else {
+			unusable = fmt.Sprintf("Knoll cannot use the endpoint %s (%s): %v", c.Host, c.Source, err)
+			p.detail = cmp.Or(p.detail, unusable)
 		}
 		if ctx.Err() != nil {
 			return nil, p, ctx.Err()
@@ -687,7 +692,7 @@ func (r *Runner) probeDocker(ctx context.Context, limit time.Duration, only func
 		away := conn.awayLocked(c.Host, err, start)
 		r.engineMu.Unlock()
 		if !away && p.silent == "" {
-			p.silent, silentErr = c.Host, err
+			p.silent, p.unusable, silentErr = c.Host, unusable, err
 		}
 		why := err.Error()
 		if isSilent(err) {
@@ -744,7 +749,7 @@ func (r *Runner) whileAnswers(ctx context.Context, be backend.Backend) (context.
 }
 
 // untilSilent is ctx, and goes on after its end as long as be answers (whileAnswers). It is for a load that the engine
-// finishes also after a cancel.
+// finishes also after a cancel. When Knoll closes, it ends cleanupTimeout after CloseSoon at the latest: see loadCanceled.
 func (r *Runner) untilSilent(ctx context.Context, be backend.Backend) (context.Context, context.CancelFunc) {
 	out, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	ended := make(chan struct{})
@@ -752,8 +757,12 @@ func (r *Runner) untilSilent(ctx context.Context, be backend.Backend) (context.C
 		defer close(ended)
 		w, end := r.whileAnswers(out, be)
 		defer end()
-		<-w.Done()
-		cancel(context.Cause(w))
+		select {
+		case <-w.Done():
+			cancel(context.Cause(w))
+		case <-r.loadsCtx.Done():
+			cancel(errLoadLeft)
+		}
 	})
 	return out, func() {
 		started := !stop()
@@ -761,6 +770,26 @@ func (r *Runner) untilSilent(ctx context.Context, be backend.Backend) (context.C
 			<-ended
 		}
 	}
+}
+
+// undoContext is for the removal of what a job made. It ends after cleanupTimeout. When Knoll closes, it ends with the
+// waits for the image loads: a load and its undo have one limit together.
+func (r *Runner) undoContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cleanupTimeout)
+	stop := context.AfterFunc(r.loadsCtx, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+// errLoadLeft is the end of a load that the engine still works on when Knoll closes. Nobody undoes this load.
+var errLoadLeft = fmt.Errorf("Knoll closes and leaves the image load to the engine: %w", context.Canceled)
+
+// loadCanceled is the error of a load of ref whose ctx ended. lctx is the context of its call, from untilSilent.
+func (r *Runner) loadCanceled(ctx, lctx context.Context, ref string) error {
+	if errors.Is(context.Cause(lctx), errLoadLeft) {
+		r.log.Warn("Knoll closes and leaves an image load to the engine: this image can stay there", "image", ref)
+		return errLoadLeft
+	}
+	return ctx.Err()
 }
 
 // silentCause is err, or errNoAnswer when whileAnswers ended ctx.

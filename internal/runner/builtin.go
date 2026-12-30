@@ -19,12 +19,13 @@ func builtinManager(home string, off bool) EngineManager {
 
 // engineErr maps an engine manager error to an API error: bad requests stay
 // 400, everything else means the action is not allowed in the current state.
+// A cancel stays a cancel: the job queue looks for it.
 func engineErr(err error) error {
 	var e *Error
 	switch {
 	case err == nil:
 		return nil
-	case errors.As(err, &e):
+	case errors.As(err, &e), errors.Is(err, context.Canceled):
 		return err
 	case errors.Is(err, engine.ErrBadRequest):
 		return badRequest("%v", err)

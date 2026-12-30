@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -588,4 +589,146 @@ func TestEndedJobWithoutRetryKeepsNoData(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A retry can take a job with it that was queued before a job that it needs. The retried jobs run in the order of their
+// dependencies, so a job that waits never blocks the job that it waits for (#102).
+func TestRetryInTheOrderOfTheDependencies(t *testing.T) {
+	q := New("n1")
+	defer q.Close()
+	var fails atomic.Bool
+	fails.Store(true)
+	run := func(context.Context, func(*model.Progress)) error {
+		if fails.Load() {
+			return errors.New("no network")
+		}
+		return nil
+	}
+	hold := newGate()
+	spec := func(title string, run func(context.Context, func(*model.Progress)) error, after ...string) model.Job {
+		return q.mustEnqueue(Spec{Kind: "k", Title: title, Engine: "e", Heavy: true, After: after, Run: run})
+	}
+	first := spec("other", hold.run)
+	hold.waitStarted(t)
+	install := spec("install", run)
+	start := spec("start", run, install.ID)
+	image := spec("image", run, start.ID)
+	if _, err := q.Cancel(context.Background(), image.ID); err != nil {
+		t.Fatal(err)
+	}
+	hold.release <- nil
+	waitState(t, q, first.ID, model.JobDone)
+	waitState(t, q, start.ID, model.JobFailed)
+	if _, err := q.Retry(install.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, q, start.ID, model.JobFailed)
+	fails.Store(false)
+	if _, err := q.Retry(image.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []model.Job{install, start, image} {
+		waitState(t, q, j.ID, model.JobDone)
+	}
+}
+
+// Two jobs with one Key are never active at the same time: a retry is refused, also when it would take the second one
+// with it.
+func TestRetryRefusesASecondJobWithTheKey(t *testing.T) {
+	ctx := context.Background()
+	boom := func(context.Context, func(*model.Progress)) error { return errors.New("boom") }
+	refused := func(t *testing.T, q *Queue, id, other string, want map[string]string) {
+		t.Helper()
+		if _, err := q.Retry(id); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "because the job "+other+" does the same work") {
+			t.Errorf("retry of %s = %v, want a conflict with %s", id, err, other)
+		}
+		for id, state := range want {
+			if j, _ := q.Get(id); j.State != state {
+				t.Errorf("job %s is %s, want %s", id, j.State, state)
+			}
+		}
+	}
+	t.Run("the job itself", func(t *testing.T) {
+		q := New("n1")
+		defer q.Close()
+		old := q.mustEnqueue(Spec{Kind: "k", Key: "x", Run: boom})
+		waitState(t, q, old.ID, model.JobFailed)
+		g := newGate()
+		now := q.mustEnqueue(Spec{Kind: "k", Key: "x", Run: g.run})
+		g.waitStarted(t)
+		refused(t, q, old.ID, now.ID, map[string]string{old.ID: model.JobFailed, now.ID: model.JobRunning})
+		g.release <- nil
+		waitState(t, q, now.ID, model.JobDone)
+		if _, err := q.Retry(old.ID); err != nil {
+			t.Errorf("a retry after the end of the other job = %v", err)
+		}
+	})
+	t.Run("a job that it needs", func(t *testing.T) {
+		q := New("n1")
+		defer q.Close()
+		dl := q.mustEnqueue(Spec{Kind: "k", Key: "dl", Run: boom})
+		ld := q.mustEnqueue(Spec{Kind: "k", After: []string{dl.ID}, Run: boom})
+		waitState(t, q, ld.ID, model.JobFailed)
+		g := newGate()
+		now := q.mustEnqueue(Spec{Kind: "k", Key: "dl", Run: g.run})
+		g.waitStarted(t)
+		refused(t, q, ld.ID, now.ID, map[string]string{dl.ID: model.JobFailed, ld.ID: model.JobFailed, now.ID: model.JobRunning})
+		g.release <- nil
+	})
+	t.Run("the finished job that wrote its file", func(t *testing.T) {
+		q := New("n1")
+		defer q.Close()
+		ok := func(context.Context, func(*model.Progress)) error { return nil }
+		dl := q.mustEnqueue(Spec{Kind: "k", Key: "dl", File: "f", Write: true, Run: ok})
+		ld := q.mustEnqueue(Spec{Kind: "k", After: []string{dl.ID}, File: "f", Run: boom})
+		waitState(t, q, ld.ID, model.JobFailed)
+		g := newGate()
+		now := q.mustEnqueue(Spec{Kind: "k", Key: "dl", File: "f", Write: true, Run: g.run})
+		g.waitStarted(t)
+		refused(t, q, ld.ID, now.ID, map[string]string{dl.ID: model.JobDone, ld.ID: model.JobFailed, now.ID: model.JobRunning})
+		g.release <- nil
+	})
+	t.Run("a job that comes back with it", func(t *testing.T) {
+		q := New("n1")
+		defer q.Close()
+		g := newGate()
+		install := q.mustEnqueue(Spec{Kind: "k", Run: g.run})
+		g.waitStarted(t)
+		old := q.mustEnqueue(Spec{Kind: "k", Key: "x", After: []string{install.ID}, Run: boom})
+		if _, err := q.Cancel(ctx, old.ID); err != nil {
+			t.Fatal(err)
+		}
+		now := q.mustEnqueue(Spec{Kind: "k", Key: "x", After: []string{install.ID}, Run: boom})
+		g.release <- errors.New("boom")
+		waitState(t, q, now.ID, model.JobFailed)
+		refused(t, q, old.ID, now.ID, map[string]string{install.ID: model.JobFailed, old.ID: model.JobCanceled, now.ID: model.JobFailed})
+	})
+}
+
+// A job that runs again needs its file again, so the finished job that wrote it runs before it. Other finished jobs that
+// it needs do not run again.
+func TestRetryWritesTheFileAgain(t *testing.T) {
+	q := New("n1")
+	defer q.Close()
+	var installs, writes atomic.Int32
+	count := func(n *atomic.Int32) func(context.Context, func(*model.Progress)) error {
+		return func(context.Context, func(*model.Progress)) error { n.Add(1); return nil }
+	}
+	install := q.mustEnqueue(Spec{Kind: "k", Run: count(&installs)})
+	dl := q.mustEnqueue(Spec{Kind: "k", After: []string{install.ID}, File: "f", Write: true, Run: count(&writes)})
+	g := newGate()
+	ld := q.mustEnqueue(Spec{Kind: "k", After: []string{install.ID, dl.ID}, File: "f", Run: g.run})
+	g.waitStarted(t)
+	if _, err := q.Cancel(context.Background(), ld.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Retry(ld.ID); err != nil {
+		t.Fatal(err)
+	}
+	g.waitStarted(t)
+	if installs.Load() != 1 || writes.Load() != 2 {
+		t.Errorf("%d installs and %d writes, want 1 and 2", installs.Load(), writes.Load())
+	}
+	g.release <- nil
+	waitState(t, q, ld.ID, model.JobDone)
 }

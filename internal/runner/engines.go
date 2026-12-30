@@ -143,10 +143,11 @@ type dockerProbe struct {
 	source     string
 	named      bool // host is an endpoint that the user named for Knoll
 	isolations []string
-	detail     string
+	detail     string           // why none answers; with found: the first endpoint that Knoll cannot use, for example a bad DOCKER_HOST
 	denied     bool             // a socket exists but the user may not use it
 	missed     docker.Candidate // the first selected endpoint that did not answer
 	silent     string           // the first endpoint that gave no answer and is not proven to be away
+	unusable   string           // why Knoll cannot use the endpoint silent at all, "": it can ask it
 }
 
 // wantedEndpoint is a Docker endpoint that Knoll goes back to. host "" is none.
@@ -661,8 +662,16 @@ func (r *Runner) engineCards(ctx context.Context) []model.Engine {
 			d.Endpoint = dc.host
 		}
 		d.Status, d.Detail, d.NoAnswerSince = model.EngineNotFound, dc.noAnswerDetailLocked(d.Endpoint, scoped), dc.noAnswerSinceLocked()
+		if dc.be == nil && r.docker.unusable != "" { // to wait or to restart Docker does not help
+			if d.Detail = strings.TrimRight(r.docker.unusable, ". ") + "."; scoped {
+				d.Detail = "Knoll cannot use the Docker endpoint of this node. The operator of the node must correct it."
+			}
+		}
 	case r.docker.found:
 		d.Status, d.Endpoint, d.Isolations = model.EngineRunning, r.docker.host, r.docker.isolations
+		if !scoped {
+			d.Detail = r.docker.detail
+		}
 		var info *backend.EngineInfo
 		if dc.be != nil && dc.info != nil {
 			info = dc.info
