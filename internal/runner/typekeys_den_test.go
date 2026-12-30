@@ -137,6 +137,12 @@ func (d *keyDen) setKeymap(keymap map[int][]int) {
 		state["changes"] = append(state["changes"].([]any), []any{0, code, symbols})
 	}
 	d.state, _ = json.Marshal(state)
+	d.f.keymap = func() string {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.step([]string{"xmodmap", "-pke"}, "", 0)
+		return d.keyDenResult.Stdout
+	}
 }
 
 // cancel cancels an action after ms of its den. The other actions run as before.

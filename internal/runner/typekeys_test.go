@@ -183,7 +183,7 @@ func TestTypingRefusesControlCharacters(t *testing.T) {
 	}
 }
 
-// ASCII text and standard keys need no Python: the exec is the one of v0.3.1.
+// ASCII text and standard keys need no Python when the keymap has them.
 func TestASCIIInputStaysOneXdotoolExec(t *testing.T) {
 	r, id, execs := typingDen(t, model.RuntimeRunsc)
 	for _, tt := range []struct {
@@ -191,12 +191,13 @@ func TestASCIIInputStaysOneXdotoolExec(t *testing.T) {
 		cmd    []string
 		script string
 	}{
-		{typeReq("-rf \x1b~", nil), []string{"xdotool", "type", "--clearmodifiers", "--delay", "12", "--", "-rf \x1b~"}, ""},
-		{typeReq("a\nb", nil), []string{"/bin/sh", "-c", immediateTypeScript, "sh", "a", "b"}, ""},
+		{typeReq("-rf \x1b~", nil), []string{"xdotool", "type", "--clearmodifiers", "--delay", "12", "--file", "-"}, "-rf \x1b~"},
+		{typeReq("a\nb", nil), []string{"/bin/sh", "-c", "read -r _ || exit; " + immediateTypeScript, "sh", "a", "b"}, "\n"},
 		{typeReq("a~", fixedMS(60)), []string{"xdotool", "-"},
 			"key --clearmodifiers --delay 0 a\ngetmouselocation\nsleep 0.035\nkey --clearmodifiers --delay 0 asciitilde\ngetmouselocation\n"},
 		{model.InputRequest{Action: model.InputKey, Keys: "ctrl+a 38 F5 KP_Enter Page_Up Control_L+Shift_R+Home Caps_Lock ampersand & Super_L"},
-			strings.Fields("xdotool key --clearmodifiers -- ctrl+a 38 F5 KP_Enter Page_Up Control_L+Shift_R+Home Caps_Lock ampersand ampersand Super_L"), ""},
+			[]string{"xdotool", "-"}, "key --clearmodifiers -- ctrl+a 38 F5 KP_Enter Page_Up Control_L+Shift_R+Home Caps_Lock ampersand ampersand Super_L\n"},
+		{model.InputRequest{Action: model.InputKey, Keys: "ctrl+Home Return"}, strings.Fields("xdotool key --clearmodifiers -- ctrl+Home Return"), ""},
 		{model.InputRequest{Action: model.InputKey, Keys: "Enter Alt+F4", Typing: fixedMS(1)}, []string{"xdotool", "-"},
 			"key --clearmodifiers --delay 0 Return\ngetmouselocation\nkey --clearmodifiers --delay 0 alt+F4\ngetmouselocation\n"},
 	} {

@@ -165,6 +165,8 @@ class Den:
             for line in stdin.splitlines():
                 self.xdotool_line(line.split(" "), table)
             return 0
+        if arguments[-2:] == ["--file", "-"]:
+            arguments = arguments[:-2] + ["--", stdin]
         self.xdotool_line(arguments, table)
         return 0
 
@@ -230,6 +232,12 @@ class Den:
     # The exec.
 
     def run(self, command, stdin):
+        if command[0] == "xmodmap":
+            names = {symbol: name for name, symbol in list(ASCII_NAMES.items()) + list(NAMED.items())}
+            for code, symbols in sorted(self.keymap.items()):
+                known = [names.get(symbol) or character_of(symbol) or "NoSymbol" for symbol in symbols if any(symbols)]
+                self.output += "keycode %3d = %s\n" % (code, " ".join(known))
+            return 0
         if command[0] == "xdotool":
             return self.xdotool(command[1:], stdin)
         if command[:2] != ["/bin/sh", "-c"]:
@@ -239,6 +247,8 @@ class Den:
                 self.xdotool(["keyup"] + ["%03d" % code for code in range(8, 256)], "")
             return 0
         if len(command) > 4:  # the lines of a text, with Return between them
+            if "read -r _" in command[2] and not stdin:
+                return 1
             for number, line in enumerate(command[4:]):
                 if number:
                     self.xdotool(["key", "--clearmodifiers", "Return"], "")
@@ -247,6 +257,8 @@ class Den:
             return 0
         if self.request.get("python") is False:
             return 41 if "exit 41" in command[2] else 127
+        if not stdin:  # the node closes it when the keymap does not have a character
+            return 1
         program = self.load_program(command[3])
         return program["type_job"](json.loads(stdin))
 

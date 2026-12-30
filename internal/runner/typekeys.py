@@ -10,7 +10,7 @@ The node puts typekeys_x11.py before this file. Display, Refusal, NO_KEYMAP and 
 stdin is a JSON object:
   parts  the action in pieces, in order. Each has
     text   the characters outside ASCII, each with the two characters of its key code: without and with Shift
-    names  the key names that the keymap may not have
+    names  the key names that the keymap may not have, also those of ASCII characters
     keys   the number of keys
     cmd    the xdotool command
     in     the standard input of the command
@@ -173,7 +173,7 @@ def needs_of(display, part):
 
     xdotool compares characters for a text, and symbols for a key name, so a name has no character here. The X server
     makes a pair of one Latin-1 letter itself, and xdotool then types a capital letter as a small one. So a key code
-    always gets two symbols.
+    always gets two symbols. A letter gets both cases, so Shift works, but not when only one of them is in ASCII.
     """
     needs = []
     for character, pair in part["text"].items():
@@ -183,8 +183,8 @@ def needs_of(display, part):
         if not 0 < symbol <= MAX_SYMBOL:
             raise Refusal(UNKNOWN_NAME, name)
         cases = display.cases_of(symbol)
-        outside = all(display.character_of(case) > "\x7f" for case in cases)
-        needs.append((symbol, None, cases if outside and symbol in cases else [symbol, symbol]))
+        same_side = len({display.character_of(case) > "\x7f" for case in cases}) == 1
+        needs.append((symbol, None, cases if same_side and symbol in cases else [symbol, symbol]))
     return needs
 
 

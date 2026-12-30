@@ -51,7 +51,12 @@ func (h *heldExecs) exec(_ context.Context, opts backend.ExecOptions) (backend.E
 			name = character
 		}
 	case "-":
-		name = "secret"
+		in, _ := io.ReadAll(opts.Stdin)
+		if text, script := strings.CutPrefix(string(in), "key --clearmodifiers -- "); script {
+			name = strings.TrimSpace(text)
+		} else if name = string(in); strings.Contains(name, "getmouselocation") {
+			name = "secret"
+		}
 	}
 	if isStop(opts.Cmd) {
 		name = "stop"
@@ -214,6 +219,12 @@ func TestTypedSecretErrorHasNoTextOfTheDen(t *testing.T) {
 				t.Errorf("exit %d: %v", exit, err)
 			}
 		}
+	}
+	if err := typeKeysError(exitKeymapChanged, "4", 9, true); Code(err) != model.ErrConflict || strings.ContainsAny(err.Error(), "0123456789") {
+		t.Errorf("a secret and a changed keymap: %v", err)
+	}
+	if s := logs.String(); !strings.Contains(s, "input stopped") || strings.Contains(s, "keys=") || strings.Contains(s, "keys_sent=") {
+		t.Errorf("log: %s", s)
 	}
 	for detail, want := range map[string]string{"4": "typed 4 of 9 keys", "": "typed a part of 9 keys", "10": "typed a part of 9 keys", "-1": "typed a part of 9 keys", "ü": "typed a part of 9 keys"} {
 		if err := typeKeysError(exitKeymapChanged, "a line\n"+detail, 9, false); !strings.Contains(err.Error(), want) {

@@ -149,7 +149,9 @@ func TestInputTypingExec(t *testing.T) {
 		if opts.Stdin != nil {
 			b, _ := io.ReadAll(opts.Stdin)
 			in = string(b)
-			_, _ = io.WriteString(opts.Stdout, strings.Repeat("x:1 y:1 screen:0 window:1\n", strings.Count(in, "getmouselocation")))
+			if opts.Stdout != nil {
+				_, _ = io.WriteString(opts.Stdout, strings.Repeat("x:1 y:1 screen:0 window:1\n", strings.Count(in, "getmouselocation")))
+			}
 		}
 		mu.Lock()
 		execs, stdins = append(execs, opts), append(stdins, in)
@@ -160,7 +162,7 @@ func TestInputTypingExec(t *testing.T) {
 	if err != nil || res.Mode != model.TypingImmediate || res.Keys != 5 {
 		t.Fatalf("immediate: %+v %v", res, err)
 	}
-	if want := []string{"xdotool", "type", "--clearmodifiers", "--delay", "12", "--", "-rf u"}; !reflect.DeepEqual(execs[0].Cmd, want) || stdins[0] != "" {
+	if want := []string{"xdotool", "type", "--clearmodifiers", "--delay", "12", "--file", "-"}; !reflect.DeepEqual(execs[0].Cmd, want) || stdins[0] != "-rf u" {
 		t.Fatalf("immediate cmd %q", execs[0].Cmd)
 	}
 	res, err = r.Input(context.Background(), id, model.InputRequest{Action: model.InputType, Text: "hi", Typing: &model.TypingOptions{Mode: "fixed"}})

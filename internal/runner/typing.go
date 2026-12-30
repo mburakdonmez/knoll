@@ -52,6 +52,8 @@ type typedKey struct {
 	// needs are its characters or key names that the keymap may not have. divideKeys sets its part and the least time
 	// that it takes.
 	needs []string
+	// ascii are the names of its ASCII characters. Most keymaps have them.
+	ascii []string
 	part  int
 	least time.Duration
 }
@@ -73,9 +75,9 @@ func typingKeys(req model.InputRequest, o model.TypingOptions) ([]typedKey, erro
 			}
 			k := typedKey{pause: model.TypingPauseAfter(c), rare: o.Mode == model.TypingHuman && model.TypingRare(c)}
 			if name, ok := asciiKeysyms[c]; ok {
-				k.line = "key --clearmodifiers --delay 0 " + name
+				k.line, k.ascii = "key --clearmodifiers --delay 0 "+name, asciiNeeds[c]
 			} else if c < 0x80 {
-				k.line = "key --clearmodifiers --delay 0 " + string(c)
+				k.line, k.ascii = "key --clearmodifiers --delay 0 "+string(c), asciiNeeds[c]
 			} else {
 				// typeKeysProgram puts it in the keymap.
 				k.line, k.needs = "type --clearmodifiers --delay 0 -- "+string(c), []string{string(c)}
@@ -88,7 +90,7 @@ func typingKeys(req model.InputRequest, o model.TypingOptions) ([]typedKey, erro
 			if err != nil {
 				return nil, err
 			}
-			keys = append(keys, typedKey{line: "key --clearmodifiers --delay 0 " + norm, needs: comboNeeds(norm)})
+			keys = append(keys, typedKey{line: "key --clearmodifiers --delay 0 " + norm, needs: comboNeeds(norm), ascii: comboASCII(norm)})
 		}
 	default:
 		return nil, badRequest("typing is only for the type and key actions")
@@ -105,7 +107,7 @@ func immediateKeys(req model.InputRequest) ([]typedKey, error) {
 			if err != nil {
 				return nil, err
 			}
-			keys = append(keys, typedKey{line: norm, needs: comboNeeds(norm)})
+			keys = append(keys, typedKey{line: norm, needs: comboNeeds(norm), ascii: comboASCII(norm)})
 		}
 		return keys, nil
 	}
@@ -118,6 +120,8 @@ func immediateKeys(req model.InputRequest) ([]typedKey, error) {
 		k := typedKey{line: string(c)}
 		if c >= 0x80 {
 			k.needs = []string{k.line}
+		} else {
+			k.ascii = asciiNeeds[c]
 		}
 		keys = append(keys, k)
 	}
