@@ -47,7 +47,8 @@ type releaseFixture struct {
 	paths      []string // the paths of the requests
 	appRelease bool
 	// gate, when set, makes tarball downloads send half the file and then
-	// wait for it to close or for the client to go away.
+	// wait for it to close or for the client to go away. The rest that a
+	// resumed download asks for waits too.
 	gate chan struct{}
 	// broken makes a tarball download cut after half the file and refuse a resume.
 	broken bool
@@ -121,6 +122,13 @@ func newReleaseFixture(t *testing.T) *releaseFixture {
 			case <-req.Context().Done():
 			}
 			return
+		}
+		if gate != nil && strings.HasPrefix(name, "knoll-image-") {
+			select {
+			case <-gate:
+			case <-req.Context().Done():
+				return
+			}
 		}
 		http.ServeContent(w, req, name, time.Time{}, bytes.NewReader(data))
 	}))

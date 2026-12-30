@@ -209,6 +209,7 @@ func TestTwoEnginesDownloadOneFile(t *testing.T) {
 	if err := r.img.cancel(context.Background(), model.EngineDocker, model.KindShell); err != nil {
 		t.Fatal(err)
 	}
+	fx.openGate()
 	wantDone(t, r, second.ID)
 	wantDone(t, r, imageJob(t, r, model.EngineBuiltin, model.JobImageLoad).ID)
 	if !slices.ContainsFunc(fx.rangeRequests(), func(s string) bool { return s != "bytes=0-" }) {
