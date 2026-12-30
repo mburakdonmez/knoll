@@ -142,6 +142,9 @@ describe('file browser listing', () => {
     fireEvent.keyDown(grid, { key: 'Escape' })
     expect(selectedNames()).toEqual([])
 
+    // Alt+Home and AltGr are not for the list. fireEvent gives false after a preventDefault.
+    for (const e of [{ key: 'Home' }, { key: 'a', ctrlKey: true }]) expect(fireEvent.keyDown(grid, { ...e, altKey: true })).toBe(true)
+    expect(selectedNames()).toEqual([])
     fireEvent.keyDown(grid, { key: 'Home' })
     fireEvent.keyDown(grid, { key: 'F2' })
     const name = within(screen.getByTestId('fb-name-dialog')).getByRole('textbox') as HTMLInputElement

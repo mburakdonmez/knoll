@@ -400,6 +400,7 @@ function FileBrowser({ nodeId, denId, mayManage }: FilesPanelProps) {
   }
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.altKey) return // a key of the browser, for example Alt+Home, or AltGr
     const mod = e.ctrlKey || e.metaKey
     const idx = cursor === null ? -1 : visible.findIndex((x) => x.name === cursor)
     const moveTo = (i: number) => {

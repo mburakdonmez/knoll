@@ -46,6 +46,7 @@ All important changes to Knoll are in this file. The format follows [Keep a Chan
 - `type_text`, `press_keys`, `knoll den input` and typed secrets do not lose ASCII characters that the keyboard layout of the den does not have, for example `^` with the layout `de` or `ctrl+c` with `ru` alone. Such a character needs `python3` in the den, else the call fails before the first key. Before, an app could lose it, and Knoll reported success. See `docs/agents-mcp.md`, "Characters outside ASCII" (#136).
 - In the typing modes `fixed` and `human`, the keys do not come faster than the selected wait on a fast computer. Before, Knoll subtracted a fixed time for each key, so in a gVisor den a wait of 25 ms or less gave no wait at all (#136).
 - A secret that is too long to type gets this reason. Before, the error said that it has characters that cannot be typed (#136).
+- File browser: the list ignores keys with Alt. Alt+Home opens the home page of the browser on Windows and Linux. Before, it selected the first file (#136).
 
 ## [0.3.3] - 2026-12-29
 
