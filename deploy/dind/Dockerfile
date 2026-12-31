@@ -2,7 +2,7 @@
 # Socket only: /run/knoll-docker/docker.sock, group "docker" (gid 2375 in the base image).
 
 # Pinned by the digest of its multi-arch index; Dependabot updates it. DOCKER_VERSION comes from the base image.
-FROM docker:29-dind@sha256:13e787938caa6db4659ffe840640dddf1c406e2cff139d315df75c3407345ca5
+FROM docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
 
 # Change the release and the three hashes together (published gvisor.tar.bz2.sha512 values, and the
 # SHA-256 of the LICENSE file of gVisor at the git tag release-<release>).
